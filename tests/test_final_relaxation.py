@@ -259,3 +259,18 @@ def test_ensemble_rotamer_expansion_rejects_connectivity_change(populated_state,
     ensemble = [(member, 0.0, 1.0)]
     out = solver._expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
     assert len(out) == 1 and out[0][0] is member
+
+
+def test_ensemble_rotamer_expansion_never_drops_existing_members(populated_state):
+    """Existing members are kept as-is even if they would dedup against each other
+    (e.g. an ensemble from a run with different dedup settings): the polish only adds."""
+    state, dihedrals, calc = populated_state
+    central, gauche, e_gauche = _gauche_butane(state, dihedrals, calc)
+    rel = e_gauche - state.start_energy
+    twin = gauche.copy()  # identical geometry + energy: a duplicate by any criterion
+    ensemble = [(gauche, rel, 0.5), (twin, rel, 0.5)]
+
+    out = solver._expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
+    kept = [a for a, _e, _w in out]
+    assert any(a is gauche for a in kept) and any(a is twin for a in kept)
+    assert len(out) >= 3  # both originals + at least the anti rotamer

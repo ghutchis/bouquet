@@ -64,6 +64,7 @@ from bouquet.ensemble import (
     _exploration_plan,
     _periodic_min_dist,
     _resolve_ensemble_budget,
+    _rmsd,
 )
 from bouquet.setup import DihedralInfo, geometry_bond_set
 from bouquet.surrogate import (
@@ -355,6 +356,41 @@ def _dedup_window_weight(
     return [(a, e, float(w)) for (a, e), w in zip(unique, weights)]
 
 
+def _merge_new_minima(
+    existing: list[tuple[Atoms, float]],
+    new: list[tuple[Atoms, float]],
+) -> list[tuple[Atoms, float, float]]:
+    """Add ``new`` minima to ``existing`` members WITHOUT re-deduplicating the members.
+
+    Each new minimum (lowest first) is kept unless it duplicates (energy AND RMSD
+    close, the :func:`bouquet.ensemble._dedup` criterion) an existing member or an
+    already-added new one. Existing members are never merged with each other, so
+    the result is a superset of ``existing`` -- apart from the reporting window,
+    re-applied relative to the (possibly lower) new minimum -- even when the
+    members came from a run whose dedup settings differed. Returns
+    ``[(atoms, relative_energy_eV, weight)]`` sorted by energy ascending.
+    """
+    e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
+    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
+    kept = list(existing)
+    for atoms, energy in sorted(new, key=lambda t: t[1]):
+        if any(
+            abs(energy - ue) < e_tol_eV and _rmsd(ua, atoms) < ENSEMBLE_RMSD_THRESHOLD
+            for ua, ue in kept
+        ):
+            continue
+        kept.append((atoms, energy))
+    kept.sort(key=lambda t: t[1])
+    e_min = kept[0][1]
+    kept = [(a, e) for a, e in kept if (e - e_min) <= window_eV]
+    weights = _boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
+    logger.info(
+        f"Final ensemble: {len(kept)} unique conformer(s) within "
+        f"{ENSEMBLE_WINDOW_KCAL} kcal/mol."
+    )
+    return [(a, e, float(w)) for (a, e), w in zip(kept, weights)]
+
+
 def _expand_ensemble_with_rotamers(
     ensemble: list[tuple[Atoms, float, float]],
     state: OptimizationState,
@@ -369,8 +405,9 @@ def _expand_ensemble_with_rotamers(
     For each of the ``max_members`` lowest-energy members, every eligible single-rotor
     flip (:func:`bouquet.solver_moves.rotamer_flip_moves`) is tight-relaxed
     unconstrained. Every valid result -- not only improvements -- is merged with the
-    existing members and passed through the same dedup / window / Boltzmann tail, so
-    distinct rotamers the search never visited join the ensemble, and a lower global
+    existing members (:func:`_merge_new_minima`: members are never dropped or merged
+    with each other; only the new minima are deduplicated), then the reporting window
+    and Boltzmann weights are re-applied, so distinct rotamers the search never visited join the ensemble, and a lower global
     minimum (the constrained-vs-unconstrained rotamer ranking flip) becomes the
     reported best. If that happens, a second round flips the new minimum (up to
     ``max_rounds``) so coupled two-rotor improvements are reached too.
@@ -433,7 +470,9 @@ def _expand_ensemble_with_rotamers(
         parents = [found_lower[0]]
 
     n_before = len(ensemble)
-    expanded = _dedup_window_weight(pool)
+    expanded = _merge_new_minima(
+        [(a, e) for a, e, _w in ensemble], pool[len(ensemble):]
+    )
     logger.info(
         f"Ensemble rotamer polish: {n_tried} flip(s), {n_rejected} rejected, "
         f"{n_valid} valid; ensemble {n_before} -> {len(expanded)} conformer(s)."
