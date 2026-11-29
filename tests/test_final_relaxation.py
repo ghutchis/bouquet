@@ -144,3 +144,77 @@ def test_final_relaxation_reverts_on_constrained_energy_regression(
 
     _, rel_energy = solver._perform_final_relaxation(state, dihedrals, calc, calc)
     assert rel_energy == pytest.approx(best_observed_eV)
+
+
+# --------------------------------------------------------------------------- #
+# Rotamer polish
+# --------------------------------------------------------------------------- #
+def _gauche_butane(state, dihedrals, calc):
+    """Tight-relaxed gauche butane (a real local minimum above anti on MMFF)."""
+    from bouquet.clash import TorsionGeometry
+
+    central = next(k for k, d in enumerate(dihedrals) if d.symmetry_order == 1)
+    atoms = state.start_atoms.copy()
+    atoms.set_constraint()
+    angles = [d.get_angle(atoms) for d in dihedrals]
+    angles[central] = 65.0
+    atoms.positions[:] = TorsionGeometry(atoms, dihedrals).build(angles)
+    energy, atoms = solver.relax_structure(atoms, calc, calc, None)
+    return central, atoms, energy
+
+
+def test_rotamer_polish_finds_anti_butane(populated_state):
+    """Real MMFF: from gauche butane the polish must reach the lower anti rotamer."""
+    state, dihedrals, calc = populated_state
+    central, gauche, e_gauche = _gauche_butane(state, dihedrals, calc)
+    assert abs(dihedrals[central].get_angle(gauche) % 360 - 180) > 90  # really gauche
+
+    best, e_e0 = solver._rotamer_polish(
+        gauche, e_gauche - state.start_energy, state, dihedrals, calc, calc
+    )
+    assert e_e0 + state.start_energy < e_gauche - 1e-3
+    ang = dihedrals[central].get_angle(best) % 360
+    assert abs(ang - 180.0) < 15.0
+
+
+def test_rotamer_polish_skips_symmetric_tops(populated_state, monkeypatch):
+    """C3 methyl tops (all offsets symmetry-equivalent) are never tried."""
+    state, dihedrals, calc = populated_state
+    n_sym1 = sum(d.symmetry_order == 1 for d in dihedrals)
+    calls = []
+
+    def fake_relax(atoms, energyCalc, relaxCalc, steps):
+        calls.append(1)
+        return 0.0, atoms.copy()  # never lower -> one pass, every candidate tried once
+
+    monkeypatch.setattr(solver, "relax_structure", fake_relax)
+    best_e_e0 = -1.0
+    solver._rotamer_polish(state.start_atoms.copy(), best_e_e0, state, dihedrals, calc, calc)
+    assert len(calls) == 3 * n_sym1
+
+
+def test_rotamer_polish_rejects_connectivity_change(populated_state, monkeypatch):
+    """A flip whose relaxation forms a bond (e.g. nitrile cyclization) is discarded."""
+    import numpy as np
+
+    state, dihedrals, calc = populated_state
+
+    def transmuting_relax(atoms, energyCalc, relaxCalc, steps):
+        bad = atoms.copy()
+        pos = bad.get_positions()
+        pos[3] = pos[0] + np.array([0.5, 0.0, 0.0])
+        bad.set_positions(pos)
+        return -500.0, bad
+
+    monkeypatch.setattr(solver, "relax_structure", transmuting_relax)
+    start = state.start_atoms.copy()
+    best, e_e0 = solver._rotamer_polish(start, 0.0, state, dihedrals, calc, calc)
+    assert e_e0 == 0.0
+    assert best is start
+
+
+def test_run_options_rotamer_polish_default_on():
+    from bouquet.config import RunOptions
+
+    assert RunOptions().rotamer_polish is True
+    assert RunOptions(rotamer_polish=False).rotamer_polish is False
