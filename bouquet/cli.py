@@ -548,7 +548,9 @@ def build_parser() -> ArgumentParser:
         dest="rotamer_polish",
         action="store_false",
         help="Disable the post-relaxation rotamer polish, which tries +120/+180/+240 "
-        "degrees on one rotor at a time and keeps any lower minimum.",
+        "degrees on one rotor at a time and keeps any lower minimum. With --ensemble "
+        "it flips the lowest members and adds every distinct minimum it reaches to "
+        "the ensemble.",
     )
     parser.add_argument(
         "--no-species-guard",

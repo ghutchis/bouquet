@@ -45,6 +45,7 @@ from bouquet.config import (
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
+    ROTAMER_POLISH_MIN_GAIN_KCAL,
     RunOptions,
 )
 from bouquet.io import (
@@ -82,8 +83,11 @@ from bouquet.solver_moves import (
     _species_guard,
     build_graph_cuts,
     build_ring_graft_candidates,
+    rotamer_flip_moves,
+    rotamer_flip_start,
 )
 from bouquet.solver_ensemble import (
+    _expand_ensemble_with_rotamers,
     _build_selection_gp,
     _fit_selection_gp_valid,
     _initial_basins,
@@ -1280,13 +1284,6 @@ def _perform_final_relaxation(
     return best_atoms, best_energy - state.start_energy
 
 
-ROTAMER_POLISH_OFFSETS_DEG = (120.0, 180.0, 240.0)
-"""Discrete rotor offsets tried by :func:`_rotamer_polish` (staggered/eclipsed alternates)."""
-
-ROTAMER_POLISH_MIN_GAIN_KCAL = 0.05
-"""Smallest energy drop (kcal/mol) the polish accepts, so it does not churn on noise."""
-
-
 def _rotamer_polish(
     best_atoms: Atoms,
     best_e_e0: float,
@@ -1320,61 +1317,46 @@ def _rotamer_polish(
     if not dihedrals or max_passes < 1:
         return best_atoms, best_e_e0
 
-    from bouquet.clash import DegenerateDihedralError, TorsionGeometry
-
     ref_bonds = geometry_bond_set(best_atoms)
     best_energy = state.start_energy + best_e_e0
     initial = best_energy
     min_gain = ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV
     n_tried = n_rejected = n_accepted = 0
+    moves = rotamer_flip_moves(dihedrals)
 
     for _ in range(max_passes):
         improved = False
-        for k, di in enumerate(dihedrals):
-            # A C3 (or higher) top -- CF3, tBu, NH3+ -- has a single distinct
-            # staggered rotamer: every offset either maps onto itself or onto an
-            # eclipsed point that relaxes straight back. Nothing to polish.
-            if di.symmetry_order >= 3:
+        done_rotor = -1
+        for k, offset in moves:
+            if k == done_rotor:
+                continue  # already improved this rotor; move on from the new structure
+            trial = rotamer_flip_start(best_atoms, dihedrals, k, offset)
+            if trial is None:
                 continue
-            period = di.period_deg
-            for offset in ROTAMER_POLISH_OFFSETS_DEG:
-                # Offsets equivalent to the current angle under the rotor's own
-                # symmetry (e.g. 180 for a phenyl, all three for a C3 top) are no-ops.
-                r = offset % period
-                if min(r, period - r) < 1.0:
-                    continue
-                trial = best_atoms.copy()
-                trial.set_constraint()
-                angles = np.array([d.get_angle(trial) for d in dihedrals])
-                angles[k] += offset
-                try:
-                    trial.positions[:] = TorsionGeometry(trial, dihedrals).build(angles)
-                except DegenerateDihedralError:
-                    continue
-                n_tried += 1
-                energy, rel = relax_structure(trial, calc, relaxCalc, None)
-                if not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV:
-                    n_rejected += 1
-                    continue
-                if geometry_bond_set(rel) != ref_bonds:
-                    n_rejected += 1
-                    logger.info(
-                        f"Rotamer polish: rotor {k} {offset:+.0f} deg changed "
-                        f"connectivity; discarding."
-                    )
-                    continue
-                if energy < best_energy - min_gain:
-                    logger.info(
-                        f"Rotamer polish: rotor {k} {offset:+.0f} deg lowered the energy "
-                        f"by {(best_energy - energy) / KCAL_TO_EV:.2f} kcal/mol."
-                    )
-                    best_energy, best_atoms = float(energy), rel
-                    n_accepted += 1
-                    improved = True
-                    if state.add_entry is not None:
-                        coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
-                        state.add_entry(coords, best_atoms, best_energy)
-                    break  # next rotor, starting from the improved structure
+            n_tried += 1
+            energy, rel = relax_structure(trial, calc, relaxCalc, None)
+            if not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV:
+                n_rejected += 1
+                continue
+            if geometry_bond_set(rel) != ref_bonds:
+                n_rejected += 1
+                logger.info(
+                    f"Rotamer polish: rotor {k} {offset:+.0f} deg changed "
+                    f"connectivity; discarding."
+                )
+                continue
+            if energy < best_energy - min_gain:
+                logger.info(
+                    f"Rotamer polish: rotor {k} {offset:+.0f} deg lowered the energy "
+                    f"by {(best_energy - energy) / KCAL_TO_EV:.2f} kcal/mol."
+                )
+                best_energy, best_atoms = float(energy), rel
+                n_accepted += 1
+                improved = True
+                done_rotor = k
+                if state.add_entry is not None:
+                    coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
+                    state.add_entry(coords, best_atoms, best_energy)
         if not improved:
             break
 
@@ -1743,6 +1725,12 @@ def run_optimization(
             graft_candidates=ring_grafts or None,
             graft_validator=graft_validator,
         )
+        # Rotamer polish, ensemble flavour: rotor-flip minima of the lowest members
+        # join the ensemble (and can replace its minimum).
+        if ensemble and opts.rotamer_polish:
+            ensemble = _expand_ensemble_with_rotamers(
+                ensemble, state, dihedrals, calc, relaxCalc
+            )
         if ensemble:
             best_atoms, best_e_e0, _weight = ensemble[0]
         else:
