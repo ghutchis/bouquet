@@ -230,6 +230,13 @@ DEFAULT_RING_DEDUP_RMSD = 0.20
 # mean change.)
 DEFAULT_PRIOR_EXPONENT = 0.5
 DEFAULT_PRIOR_DECAY = 0.5
+# Below this exponent the PiBO wrapper is dropped from the acquisition entirely. With
+# the default 0.5 * 0.5**step decay the exponent passes 1e-4 at step ~13, after which
+# exponent * log_prior moves logEI by < ~2e-3 nats -- numerically nothing -- while the
+# prior's von Mises mixture (+ its backward) was still evaluated on every L-BFGS call,
+# ~40% of t_acq in a d=12 profile. 0 restores the old always-on behaviour (the paired
+# control arm). The prior MODULE is unaffected: category warmup and peak init still use it.
+PRIOR_EXPONENT_FLOOR = 1e-4
 # Cap on von Mises concentration when fitted priors are used for search; see
 # bouquet.priors.DEFAULT_MAX_CONCENTRATION.
 DEFAULT_PRIOR_MAX_CONCENTRATION = 50.0
@@ -331,6 +338,7 @@ class RunOptions:
     # Prior (PiBO) weighting
     initial_prior_exponent: float = DEFAULT_PRIOR_EXPONENT
     prior_exponent_decay: float = DEFAULT_PRIOR_DECAY
+    prior_exponent_floor: float = PRIOR_EXPONENT_FLOOR
 
     # Gradient-enhanced surrogate + its cost controls
     use_gradients: bool = False
@@ -483,6 +491,10 @@ class RunOptions:
             raise ValueError(
                 f"ensemble_explore_mode must be one of {ENSEMBLE_EXPLORE_MODES}, "
                 f"got {self.ensemble_explore_mode!r}."
+            )
+        if self.prior_exponent_floor < 0:
+            raise ValueError(
+                f"prior_exponent_floor must be >= 0, got {self.prior_exponent_floor}."
             )
         if self.kernel_arm not in KERNEL_ARMS:
             raise ValueError(

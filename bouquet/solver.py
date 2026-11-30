@@ -41,6 +41,7 @@ from bouquet.config import (
     DEFAULT_GC_WARMUP,
     DEFAULT_RELAXATION_STEPS,
     DEFAULT_PRIOR_DECAY,
+    PRIOR_EXPONENT_FLOOR,
     DEFAULT_PRIOR_EXPONENT,
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
@@ -256,6 +257,7 @@ class OptimizationState:
     prior_module: DihedralPriorModule | None = None
     prior_exponent: float = DEFAULT_PRIOR_EXPONENT
     prior_decay: float = DEFAULT_PRIOR_DECAY
+    prior_exponent_floor: float = PRIOR_EXPONENT_FLOOR
     # Exact per-dihedral rotational symmetry orders (m_j in {1, 2, 3, 6});
     # each dihedral j has irreducible period 360 / m_j degrees.
     symmetry_orders: tuple[int, ...] | None = None
@@ -1018,6 +1020,7 @@ def _run_optimization_loop(
                     state.observed_coords, state.observed_energies,
                     prior_module=state.prior_module,
                     prior_exponent=state.prior_exponent,
+                    prior_exponent_floor=state.prior_exponent_floor,
                     observed_gradients=state.observed_gradients,
                     use_gradients=step_uses_gradients,
                     gp_frozen_hypers=frozen_hypers,
@@ -1544,6 +1547,7 @@ def run_optimization(
     state.prior_module = prior_module
     state.prior_exponent = opts.initial_prior_exponent
     state.prior_decay = opts.prior_exponent_decay
+    state.prior_exponent_floor = opts.prior_exponent_floor
 
     # Evaluate initial guesses (conformers, prior peaks, or random)
     _evaluate_initial_guesses(

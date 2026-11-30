@@ -22,6 +22,7 @@ from bouquet.config import (
     DEFAULT_OPTIMIZER_METHOD,
     DEFAULT_PRIOR_BACKGROUND_WEIGHT,
     DEFAULT_PRIOR_DECAY,
+    PRIOR_EXPONENT_FLOOR,
     DEFAULT_PRIOR_EXPONENT,
     DEFAULT_PRIOR_MAX_CONCENTRATION,
     DEFAULT_RING_DEDUP_RMSD,
@@ -373,6 +374,14 @@ def build_parser() -> ArgumentParser:
         default=DEFAULT_PRIOR_DECAY,
         help=SUPPRESS,
     )
+    # Drop the PiBO acquisition wrapper once the decayed exponent falls below this
+    # (0 = never drop, the pre-cutoff behaviour). See config.PRIOR_EXPONENT_FLOOR.
+    parser.add_argument(
+        "--prior-exponent-floor",
+        type=float,
+        default=PRIOR_EXPONENT_FLOOR,
+        help=SUPPRESS,
+    )
     # Cap on fitted von Mises concentration (kappa) used as a search prior.
     # Raw histogram fits might be near-delta (kappa ~1e4); capping keeps the prior
     # smooth enough for the acquisition optimizer to follow (<=0 disables the cap).
@@ -635,6 +644,7 @@ def main(argv=None):
             ring_grafts=args.ring_grafts,
             initial_prior_exponent=args.prior_exponent,
             prior_exponent_decay=args.prior_decay,
+            prior_exponent_floor=args.prior_exponent_floor,
             cert_log_path=Path(args.certificate_log) if args.certificate_log else None,
             cert_betas=parse_certificate_betas(args.certificate_betas),
             geom_log_path=Path(args.geometry_log) if args.geometry_log else None,

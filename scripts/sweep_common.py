@@ -567,7 +567,11 @@ def run_sweep(
             format_certificate_betas,
             parse_certificate_betas,
         )
-        from bouquet.io import CERTIFICATE_BASE_FIELDNAMES, certificate_lb_column
+        from bouquet.io import (
+            CERTIFICATE_BASE_FIELDNAMES,
+            CERTIFICATE_DIAG_FIELDNAMES,
+            certificate_lb_column,
+        )
 
         cert_betas = getattr(args, "certificate_betas", None) or format_certificate_betas(
             DEFAULT_CERTIFICATE_BETAS
@@ -583,6 +587,7 @@ def run_sweep(
             ["config", "name", "seed", "num_dihedrals", "censored"]
             + CERTIFICATE_BASE_FIELDNAMES
             + [certificate_lb_column(b) for b in betas]
+            + CERTIFICATE_DIAG_FIELDNAMES
         )
 
     # Geometry trail: per-trial best-improvement XYZs under cert_dir's sibling dir.
@@ -620,7 +625,15 @@ def run_sweep(
             # --certificate-betas grid changed) would silently misalign appended rows.
             with open(cert_path, newline="") as f:
                 existing_header = next(csv.reader(f), [])
-            if existing_header != cert_fieldnames:
+            legacy = cert_fieldnames[: len(cert_fieldnames) - len(CERTIFICATE_DIAG_FIELDNAMES)]
+            if existing_header == legacy:
+                # A sweep started before the acquisition diagnostics existed: keep
+                # appending in ITS layout (the extra keys are dropped, see
+                # cert_extrasaction) rather than refusing to resume.
+                cert_fieldnames = legacy
+                print(f"{cert_path}: pre-diagnostics certificate header; resuming "
+                      "without the t_cert/t_prior/acq_* columns.")
+            elif existing_header != cert_fieldnames:
                 raise SystemExit(
                     f"{cert_path} header does not match the current certificate schema "
                     "(did --certificate-betas change?). Move it aside or pass a fresh "
@@ -762,7 +775,9 @@ def run_sweep(
                         csv.DictWriter(f, fieldnames=TRAJ_FIELDNAMES).writerows(traj_rows)
                 if cert_enabled and cert_rows:
                     with open(cert_path, "a", newline="") as f:
-                        csv.DictWriter(f, fieldnames=cert_fieldnames).writerows(cert_rows)
+                        csv.DictWriter(
+                            f, fieldnames=cert_fieldnames, extrasaction="ignore"
+                        ).writerows(cert_rows)
                 counter["n"] += 1
                 n = counter["n"]
             e = row.get("e_e0_unconstrained", "")
