@@ -771,6 +771,14 @@ def main(argv=None):
     # Set up the logging
     logger = setup_logging(out_dir)
     logger.info(f"Started optimizing the conformers for {config.name}")
+    from bouquet.surrogate import botorch_fast_path_blockers
+
+    if blockers := botorch_fast_path_blockers():
+        logger.warning(
+            "BoTorch is NOT using its batched L-BFGS-B (%s); acquisition will be "
+            "several times slower. Install the locked environment (scipy<1.18).",
+            "; ".join(blockers),
+        )
 
     # Make the initial guess
     if config.input_file is None:

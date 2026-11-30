@@ -12,9 +12,9 @@
 # node mix and co-tenant load the production runs see. ~10 min per task.
 #
 #   rsync diag/diag_laptop.json to the cluster first (made on the laptop with
-#     KMP_DUPLICATE_LIB_OK=TRUE pixi run python scripts/node_diag.py --json diag/diag_laptop.json)
+#     KMP_DUPLICATE_LIB_OK=TRUE pixi run --frozen python scripts/node_diag.py --json diag/diag_laptop.json)
 #   sbatch scripts/node_diag.slurm
-#   pixi run python scripts/node_diag.py --compare diag/diag_laptop.json --load diag/*_${JOBID}_*.json
+#   pixi run --frozen python scripts/node_diag.py --compare diag/diag_laptop.json --load diag/*_${JOBID}_*.json
 #
 #SBATCH --job-name=node_diag
 #SBATCH --array=0-5
@@ -36,15 +36,15 @@ echo "load: $(cat /proc/loadavg)   jobs on node: $(squeue -h -w "$(hostname -s)"
 command -v lscpu >/dev/null && lscpu | grep -E "^(Model name|Socket|Core|Thread|NUMA node\(s\)|L3|CPU max MHz)" || true
 
 echo "== alone_t1"
-NODE_DIAG_THREADS=1 pixi run python scripts/node_diag.py --json "diag/alone_t1_${TAG}.json" "${CMP[@]}"
+NODE_DIAG_THREADS=1 pixi run --frozen python scripts/node_diag.py --json "diag/alone_t1_${TAG}.json" "${CMP[@]}"
 
 echo "== alone_t4"
-NODE_DIAG_THREADS=4 pixi run python scripts/node_diag.py --skip-xtb --json "diag/alone_t4_${TAG}.json" "${CMP[@]}"
+NODE_DIAG_THREADS=4 pixi run --frozen python scripts/node_diag.py --skip-xtb --json "diag/alone_t4_${TAG}.json" "${CMP[@]}"
 
 echo "== conc4_t1"
 for i in 0 1 2 3; do
-    NODE_DIAG_THREADS=1 pixi run python scripts/node_diag.py --json "diag/conc4_t1_${TAG}_c${i}.json" \
+    NODE_DIAG_THREADS=1 pixi run --frozen python scripts/node_diag.py --json "diag/conc4_t1_${TAG}_c${i}.json" \
         > "logs/node_diag_${TAG}_c${i}.txt" 2>&1 &
 done
 wait
-pixi run python scripts/node_diag.py --load diag/conc4_t1_"${TAG}"_c*.json "${CMP[@]}" || true
+pixi run --frozen python scripts/node_diag.py --load diag/conc4_t1_"${TAG}"_c*.json "${CMP[@]}" || true

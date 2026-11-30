@@ -568,6 +568,28 @@ def _count_module_calls(module: torch.nn.Module | None, stats: dict | None,
             h.remove()
 
 
+def botorch_fast_path_blockers() -> list[str]:
+    """Why BoTorch would NOT use its batched L-BFGS-B for bouquet's acquisition.
+
+    ``optimize_acqf`` runs each restart as its own problem through
+    ``fmin_l_bfgs_b_batched`` only when the installed SciPy is in the range that
+    BoTorch has tested (1.13-1.17 for BoTorch 0.17-0.18). Outside it, BoTorch logs at
+    DEBUG and falls back to one coupled problem over all restarts, which runs until
+    the whole batch converges. At d=12 that makes ~5-6x more acquisition calls and
+    2-5x slower acquisition, with nothing in the output to show it.
+
+    Returns:
+        The reasons BoTorch gives, or an empty list when the fast path is used.
+        bouquet calls ``optimize_acqf`` with default options and analytic
+        gradients, so in practice only the SciPy-version gate can fire.
+    """
+    try:
+        from botorch.generation.gen import get_reasons_against_fast_path
+    except ImportError:  # BoTorch older than the batched L-BFGS-B
+        return ["this BoTorch has no batched L-BFGS-B fast path"]
+    return list(get_reasons_against_fast_path("L-BFGS-B", True, {}, None))
+
+
 def _optimize_acqf_clash_free(
     acqf,
     bounds: torch.Tensor,

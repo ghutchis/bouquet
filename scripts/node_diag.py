@@ -9,8 +9,14 @@ cluster/laptop ratio per kernel says which cause dominates:
   stream_triad    memory bandwidth (numpy, 160 MB arrays)
   gemv_4000       f64 matrix-vector on a 128 MB matrix: bandwidth through BLAS
   trsm_4000_24    the acquisition's triangular solve (N=4000, 24 restarts), f64 and f32
-  acq_call        one real LogEI forward+backward on a d=12 gradient GP at N~3900
-  xtb_gfn2        one GFN2 single point on napth.xyz (119 atoms), fresh SCF each time
+  acq_call[_N520] one real LogEI forward+backward on a d=12 gradient GP (N~3900 / N=520)
+  acq_opt_N*      the whole clash-constrained optimizer (24 restarts): its call count
+                  exposes BoTorch falling off the batched L-BFGS-B fast path
+  xtb_gfn2        one GFN2 single point on m275_d12 (fixed-seed RDKit geometry), fresh SCF
+
+The env block also records package versions, BoTorch's fast-path blockers, and the
+first cold GP fit (cold_fit_s on acq_call_N520), which carries any one-time
+library-loading cost.
 
 Reading the ratios:
   * all ratios ~equal (incl. python_loop)  -> slow clock / CPU throttling / time-sliced
@@ -41,6 +47,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 import argparse  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import platform  # noqa: E402
 import re  # noqa: E402
 import socket  # noqa: E402
@@ -53,7 +60,6 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 torch.set_num_threads(THREADS)
-REPO = Path(__file__).resolve().parent.parent
 
 
 # ----------------------------------------------------------------- environment
@@ -93,6 +99,8 @@ def environment():
         "torch_blas": re.findall(r"(?:BLAS_INFO|LAPACK_INFO|USE_MKL|CPU capability usage)[=:] ?\w+",
                                  torch.__config__.show()),
         "numpy": np.__version__,
+        "versions": _versions(),
+        "botorch_fast_path_blockers": _fast_path_blockers(),
         "os_cpu_count": os.cpu_count(),
         "loadavg": os.getloadavg(),
         "thread_env": {k: os.environ.get(k) for k in (
@@ -136,6 +144,28 @@ def environment():
         env["threads_after_import"] = next(
             (int(l.split()[1]) for l in status.splitlines() if l.startswith("Threads:")), None)
     return env
+
+
+def _versions():
+    import importlib.metadata as md
+    out = {}
+    for pkg in ("torch", "botorch", "gpytorch", "linear_operator", "scipy", "numpy",
+                "xtb", "ase", "rdkit"):
+        try:
+            out[pkg] = md.version(pkg)
+        except md.PackageNotFoundError:
+            out[pkg] = None
+    return out
+
+
+def _fast_path_blockers():
+    """Why BoTorch would NOT use its batched L-BFGS-B for bouquet's call ([] = fast).
+    The SciPy-version gate is the one that can differ between machines."""
+    try:
+        from botorch.generation.gen import get_reasons_against_fast_path
+        return get_reasons_against_fast_path("L-BFGS-B", True, {"maxiter": 2000}, None)
+    except Exception as e:
+        return [f"unknown ({e!r})"]
 
 
 # --------------------------------------------------------------------- timing
@@ -196,21 +226,20 @@ def make_kernels(quick):
     return ks
 
 
-def acq_call_kernel(quick):
-    """One LogEI fwd+bwd at M=24 on a real gradient GP (d=12, N~3900)."""
-    from botorch.acquisition.analytic import LogExpectedImprovement
+def _synthetic_gp(n, n_cold, D=12):
+    """A d=12 gradient GP the way gradfreeze builds it: cold-fit on the first
+    ``n_cold`` points, then condition on all ``n`` with those hypers frozen.
+    Returns (gp, best_f, timings)."""
     from bouquet import surrogate as S
 
-    D, n_cold, n = 12, 150, 300
     rng = np.random.default_rng(1)
     X = rng.uniform(0, 360, size=(n, D))
     t = np.deg2rad(X)
     E = 0.03 * np.cos(t).sum(1) + 0.01 * np.cos(2 * t[:, 0] - t[:, 1])
     G = -0.03 * np.sin(t)
     E = E - E[0]
-    tx = torch.tensor(X / 360.0)
-    raw = torch.tensor(E)
-    grad = torch.tensor(G)
+    tx, raw, grad = torch.tensor(X / 360.0), torch.tensor(E), torch.tensor(G)
+    big = torch.full((n,), 1e9, dtype=torch.float64)
 
     def prep(k):
         neg = -raw[:k, None]
@@ -218,28 +247,110 @@ def acq_call_kernel(quick):
         return tx[:k], (neg - neg.mean(0, keepdim=True)) / std, std
 
     x0, y0, s0 = prep(n_cold)
-    big = torch.full((n,), 1e9, dtype=torch.float64)
-    gp0 = S._fit_gradient_gp(x0, y0, raw[:n_cold], big[:n_cold], grad[:n_cold], s0,
-                             gradient_matrix_cap=4000, gradient_window_min=50)
-    hyp = {k: v.detach().clone() for k, v in gp0.state_dict().items()}
-    x1, y1, s1 = prep(n)
-    gp = S._fit_gradient_gp(x1, y1, raw, big, grad, s1, frozen_hypers=hyp,
+    t0 = time.perf_counter()
+    gp = S._fit_gradient_gp(x0, y0, raw[:n_cold], big[:n_cold], grad[:n_cold], s0,
                             gradient_matrix_cap=4000, gradient_window_min=50)
-    acqf = LogExpectedImprovement(gp, best_f=y1.max(), maximize=True)
+    timings = {"cold_fit_s": time.perf_counter() - t0}
+    if n > n_cold:
+        hyp = {k: v.detach().clone() for k, v in gp.state_dict().items()}
+        x1, y1, s1 = prep(n)
+        t0 = time.perf_counter()
+        gp = S._fit_gradient_gp(x1, y1, raw, big, grad, s1, frozen_hypers=hyp,
+                                gradient_matrix_cap=4000, gradient_window_min=50)
+        timings["condition_s"] = time.perf_counter() - t0
+    else:
+        y1 = y0
+    return gp, y1.max(), timings
+
+
+def _fake_feasible(deg):
+    """Deterministic ~12% 'clash-free' region, so the clash-constrained path runs."""
+    deg = np.atleast_2d(deg)
+    h = np.sin(deg @ np.arange(1, deg.shape[1] + 1) * 0.0137) * 43758.5453
+    return (h - np.floor(h)) < 0.12
+
+
+def acq_kernels(quick):
+    """LogEI per-call cost AND the whole clash-constrained optimizer (24 restarts),
+    at an early-run (n=40, N=520) and a late-run (N~3900) operating point. The
+    optimizer kernels record how many acquisition calls they made, so a cluster run
+    that makes more calls (e.g. BoTorch off its batched L-BFGS-B fast path) shows up
+    as acq_calls, not as a slower per-call cost."""
+    D = 12
+    out = {}
+    bounds = torch.stack([torch.zeros(D, dtype=torch.float64), torch.ones(D, dtype=torch.float64)])
+    for tag, (n, n_cold) in {"N520": (40, 40), "N3900": (300, 150)}.items():
+        try:
+            out.update(_acq_kernels_at(tag, n, n_cold, D, bounds, quick))
+        except Exception as e:  # keep the other operating point
+            out[f"acq_opt_{tag}"] = {"error": repr(e)}
+    return out
+
+
+def _acq_kernels_at(tag, n, n_cold, D, bounds, quick):
+    """Per-call and whole-optimizer timings at one (n, N) operating point."""
+    from botorch.acquisition.analytic import LogExpectedImprovement
+    from bouquet import surrogate as S
+
+    out = {}
+    gp, best_f, tm = _synthetic_gp(n, n_cold, D)
+    acqf = LogExpectedImprovement(gp, best_f=best_f, maximize=True)
+    N = int(gp._L.shape[0])
     Xq = torch.rand(24, 1, D, dtype=torch.float64, requires_grad=True)
 
     def call():
         Xq.grad = None
         acqf(Xq).sum().backward()
 
-    return call, 5 if quick else 30, int(gp._L.shape[0])
+    name = "acq_call" if tag == "N3900" else f"acq_call_{tag}"
+    out[name] = dict(bench(call, 5 if quick else 30, warmup=2), N=N, **tm)
+    print(f"  {name:18s} {out[name]['median_ms']:9.2f} ms  (N={N}, "
+          f"cold fit {tm['cold_fit_s']:.2f} s)", flush=True)
+
+    # Count acquisition calls with our own hook (not the optimizer's ``stats``
+    # argument), so this also works against an older bouquet checkout. The
+    # Sobol-pool scoring call is included, so this is ~1 more than acq_calls.
+    stats = {"calls": 0, "points": 0}
+
+    def hook(_mod, args):
+        stats["calls"] += 1
+        stats["points"] += math.prod(args[0].shape[:-1])
+
+    def opt():
+        torch.manual_seed(7)
+        stats.update(calls=0, points=0)
+        handle = acqf.register_forward_pre_hook(hook)
+        try:
+            S._optimize_acqf_clash_free(acqf, bounds, 24, 24, _fake_feasible, seed_offset=7)
+        finally:
+            handle.remove()
+
+    r = bench(opt, 1 if quick else 3, warmup=1)
+    calls = stats["calls"]
+    out[f"acq_opt_{tag}"] = dict(r, N=N, acq_calls=calls, acq_points=stats["points"],
+                                 ms_per_call=r["median_ms"] / calls if calls else None)
+    print(f"  {'acq_opt_' + tag:18s} {r['median_ms']:9.2f} ms  ({calls} calls)", flush=True)
+    return out
+
+
+# A d=12 benchmark molecule (m275_d12), embedded with a fixed seed so every node
+# computes the identical geometry; nothing outside the tracked repo is needed.
+XTB_SMILES = "FC(F)(F)C(OB(OC(C(F)(F)F)C(F)(F)F)OC(C(F)(F)F)C(F)(F)F)C(F)(F)F"
 
 
 def xtb_kernel(quick):
-    from ase.io import read
+    from ase import Atoms
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
     from xtb.ase.calculator import XTB
 
-    atoms = read(REPO / "napth.xyz")
+    mol = Chem.AddHs(Chem.MolFromSmiles(XTB_SMILES))
+    params = AllChem.ETKDGv3()
+    params.randomSeed = 0xF00D
+    AllChem.EmbedMolecule(mol, params)
+    AllChem.MMFFOptimizeMolecule(mol)
+    atoms = Atoms([a.GetSymbol() for a in mol.GetAtoms()],
+                  positions=mol.GetConformer().GetPositions())
     calc = XTB(method="GFN2-xTB")
     atoms.calc = calc
 
@@ -247,7 +358,7 @@ def xtb_kernel(quick):
         calc.reset()  # fresh SCF guess every call, like a new geometry
         atoms.get_potential_energy()
 
-    return sp, 2 if quick else 5
+    return sp, 3 if quick else 10, len(atoms)
 
 
 # ----------------------------------------------------------------------- main
@@ -259,17 +370,12 @@ def run(quick, skip_acq, skip_xtb):
         out["kernels"][name] = bench(fn, reps)
         print(f"  {name:18s} {out['kernels'][name]['median_ms']:9.2f} ms", flush=True)
     if not skip_acq:
-        try:
-            fn, reps, N = acq_call_kernel(quick)
-            out["kernels"]["acq_call"] = dict(bench(fn, reps, warmup=2), N=N)
-            print(f"  {'acq_call':18s} {out['kernels']['acq_call']['median_ms']:9.2f} ms  (N={N})")
-        except Exception as e:  # keep the rest of the diagnosis
-            out["kernels"]["acq_call"] = {"error": repr(e)}
+        out["kernels"].update(acq_kernels(quick))
     if not skip_xtb:
         try:
-            fn, reps = xtb_kernel(quick)
-            out["kernels"]["xtb_gfn2"] = bench(fn, reps)
-            print(f"  {'xtb_gfn2':18s} {out['kernels']['xtb_gfn2']['median_ms']:9.2f} ms")
+            fn, reps, nat = xtb_kernel(quick)
+            out["kernels"]["xtb_gfn2"] = dict(bench(fn, reps), natoms=nat)
+            print(f"  {'xtb_gfn2':18s} {out['kernels']['xtb_gfn2']['median_ms']:9.2f} ms  ({nat} atoms)")
         except Exception as e:
             out["kernels"]["xtb_gfn2"] = {"error": repr(e)}
     out["wall_s"] = time.perf_counter() - t0
@@ -321,6 +427,14 @@ def compare(base, others):
               f"affinity={e.get('affinity')}  smt={e.get('smt_siblings_of_first_cpu')}  "
               f"threads={e.get('threads_after_import')}->{e.get('threads_at_end')}  "
               f"blas={e.get('torch_blas')}")
+        print(f"  versions={e.get('versions')}  fast_path_blockers={e.get('botorch_fast_path_blockers')}")
+        k = o["kernels"]
+        opt = "  ".join(f"{n}: {k[n].get('acq_calls')} calls, {k[n].get('ms_per_call') or 0:.2f} ms/call"
+                        for n in k if n.startswith("acq_opt_") and "acq_calls" in k[n])
+        fits = "  ".join(f"{n} cold fit {k[n]['cold_fit_s']:.2f} s" for n in k
+                         if n.startswith("acq_call") and "cold_fit_s" in k[n])
+        if opt or fits:
+            print(f"  {opt}  {fits}")
         if o.get("cgroup_delta"):
             cd = o["cgroup_delta"]
             print(f"  cgroup: nr_throttled +{cd.get('nr_throttled')}  "

@@ -169,3 +169,21 @@ def test_certificate_logger_appends_diag_columns_last(tmp_path):
     )
     assert rows[0]["acq_calls"] == "30"
     assert math.isclose(float(rows[0]["t_cert"]), 0.05)
+
+
+def test_botorch_fast_path_in_locked_environment():
+    """The pixi environment pins scipy<1.18 so BoTorch keeps its batched L-BFGS-B.
+    If this fails, the installed environment is not the locked one."""
+    from bouquet.surrogate import botorch_fast_path_blockers
+
+    assert botorch_fast_path_blockers() == []
+
+
+def test_botorch_fast_path_blockers_report_scipy_gate(monkeypatch):
+    import scipy
+
+    from bouquet.surrogate import botorch_fast_path_blockers
+
+    monkeypatch.setattr(scipy, "__version__", "1.18.1")
+    blockers = botorch_fast_path_blockers()
+    assert blockers and any("cipy" in b for b in blockers)
