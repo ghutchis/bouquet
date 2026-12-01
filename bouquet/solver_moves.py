@@ -823,10 +823,11 @@ def rotamer_flip_start(
 
     trial = atoms.copy()
     trial.set_constraint()
-    angles = np.array([d.get_angle(trial) for d in dihedrals])
-    angles[k] += offset
     try:
+        # ASE raises ZeroDivisionError measuring a collinear (undefined) torsion.
+        angles = np.array([d.get_angle(trial) for d in dihedrals])
+        angles[k] += offset
         trial.positions[:] = TorsionGeometry(trial, dihedrals).build(angles)
-    except DegenerateDihedralError:
+    except (ZeroDivisionError, DegenerateDihedralError):
         return None
     return trial

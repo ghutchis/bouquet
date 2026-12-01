@@ -85,8 +85,10 @@ def load_smiles(manifests: list[Path]) -> dict[str, str]:
     return out
 
 
-def _setup(smiles: str, method: str):
-    """(molh, dihedrals, calc, stamp) for a molecule, matching the bouquet CLI."""
+def _setup(smiles: str, method: str, optimizer: str | None = None):
+    """(molh, dihedrals, calc, relax_calc, stamp) for a molecule, matching the bouquet
+    CLI: ``calc`` scores energies (--energy), ``relax_calc`` drives relaxations
+    (--optimizer). They are the same object when the two methods match."""
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
@@ -98,12 +100,16 @@ def _setup(smiles: str, method: str):
     # The CLI drops trivial H-only C3 tops when relaxing (the production setting).
     dihedrals = detect_dihedrals(molh, drop_h_c3=True)
     calc = CalculatorFactory.create(method=method, mol=molh, charge=charge)
+    if optimizer is None or optimizer == method:
+        relax_calc = calc
+    else:
+        relax_calc = CalculatorFactory.create(method=optimizer, mol=molh, charge=charge)
 
     def stamp(atoms):
         apply_charge_spin(atoms, charge, default_multiplicity(atoms, charge))
         return atoms
 
-    return molh, dihedrals, calc, stamp
+    return molh, dihedrals, calc, relax_calc, stamp
 
 
 def _same_atoms(atoms, molh) -> bool:
@@ -165,7 +171,9 @@ def polish_trail(task: dict) -> dict:
             row["status"] = "no_final_frame"  # still running / timed out
             return row
         n_calls, e_e0 = int(m.group(1)), float(m.group(2))
-        molh, dihedrals, calc, stamp = _setup(task["smiles"], task["method"])
+        molh, dihedrals, calc, relax_calc, stamp = _setup(
+            task["smiles"], task["method"], task["optimizer"]
+        )
         if not _same_atoms(final, molh):
             row["status"] = "atom_order_mismatch"
             return row
@@ -173,7 +181,7 @@ def polish_trail(task: dict) -> dict:
         e_abs = _energy(final, calc)
         state = SimpleNamespace(start_energy=e_abs - e_e0, add_entry=None)
         new_atoms, new_e_e0 = solver._rotamer_polish(
-            final, e_e0, state, dihedrals, calc, calc
+            final, e_e0, state, dihedrals, calc, relax_calc
         )
         out = Path(task["out_dir"]) / os.path.basename(task["path"])
         tmp = out.with_suffix(".xyz.tmp")
@@ -211,7 +219,8 @@ def run_trails(a) -> None:
         if (want and mid not in want) or (config, mid, seed) in done:
             continue
         tasks.append(dict(path=p, config=config, mol_id=mid, seed=seed,
-                          smiles=smiles[mid], method=a.method, out_dir=str(a.out_geom_dir)))
+                          smiles=smiles[mid], method=a.method, optimizer=a.optimizer,
+                          out_dir=str(a.out_geom_dir)))
     print(f"{len(tasks)} trail(s) to polish ({len(done)} already done)", flush=True)
 
     fields = ["config", "mol_id", "seed", "status", "e_e0_before", "e_e0_after",
@@ -240,13 +249,26 @@ def run_trails(a) -> None:
         _patch_summaries(a, ok)
 
 
+def _summary_targets(a) -> list[tuple[str, Path]]:
+    """(source CSV, destination) pairs for --summary-glob; exits if any destination
+    resolves (symlinks included) to a source CSV, since sources are never modified."""
+    sources = sorted(glob.glob(a.summary_glob))
+    src_resolved = {Path(p).resolve() for p in sources}
+    pairs = [(p, a.out_summary_dir / os.path.basename(p)) for p in sources]
+    for p, dst in pairs:
+        if dst.resolve() in src_resolved:
+            sys.exit(f"error: summary output {dst} would overwrite source {p}; "
+                     f"choose a different --out-summary-dir")
+    return pairs
+
+
 def _patch_summaries(a, ok_rows) -> None:
     """Copies of the per-trial summary CSVs with e_e0_unconstrained = polished value."""
     new_e = {(r["config"], r["mol_id"], int(r["seed"])): float(r["e_e0_after"])
              for r in ok_rows}
     a.out_summary_dir.mkdir(parents=True, exist_ok=True)
     n_files = n_rows = 0
-    for p in sorted(glob.glob(a.summary_glob)):
+    for p, dst in _summary_targets(a):
         with open(p) as fh:
             reader = csv.DictReader(fh)
             fields, rows = reader.fieldnames, list(reader)
@@ -257,7 +279,7 @@ def _patch_summaries(a, ok_rows) -> None:
             if key in new_e:
                 r["e_e0_unconstrained"] = repr(new_e[key])
                 n_rows += 1
-        with open(a.out_summary_dir / os.path.basename(p), "w", newline="") as fh:
+        with open(dst, "w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=fields)
             w.writeheader()
             w.writerows(rows)
@@ -287,7 +309,9 @@ def polish_cell(task: dict) -> dict:
     try:
         raw = read(src / "raw.xyz", index=":")
         raw = raw if isinstance(raw, list) else [raw]
-        molh, dihedrals, calc, stamp = _setup(task["smiles"], task["method"])
+        molh, dihedrals, calc, relax_calc, stamp = _setup(
+            task["smiles"], task["method"], task["optimizer"]
+        )
         if not raw or not _same_atoms(raw[0], molh):
             row["status"] = "empty" if not raw else "atom_order_mismatch"
             return row
@@ -300,7 +324,7 @@ def polish_cell(task: dict) -> dict:
         ensemble = sorted(((at, e - e_ref, 0.0) for at, e in members), key=lambda t: t[1])
         state = SimpleNamespace(start_energy=e_ref, add_entry=None)
         expanded = solver._expand_ensemble_with_rotamers(
-            ensemble, state, dihedrals, calc, calc
+            ensemble, state, dihedrals, calc, relax_calc
         )
         new_raw = [at for at, _e, _w in expanded]
         dst.mkdir(parents=True, exist_ok=True)
@@ -342,7 +366,8 @@ def run_ensemble(a) -> None:
                 if (dst / "refined.xyz").exists() and not a.force:
                     continue
                 tasks.append(dict(mol=moldir.name, src=str(src), dst=str(dst),
-                                  smiles=smi, method=a.method, surface=a.method,
+                                  smiles=smi, method=a.method, optimizer=a.optimizer,
+                                  surface=a.method,
                                   refine_workers=a.refine_workers,
                                   bench_dir=str(a.bench_dir.resolve())))
     print(f"{len(tasks)} ensemble cell(s) to polish", flush=True)
@@ -375,7 +400,9 @@ def main() -> None:
                    help="per-trial summary CSVs to copy with e_e0_unconstrained updated")
     t.add_argument("--out-summary-dir", type=Path, default=None)
     t.add_argument("--mols", default=None, help="comma-separated mol_id subset")
-    t.add_argument("--method", default="gfn2", help="xtb surface (match the run)")
+    t.add_argument("--method", default="gfn2", help="energy surface (match the run's --energy)")
+    t.add_argument("--optimizer", default=None,
+                   help="relaxation surface (match the run's --optimizer; default --method)")
     t.add_argument("--workers", type=int, default=8)
 
     e = sub.add_parser("ensemble", help="expand ensemble_bench bouquet cells")
@@ -384,7 +411,9 @@ def main() -> None:
     e.add_argument("--manifest", type=Path, nargs="*", default=None,
                    help="optional; SMILES otherwise read from <mol>/summary.json")
     e.add_argument("--suffix", default="pol", help="new cell = <method><suffix>_<seed>")
-    e.add_argument("--method", default="gfn2", help="xtb surface (match the run)")
+    e.add_argument("--method", default="gfn2", help="energy surface (match the run's --energy)")
+    e.add_argument("--optimizer", default=None,
+                   help="relaxation surface (match the run's --optimizer; default --method)")
     e.add_argument("--workers", type=int, default=8)
     e.add_argument("--refine-workers", type=int, default=1)
     e.add_argument("--force", action="store_true")
@@ -395,6 +424,12 @@ def main() -> None:
     if a.mode == "trails":
         if a.summary_glob and a.out_summary_dir is None:
             ap.error("--summary-glob needs --out-summary-dir")
+        # Source trails are never modified: refuse an output dir that IS the source
+        # (resolve() follows directory symlinks, so an alias is caught too).
+        if a.out_geom_dir.resolve() == a.geom_dir.resolve():
+            ap.error("--out-geom-dir resolves to --geom-dir; source trails would be overwritten")
+        if a.summary_glob:
+            _summary_targets(a)  # fail before the (long) polish, not after
         run_trails(a)
     else:
         if not (a.bench_dir / "bench.py").exists():
