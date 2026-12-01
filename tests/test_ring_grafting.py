@@ -1,9 +1,10 @@
-"""Tests for Plan 2 Phase 2 post-BO ring-exocyclic genetic grafting."""
+"""Tests for post-BO ring-exocyclic grafting (alternate ring puckers x BO-best torsions)."""
 
 from __future__ import annotations
 
 import pytest
 
+import bouquet.solver as solver_mod
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.config import DEFAULT_RING_GRAFTS, RunOptions
 from bouquet.setup import (
@@ -17,7 +18,24 @@ from bouquet.solver import (
     _setup_initial_state,
     run_optimization,
 )
-from bouquet.solver_moves import _flex_ring_heavy_indices, build_ring_graft_candidates
+from bouquet.solver_moves import (
+    _flex_ring_heavy_indices,
+    build_ring_graft_candidates,
+    make_graft_validator,
+)
+
+# Substituted cyclohexane (two stereocentres) + exocyclic amide chain: several ring
+# puckers in the ETKDG pool and rotatable exocyclic torsions to graft.
+FLEX_RING_SMILES = "O[C@@H]1CCCC[C@H]1CCC(=O)Nc1ccccc1"
+
+
+def _flex_ring_setup(seed: int, smiles: str = FLEX_RING_SMILES, **kwargs):
+    """(candidates, mol, dihedrals, calc) from a 64-conformer unified ETKDG pool."""
+    kwargs.setdefault("max_confs", 16)
+    kwargs.setdefault("pool_size", 64)
+    cands, mol = get_initial_candidates(smiles, seed=seed, **kwargs)
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    return cands, mol, dihs, RDKitMMFFCalculator(mol)
 
 
 def test_ring_grafts_option_and_cli_flag():
@@ -36,14 +54,14 @@ def test_ring_grafts_option_and_cli_flag():
 
 def test_build_ring_graft_candidates_skips_acyclic_and_single_conformer():
     # Acyclic molecule -> no flexible rings -> empty list
-    cands_ac, mol_ac = get_initial_candidates("CCCC(=O)Nc1ccccc1", seed=1, max_confs=1, pool_size=24)
-    dihs_ac = detect_dihedrals(mol_ac, drop_h_c3=True)
-    calc_ac = RDKitMMFFCalculator(mol_ac)
+    cands_ac, mol_ac, dihs_ac, calc_ac = _flex_ring_setup(
+        1, smiles="CCCC(=O)Nc1ccccc1", max_confs=1, pool_size=24
+    )
     st_ac = _setup_initial_state(cands_ac[0], dihs_ac, calc_ac, calc_ac, False, None)
     assert build_ring_graft_candidates(st_ac, mol_ac, dihs_ac, max_grafts=6) == []
 
     # Flexible ring with only 1 conformer on mol -> no alternate ring puckers -> empty
-    atoms_1, mol_1 = get_initial_structure("O[C@@H]1CCCC[C@H]1CCC(=O)Nc1ccccc1", seed=1)
+    atoms_1, mol_1 = get_initial_structure(FLEX_RING_SMILES, seed=1)
     dihs_1 = detect_dihedrals(mol_1, drop_h_c3=True)
     calc_1 = RDKitMMFFCalculator(mol_1)
     st_1 = _setup_initial_state(atoms_1, dihs_1, calc_1, calc_1, False, None)
@@ -51,11 +69,7 @@ def test_build_ring_graft_candidates_skips_acyclic_and_single_conformer():
 
 
 def test_build_ring_graft_candidates_produces_distinct_alternate_rings():
-    # Flexible fused/substituted ring with multiple ring puckers + exocyclic rotors
-    smiles = "O[C@@H]1CCCC[C@H]1CCC(=O)Nc1ccccc1"
-    cands, mol = get_initial_candidates(smiles, seed=3, max_confs=16, pool_size=64)
-    dihs = detect_dihedrals(mol, drop_h_c3=True)
-    calc = RDKitMMFFCalculator(mol)
+    cands, mol, dihs, calc = _flex_ring_setup(3)
     state = _setup_initial_state(cands[0], dihs, calc, calc, False, None)
     _evaluate_initial_guesses(state, dihs, calc, calc, False, 6, seed=3, initial_conformers=None)
 
@@ -69,11 +83,30 @@ def test_build_ring_graft_candidates_produces_distinct_alternate_rings():
         assert _kabsch_rmsd(g.get_positions()[ring_idx], start_ring) >= 0.05
 
 
+def test_graft_validator_rejects_connectivity_and_stereo_changes():
+    cands, mol, _dihs, _calc = _flex_ring_setup(3)
+    start = cands[0]
+    validate = make_graft_validator(mol, start)
+    assert validate(start.copy()) is None
+
+    # Pull a heavy atom far from the molecule -> its bonds break.
+    broken = start.copy()
+    pos = broken.get_positions()
+    heavy = next(i for i, z in enumerate(broken.get_atomic_numbers()) if z == 8)
+    pos[heavy] += 5.0
+    broken.set_positions(pos)
+    assert "connectivity" in validate(broken)
+
+    # Mirror image: same bonds, both stereocentres inverted.
+    mirrored = start.copy()
+    pos = mirrored.get_positions()
+    pos[:, 0] *= -1.0
+    mirrored.set_positions(pos)
+    assert "stereochemistry" in validate(mirrored)
+
+
 def test_end_to_end_run_optimization_with_ring_grafts_is_monotonic():
-    smiles = "O[C@@H]1CCCC[C@H]1CCC(=O)Nc1ccccc1"
-    cands, mol = get_initial_candidates(smiles, seed=2, max_confs=16, pool_size=64)
-    dihs = detect_dihedrals(mol, drop_h_c3=True)
-    calc = RDKitMMFFCalculator(mol)
+    cands, mol, dihs, calc = _flex_ring_setup(2)
 
     final_off = run_optimization(
         cands[0].copy(), dihs, n_steps=4, calc=calc, relaxCalc=calc,
@@ -88,3 +121,49 @@ def test_end_to_end_run_optimization_with_ring_grafts_is_monotonic():
     e_off = calc.get_potential_energy(final_off)
     e_on = calc.get_potential_energy(final_on)
     assert e_on <= e_off + 1e-5
+
+
+def test_ensemble_path_validates_only_ring_grafts(monkeypatch):
+    """On the ensemble path, grafts join the tight-opt candidates and only they
+    go through the graft validator; adding them never raises the ensemble minimum."""
+    cands, mol, dihs, calc = _flex_ring_setup(2)
+
+    built: list[int] = []
+    validated: list[int] = []
+    real_build = solver_mod.build_ring_graft_candidates
+    real_make = solver_mod.make_graft_validator
+
+    def counting_build(*args, **kwargs):
+        grafts = real_build(*args, **kwargs)
+        built.append(len(grafts))
+        return grafts
+
+    def counting_make(*args, **kwargs):
+        validate = real_make(*args, **kwargs)
+
+        def wrapped(relaxed):
+            validated.append(1)
+            return validate(relaxed)
+
+        return wrapped
+
+    monkeypatch.setattr(solver_mod, "build_ring_graft_candidates", counting_build)
+    monkeypatch.setattr(solver_mod, "make_graft_validator", counting_make)
+
+    def run(ring_grafts):
+        _best, ensemble = run_optimization(
+            cands[0].copy(), dihs, n_steps=4, calc=calc, relaxCalc=calc,
+            init_steps=3, out_dir=None, relax=True, seed=2, mol=mol,
+            return_ensemble=True,
+            opts=RunOptions(ring_grafts=ring_grafts, gc_every=0, ensemble_steps=0),
+        )
+        return ensemble
+
+    ens_off = run(0)
+    assert built == [] and validated == []
+
+    ens_on = run(4)
+    assert len(built) == 1 and built[0] >= 1
+    # Called once per graft that survived relaxation -- never for the BO candidates.
+    assert 1 <= len(validated) <= built[0]
+    assert ens_on[0][1] <= ens_off[0][1] + 1e-5

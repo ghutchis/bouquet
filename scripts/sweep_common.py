@@ -628,8 +628,8 @@ def run_sweep(
             legacy = cert_fieldnames[: len(cert_fieldnames) - len(CERTIFICATE_DIAG_FIELDNAMES)]
             if existing_header == legacy:
                 # A sweep started before the acquisition diagnostics existed: keep
-                # appending in ITS layout (the extra keys are dropped, see
-                # cert_extrasaction) rather than refusing to resume.
+                # appending in ITS layout (the extra keys are dropped by the
+                # extrasaction="ignore" writer below) rather than refusing to resume.
                 cert_fieldnames = legacy
                 print(f"{cert_path}: pre-diagnostics certificate header; resuming "
                       "without the t_cert/t_prior/acq_* columns.")

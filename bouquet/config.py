@@ -115,7 +115,7 @@ GC_D_THRESHOLD = 6
 DEFAULT_GC_EVERY = 5
 DEFAULT_GC_WARMUP = 5
 
-# Post-BO ring-exocyclic grafting (Plan 2 Phase 2): on flexible-ring molecules,
+# Post-BO ring-exocyclic grafting: on flexible-ring molecules,
 # graft BO's top distinct exocyclic torsion states onto alternate ring puckers
 # already stored in mol's unified ETKDG pool, clash-screen + MMFF-quench, and
 # tightly relax the top N grafts (with stereo + connectivity guards). Benchmarked
@@ -236,7 +236,7 @@ DEFAULT_PRIOR_DECAY = 0.5
 # prior's von Mises mixture (+ its backward) was still evaluated on every L-BFGS call,
 # ~40% of t_acq in a d=12 profile. 0 restores the old always-on behaviour (the paired
 # control arm). The prior MODULE is unaffected: category warmup and peak init still use it.
-PRIOR_EXPONENT_FLOOR = 1e-4
+DEFAULT_PRIOR_EXPONENT_FLOOR = 1e-4
 # Cap on von Mises concentration when fitted priors are used for search; see
 # bouquet.priors.DEFAULT_MAX_CONCENTRATION.
 DEFAULT_PRIOR_MAX_CONCENTRATION = 50.0
@@ -338,7 +338,7 @@ class RunOptions:
     # Prior (PiBO) weighting
     initial_prior_exponent: float = DEFAULT_PRIOR_EXPONENT
     prior_exponent_decay: float = DEFAULT_PRIOR_DECAY
-    prior_exponent_floor: float = PRIOR_EXPONENT_FLOOR
+    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
 
     # Gradient-enhanced surrogate + its cost controls
     use_gradients: bool = False

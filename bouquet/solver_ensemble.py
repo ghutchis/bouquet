@@ -35,7 +35,7 @@ from ase.calculators.calculator import Calculator
 from botorch.models import SingleTaskGP
 from botorch.models.transforms.outcome import Standardize
 
-from bouquet.assess import relax_structure
+from bouquet.assess import _reset_calculators, relax_structure
 from bouquet.config import (
     ENSEMBLE_BASIN_DEG,
     ENSEMBLE_BOUNDARY_HI_KCAL,
@@ -259,7 +259,10 @@ def _perform_ensemble_relaxation(
         graft_range = range(len(extras), len(extras) + len(grafts))
 
         def validate(k: int, relaxed: Atoms) -> str | None:
-            return graft_validator(relaxed) if k in graft_range else None
+            if k not in graft_range:
+                return None
+            reason = graft_validator(relaxed)
+            return None if reason is None else f"ring graft {reason}"
 
     return tight_optimize_and_weight(
         to_optimize, calc, relaxCalc, state.start_energy,
@@ -287,6 +290,10 @@ def tight_optimize_and_weight(
     dropped. ``validate(k, relaxed)`` (if given) is an extra post-relaxation check on
     candidate ``k``: a non-``None`` return is the rejection reason and drops it.
     ``add_entry`` (if given) records each surviving optimum in the run state.
+
+    Every dropped candidate resets the calculators, so a broken SCF solution from a
+    failed or different-species relaxation cannot carry over into the next one
+    (see :func:`bouquet.assess._reset_calculators`).
     """
     window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
     e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
@@ -299,6 +306,7 @@ def tight_optimize_and_weight(
         energy, a = relax_structure(a, calc, relaxCalc, steps=None)
         rel = energy - start_energy
         if rel >= FAILURE_ENERGY_EV:  # relative cutoff, as in candidate selection
+            _reset_calculators(calc, relaxCalc)
             continue
         # A tight, unconstrained opt that formed/broke a bond is a different species,
         # not a conformer of the input candidate -- discard it (cf. the final-relax
@@ -308,6 +316,7 @@ def tight_optimize_and_weight(
                 f"Tight opt {k+1}/{len(to_optimize)}: connectivity changed "
                 f"(formed/broke a bond); discarding."
             )
+            _reset_calculators(calc, relaxCalc)
             continue
         if validate is not None:
             reason = validate(k, a)
@@ -315,6 +324,7 @@ def tight_optimize_and_weight(
                 logger.info(
                     f"Tight opt {k+1}/{len(to_optimize)}: {reason}; discarding."
                 )
+                _reset_calculators(calc, relaxCalc)
                 continue
         optimized.append((a, rel))
         if add_entry is not None:

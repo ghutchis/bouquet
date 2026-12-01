@@ -11,6 +11,9 @@ fold valley a dihedral-pinned step cannot cross:
 
 Both reach back into :mod:`bouquet.surrogate` for the reduced-space selector but only
 reference :class:`bouquet.solver.OptimizationState` for typing (see TYPE_CHECKING).
+
+Also home to the graph-cut crossover proposal and the post-BO ring-exocyclic grafts
+(:func:`build_ring_graft_candidates`), which share a short MMFF quench for ranking.
 """
 
 from __future__ import annotations
@@ -18,7 +21,9 @@ from __future__ import annotations
 # See bouquet/__init__.py for the lazy-import rationale.
 __lazy_modules__ = ["numpy", "torch"]
 
+import logging
 import math
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -27,9 +32,16 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator
 
 from bouquet.assess import _reset_calculators, evaluate_energy, relax_structure
-from bouquet.config import FAILURE_ENERGY_EV, RELAX_FAILURE_ENERGY_EV
+from bouquet.config import (
+    DEFAULT_RING_DEDUP_RMSD,
+    FAILURE_ENERGY_EV,
+    KCAL_TO_EV,
+    RELAX_FAILURE_ENERGY_EV,
+)
 from bouquet.setup import (
     DihedralInfo,
+    _greedy_distinct,
+    _heavy_atom_indices,
     _kabsch_rmsd,
     _periodic_torsion_rms_deg,
     ff_optimize_confs,
@@ -40,7 +52,11 @@ from bouquet.setup import (
 from bouquet.surrogate import _select_next_points_botorch
 
 if TYPE_CHECKING:
+    from rdkit import Chem
+
     from bouquet.solver import OptimizationState
+
+logger = logging.getLogger(__name__)
 
 
 # Phase 2.5 low-mode move relaxation budgets. The constrained pre-relax removes the
@@ -522,8 +538,6 @@ def _propose_gc_crossover(
         return pool[0]
 
     # Fast MMFF94 (UFF fallback) 20-step quench on 3D offspring coordinates
-    from rdkit import Chem
-
     from bouquet.clash import TorsionGeometry
 
     if state.gc_geom is None:
@@ -532,30 +546,46 @@ def _propose_gc_crossover(
             if state.clash_feasibility is not None
             else TorsionGeometry(state.start_atoms, dihedrals)
         )
-    pos_batch = state.gc_geom.build_batch(pool)
+    quenched = _mmff_quench(mol_ref, state.gc_geom.build_batch(pool))
+    if quenched is None:
+        # No ranking is possible, so let the caller fall back to a standard BO step.
+        return None
+    _, energies = quenched
+    return pool[int(np.nanargmin(np.where(np.isfinite(energies), energies, np.nan)))]
+
+
+def _mmff_quench(mol_ref, positions) -> tuple[Chem.Mol, np.ndarray] | None:
+    """Short MMFF94 (UFF fallback) quench of each geometry in ``positions``.
+
+    Returns a copy of ``mol_ref`` holding one quenched conformer per position (in
+    order) and their force-field energies, or None when the geometries cannot be
+    ranked: no positions, both force fields failed (e.g. unparameterized atoms),
+    or no finite energy.
+    """
+    from rdkit import Chem
 
     work = Chem.Mol(mol_ref)
     work.RemoveAllConformers()
     n_atoms = work.GetNumAtoms()
-    for pos in pos_batch:
+    for pos in positions:
         conf = Chem.Conformer(n_atoms)
         conf.SetPositions(np.ascontiguousarray(pos, dtype=np.float64))
         work.AddConformer(conf, assignId=True)
+    if work.GetNumConformers() == 0:
+        return None
 
     try:
         res = ff_optimize_confs(work, max_iters=_GC_MMFF_QUENCH_ITERS)
     except Exception:
-        # MMFF and the UFF fallback both failed (e.g. unparameterized atoms): no
-        # ranking is possible, so let the caller fall back to a standard BO step.
         return None
     energies = np.array([float(e) for _, e in res], dtype=float)
-    if len(energies) != len(pool) or not np.isfinite(energies).any():
+    if len(energies) != work.GetNumConformers() or not np.isfinite(energies).any():
         return None
-    return pool[int(np.nanargmin(np.where(np.isfinite(energies), energies, np.nan)))]
+    return work, energies
 
 
 # ---------------------------------------------------------------------------
-# Post-BO ring-exocyclic genetic grafting (Plan 2 Phase 2)
+# Post-BO ring-exocyclic grafting
 # ---------------------------------------------------------------------------
 # The BO loop perturbs rotatable dihedrals on a single starting ring pucker.
 # After BO finishes optimizing the exocyclic folds, we graft its top distinct
@@ -566,7 +596,6 @@ _RING_GRAFT_MAX_SCAFFOLDS = 8
 _RING_GRAFT_TOP_EXO = 4
 _RING_GRAFT_RING_RMSD = 0.15
 _RING_GRAFT_EXO_SEP_DEG = 25.0
-_RING_GRAFT_DEDUP_RMSD = 0.20
 
 
 def _flex_ring_heavy_indices(mol) -> list[int]:
@@ -601,122 +630,108 @@ def build_ring_graft_candidates(
     if not ring_idx:
         return []
 
-    # 1. Extract up to _RING_GRAFT_MAX_SCAFFOLDS distinct alternate ring puckers
-    #    from mol's existing conformer pool (excluding start_atoms's ring pucker).
-    start_ring_pos = state.start_atoms.get_positions()[ring_idx]
-    confs = list(mol.GetConformers())
-    items = [
-        (
-            c.GetId(),
-            np.asarray(c.GetPositions(), dtype=float),
-            c.GetDoubleProp("ff_energy") if c.HasProp("ff_energy") else float(rank),
-        )
-        for rank, c in enumerate(confs)
-    ]
-    items.sort(key=lambda x: x[2])
-
-    alt_scaffolds: list[np.ndarray] = []
-    seen_ring_pos: list[np.ndarray] = [start_ring_pos]
-    for _, pos, _ in items:
-        rpos = pos[ring_idx]
-        if all(_kabsch_rmsd(rpos, prev) >= _RING_GRAFT_RING_RMSD for prev in seen_ring_pos):
-            alt_scaffolds.append(pos)
-            seen_ring_pos.append(rpos)
-            if len(alt_scaffolds) >= _RING_GRAFT_MAX_SCAFFOLDS:
-                break
+    # 1. Up to _RING_GRAFT_MAX_SCAFFOLDS distinct alternate ring puckers from mol's
+    #    conformer pool, lowest MMFF energy first (unscored conformers last),
+    #    excluding start_atoms's own pucker.
+    confs = sorted(
+        mol.GetConformers(),
+        key=lambda c: c.GetDoubleProp("ff_energy") if c.HasProp("ff_energy") else math.inf,
+    )
+    pool_pos = [np.asarray(c.GetPositions(), dtype=float) for c in confs]
+    keep = _greedy_distinct(
+        [pos[ring_idx] for pos in pool_pos],
+        _RING_GRAFT_RING_RMSD,
+        _kabsch_rmsd,
+        max_keep=_RING_GRAFT_MAX_SCAFFOLDS,
+        exclude=[state.start_atoms.get_positions()[ring_idx]],
+    )
+    alt_scaffolds = [pool_pos[i] for i in keep]
     if not alt_scaffolds:
         return []
 
-    # 2. Extract top distinct lowest-energy exocyclic torsion states found by BO.
+    # 2. BO's top distinct lowest-energy exocyclic torsion states.
     periods_deg = np.array([di.period_deg for di in dihedrals], dtype=float)
     obs_coords = state.observed_coords.cpu().numpy() % periods_deg
     obs_e = state.observed_energies.cpu().numpy()
     valid = np.nonzero(obs_e < FAILURE_ENERGY_EV)[0]
-    if valid.size == 0:
-        return []
     order = valid[np.argsort(obs_e[valid])]
-    exo_states: list[np.ndarray] = []
-    for i in order:
-        c = obs_coords[i]
-        if all(
-            _periodic_torsion_rms_deg(c, prev, periods_deg) >= _RING_GRAFT_EXO_SEP_DEG
-            for prev in exo_states
-        ):
-            exo_states.append(c)
-            if len(exo_states) >= _RING_GRAFT_TOP_EXO:
-                break
-    if not exo_states:
+    keep = _greedy_distinct(
+        obs_coords[order],
+        _RING_GRAFT_EXO_SEP_DEG,
+        lambda a, b: _periodic_torsion_rms_deg(a, b, periods_deg),
+        max_keep=_RING_GRAFT_TOP_EXO,
+    )
+    if not keep:
         return []
-    exo_arr = np.asarray(exo_states, dtype=float)
+    exo_arr = np.asarray(obs_coords[order[keep]], dtype=float)
 
-    # 3. Graft alternate ring scaffolds x BO-best exocyclic torsions, clash-screen,
-    #    and rank by a fast 20-step MMFF94 (UFF fallback) quench.
-    from rdkit import Chem
-
+    # 3. Graft each alternate scaffold x BO-best exocyclic state (clash-screened),
+    #    then rank by a fast 20-step MMFF94 (UFF fallback) quench.
     from bouquet.clash import TorsionGeometry, build_feasibility
 
-    work = Chem.Mol(mol)
-    work.RemoveAllConformers()
-    n_atoms = work.GetNumAtoms()
+    graft_pos: list[np.ndarray] = []
     for spos in alt_scaffolds:
-        a = state.start_atoms.copy()
-        a.set_positions(spos)
+        scaffold = state.start_atoms.copy()
+        scaffold.set_positions(spos)
         feas = (
             build_feasibility(
-                a,
-                mol,
-                dihedrals,
-                threshold=clash_threshold,
-                exclude_hbonds=clash_exclude_hbonds,
+                scaffold, mol, dihedrals,
+                threshold=clash_threshold, exclude_hbonds=clash_exclude_hbonds,
             )
             if clash_constraint
             else None
         )
-        geom = feas.geometry if feas is not None else TorsionGeometry(a, dihedrals)
-        cand_thetas = (
-            exo_arr[np.asarray(feas(exo_arr), dtype=bool)]
-            if feas is not None
-            else exo_arr
-        )
-        if len(cand_thetas) == 0:
-            continue
-        for pos in geom.build_batch(cand_thetas):
-            conf = Chem.Conformer(n_atoms)
-            conf.SetPositions(np.ascontiguousarray(pos, dtype=np.float64))
-            work.AddConformer(conf, assignId=True)
+        if feas is None:
+            geom, thetas = TorsionGeometry(scaffold, dihedrals), exo_arr
+        else:
+            geom, thetas = feas.geometry, exo_arr[np.asarray(feas(exo_arr), dtype=bool)]
+        if len(thetas):
+            graft_pos.extend(geom.build_batch(thetas))
 
-    if work.GetNumConformers() == 0:
+    quenched = _mmff_quench(mol, graft_pos)
+    if quenched is None:
         return []
+    work, energies = quenched
 
-    try:
-        res = ff_optimize_confs(work, max_iters=_GC_MMFF_QUENCH_ITERS)
-    except Exception:
-        return []
-
-    cids = [c.GetId() for c in work.GetConformers()]
-    energies = np.array([float(e) for _, e in res], dtype=float)
-    if len(energies) != len(cids) or not np.isfinite(energies).any():
-        return []
-
-    heavy_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
-    if len(heavy_idx) < 3:
-        heavy_idx = list(range(n_atoms))
-
-    ranked = np.argsort(np.where(np.isfinite(energies), energies, np.inf))
-    kept_heavy: list[np.ndarray] = []
+    # 4. Keep the lowest-energy, heavy-atom-distinct quenched grafts.
+    quenched_pos = [np.asarray(c.GetPositions(), dtype=float) for c in work.GetConformers()]
+    ranked = [i for i in np.argsort(energies) if np.isfinite(energies[i])]
+    heavy_idx = _heavy_atom_indices(mol)
+    keep = _greedy_distinct(
+        [quenched_pos[i][heavy_idx] for i in ranked],
+        DEFAULT_RING_DEDUP_RMSD,
+        _kabsch_rmsd,
+        max_keep=max_grafts,
+    )
     grafts: list[Atoms] = []
-    for idx in ranked:
-        if len(grafts) >= max_grafts or not np.isfinite(energies[idx]):
-            break
-        pos = np.asarray(work.GetConformer(cids[idx]).GetPositions(), dtype=float)
-        ph = pos[heavy_idx]
-        if all(_kabsch_rmsd(ph, prev) >= _RING_GRAFT_DEDUP_RMSD for prev in kept_heavy):
-            kept_heavy.append(ph)
-            cand_atoms = state.start_atoms.copy()
-            cand_atoms.set_constraint()
-            cand_atoms.set_positions(pos)
-            grafts.append(cand_atoms)
+    for k in keep:
+        graft = state.start_atoms.copy()
+        graft.set_constraint()
+        graft.set_positions(quenched_pos[ranked[k]])
+        grafts.append(graft)
     return grafts
+
+
+def make_graft_validator(mol, start_atoms: Atoms) -> Callable[[Atoms], str | None]:
+    """Post-relaxation guard for ring grafts: returns a rejection reason, or None.
+
+    A graft sits on a different ring scaffold than the start structure, so its own
+    pre-relaxation bonds are no reference: connectivity is compared against the
+    START structure, and stereochemistry against the start's stereo signature.
+    """
+    from bouquet.rings.harvest import stereo_retained, stereo_signature
+
+    start_sig = stereo_signature(mol, start_atoms)
+    ref_bonds = geometry_bond_set(start_atoms)
+
+    def validate(relaxed: Atoms) -> str | None:
+        if geometry_bond_set(relaxed) != ref_bonds:
+            return "connectivity changed vs start structure"
+        if not stereo_retained(mol, relaxed, start_sig):
+            return "stereochemistry inverted"
+        return None
+
+    return validate
 
 
 def _evaluate_ring_grafts(
@@ -730,56 +745,46 @@ def _evaluate_ring_grafts(
     relaxCalc: Calculator,
 ) -> tuple[Atoms, float]:
     """Tightly relax post-BO ring grafts (stereo + connectivity guarded) and
-    return the lowest-energy valid structure between the BO final and grafts."""
+    return the lowest-energy valid structure between the BO final and grafts.
+
+    A failed or rejected relaxation resets the calculators so a broken SCF
+    solution cannot carry over into the next graft (cf. :func:`_species_guard`).
+    """
     if not grafts:
         return best_atoms, best_e_e0
 
-    import logging
-
-    from bouquet.config import KCAL_TO_EV
-    from bouquet.rings.harvest import stereo_retained, stereo_signature
-
-    log = logging.getLogger("bouquet.solver")
-    start_sig = stereo_signature(mol, state.start_atoms)
-    ref_bonds = geometry_bond_set(state.start_atoms)
-    best_energy = state.start_energy + best_e_e0
-    initial_best = best_energy
+    validate = make_graft_validator(mol, state.start_atoms)
+    best_energy = initial_best = state.start_energy + best_e_e0
     n_valid = 0
 
-    for k, cand in enumerate(grafts):
-        a = cand.copy()
-        a.set_constraint()
-        energy, rel_a = relax_structure(a, calc, relaxCalc, steps=None)
-        if energy >= RELAX_FAILURE_ENERGY_EV:
+    for k, graft in enumerate(grafts):
+        energy, relaxed = relax_structure(graft.copy(), calc, relaxCalc, steps=None)
+        if _relax_failed(energy):
+            _reset_calculators(calc, relaxCalc)
             continue
-        if geometry_bond_set(rel_a) != ref_bonds:
-            log.info(
-                f"Ring graft {k + 1}/{len(grafts)}: connectivity changed; discarding."
-            )
-            continue
-        if not stereo_retained(mol, rel_a, start_sig):
-            log.info(
-                f"Ring graft {k + 1}/{len(grafts)}: stereochemistry inverted; discarding."
-            )
+        reason = validate(relaxed)
+        if reason is not None:
+            logger.info(f"Ring graft {k + 1}/{len(grafts)}: {reason}; discarding.")
+            _reset_calculators(calc, relaxCalc)
             continue
         n_valid += 1
         if energy < best_energy - 1e-6:
             best_energy = float(energy)
-            best_atoms = rel_a
+            best_atoms = relaxed
             best_e_e0 = best_energy - state.start_energy
             if state.add_entry is not None:
-                coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
-                state.add_entry(coords, best_atoms, best_energy)
+                coords = np.array([d.get_angle(relaxed) for d in dihedrals])
+                state.add_entry(coords, relaxed, best_energy)
 
     if best_energy < initial_best - 1e-6:
         gain_kcal = (initial_best - best_energy) / KCAL_TO_EV
-        log.info(
+        logger.info(
             f"Post-BO ring grafting: found lower-energy alternate ring conformer "
             f"(-{gain_kcal:.2f} kcal/mol across {n_valid}/{len(grafts)} valid grafts); "
             f"E: {best_energy}. E-E0: {best_e_e0}"
         )
     else:
-        log.info(
+        logger.info(
             f"Post-BO ring grafting: evaluated {n_valid}/{len(grafts)} valid alternate-ring "
             f"graft(s); BO ring conformer remained lowest."
         )

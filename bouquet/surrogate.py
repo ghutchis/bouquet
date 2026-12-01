@@ -52,11 +52,11 @@ from bouquet.config import (
     ACQ_NUM_RESTARTS,
     ACQ_RAW_SAMPLES,
     DEFAULT_CERTIFICATE_BETAS,
+    DEFAULT_PRIOR_EXPONENT_FLOOR,
     ENERGY_CLIP_OFFSET,
     GP_PERIOD_LENGTH_MEAN,
     GP_PERIOD_LENGTH_STD,
     KERNEL_ARMS,
-    PRIOR_EXPONENT_FLOOR,
 )
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
 
@@ -632,32 +632,28 @@ def _optimize_acqf_clash_free(
         seed_offset=seed_offset, periods_deg=periods_deg,
     )
     if pool is None:
-        if stats is not None:
-            stats["acq_restarts"] = num_restarts
-        with _count_module_calls(acqf, stats, "acq_calls", "acq_points"):
-            candidate, _ = optimize_acqf(
-                acqf, bounds=bounds, q=1,
-                num_restarts=num_restarts, raw_samples=raw_samples,
-            )
-        return candidate
-
-    with torch.no_grad():
-        values = acqf(pool.unsqueeze(1))
-    n_ic = min(num_restarts, len(pool))
-    top = torch.topk(values, n_ic).indices
-    best_pool_point = pool[top[0]].unsqueeze(0)
+        # Unconstrained: botorch draws its own raw samples for the restarts.
+        restart_kwargs = {"num_restarts": num_restarts, "raw_samples": raw_samples}
+    else:
+        # Clash-free: start the restarts from the best-scoring feasible pool points.
+        with torch.no_grad():
+            values = acqf(pool.unsqueeze(1))
+        n_ic = min(num_restarts, len(pool))
+        top = torch.topk(values, n_ic).indices
+        restart_kwargs = {
+            "num_restarts": n_ic,
+            "batch_initial_conditions": pool[top].unsqueeze(1),
+        }
 
     if stats is not None:
-        stats["acq_restarts"] = n_ic
+        stats["acq_restarts"] = restart_kwargs["num_restarts"]
     with _count_module_calls(acqf, stats, "acq_calls", "acq_points"):
-        candidate, _ = optimize_acqf(
-            acqf, bounds=bounds, q=1,
-            num_restarts=n_ic,
-            batch_initial_conditions=pool[top].unsqueeze(1),
-        )
-    if bool(feasible(candidate.detach().cpu().numpy() * periods_deg)[0]):
+        candidate, _ = optimize_acqf(acqf, bounds=bounds, q=1, **restart_kwargs)
+
+    if pool is None or bool(feasible(candidate.detach().cpu().numpy() * periods_deg)[0]):
         return candidate
-    return best_pool_point
+    # The refined optimum drifted into a clash: fall back to the best pool point.
+    return pool[top[0]].unsqueeze(0)
 
 
 def _compute_certificate(
@@ -740,7 +736,7 @@ def _select_next_points_botorch(
     train_y: torch.Tensor,
     prior_module: DihedralPriorModule | None = None,
     prior_exponent: float = 0.0,
-    prior_exponent_floor: float = PRIOR_EXPONENT_FLOOR,
+    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR,
     observed_gradients: torch.Tensor | None = None,
     use_gradients: bool = False,
     gp_frozen_hypers: dict | None = None,
@@ -770,7 +766,7 @@ def _select_next_points_botorch(
         prior_exponent_floor: The PiBO wrapper is used only while
             ``prior_exponent > prior_exponent_floor``; below it the decayed prior
             contributes nothing measurable and is dropped from the acquisition
-            (0 keeps it for any positive exponent). See config.PRIOR_EXPONENT_FLOOR.
+            (0 keeps it for any positive exponent). See config.DEFAULT_PRIOR_EXPONENT_FLOOR.
         observed_gradients: Optional dE/dtheta (eV/rad), shape (n_observations,
             n_dims), index-aligned with ``train_X``; NaN rows are dropped.
         use_gradients: If True (and gradients are provided), fit the

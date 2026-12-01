@@ -29,6 +29,8 @@ from rdkit.Chem import AllChem, rdDetermineBonds, rdMolTransforms
 from bouquet.config import (
     DEFAULT_ETKDG_CLUSTER_DEG,
     DEFAULT_ETKDG_FALLBACK_CLUSTER_DEG,
+    DEFAULT_RING_DEDUP_RMSD,
+    DEFAULT_RING_EMBED_POOL,
     etkdg_seed_pool_size,
 )
 
@@ -175,7 +177,10 @@ def num_initial_embeddings(mol: Chem.Mol, cap: int) -> int:
 
 
 def _kabsch_rmsd(p: np.ndarray, q: np.ndarray) -> float:
-    """Heavy-atom Kabsch RMSD (Angstrom) between two coordinate arrays ``(N, 3)``."""
+    """Proper-rotation Kabsch RMSD (Angstrom) between two ``(N, 3)`` coordinate sets.
+
+    Both sets are centered internally; atom order must correspond.
+    """
     pc = p - p.mean(axis=0)
     qc = q - q.mean(axis=0)
     h = pc.T @ qc
@@ -187,6 +192,50 @@ def _kabsch_rmsd(p: np.ndarray, q: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.sum(diff**2, axis=1))))
 
 
+def _heavy_atom_indices(mol: Chem.Mol) -> list[int]:
+    """Heavy-atom indices of ``mol`` for RMSD comparisons (all atoms if < 3 heavy)."""
+    heavy_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
+    return heavy_idx if len(heavy_idx) >= 3 else list(range(mol.GetNumAtoms()))
+
+
+def _greedy_distinct(
+    points,
+    threshold: float,
+    distance,
+    *,
+    max_keep: int | None = None,
+    exclude=(),
+) -> list[int]:
+    """Indices of a greedy distinct subset of ``points``, taken in the given order.
+
+    Each point is kept when ``distance(point, other) >= threshold`` for every point
+    already kept and every point in ``exclude``; selection stops once ``max_keep``
+    points are kept. Pass ``points`` pre-sorted by preference (e.g. energy).
+    """
+    kept: list[int] = []
+    kept_points: list = list(exclude)
+    for i, point in enumerate(points):
+        if max_keep is not None and len(kept) >= max_keep:
+            break
+        if all(distance(point, other) >= threshold for other in kept_points):
+            kept.append(i)
+            kept_points.append(point)
+    return kept
+
+
+def _etkdg_params(seed: int, num_threads: int, random_coords: bool = False):
+    """ETKDGv3 parameters; the random-coordinate variant is the embedding fallback."""
+    params = AllChem.ETKDGv3()
+    params.randomSeed = int(seed)
+    params.numThreads = num_threads
+    if random_coords:
+        params.useRandomCoords = True
+    else:
+        params.useSmallRingTorsions = True
+        params.useMacrocycleTorsions = True
+    return params
+
+
 def _embed_mmff_pool(
     mol: Chem.Mol,
     num_confs: int,
@@ -196,25 +245,20 @@ def _embed_mmff_pool(
     """Embed ``num_confs`` ETKDGv3 conformers into ``mol`` in-place, optimize
     with MMFF94 (UFF fallback), and stamp each conformer's ``ff_energy`` prop."""
     mol.RemoveAllConformers()
-    params = AllChem.ETKDGv3()
-    params.useSmallRingTorsions = True
-    params.useMacrocycleTorsions = True
-    params.randomSeed = int(seed)
-    if hasattr(params, "numThreads"):
-        params.numThreads = num_threads
-    conf_ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=num_confs, params=params))
-
+    conf_ids = list(
+        AllChem.EmbedMultipleConfs(
+            mol, numConfs=num_confs, params=_etkdg_params(seed, num_threads)
+        )
+    )
     if not conf_ids:
         logger.warning("ETKDG embedding failed, trying with random coordinates")
-        fallback = AllChem.ETKDGv3()
-        fallback.randomSeed = int(seed)
-        fallback.useRandomCoords = True
-        if hasattr(fallback, "numThreads"):
-            fallback.numThreads = num_threads
         conf_ids = list(
-            AllChem.EmbedMultipleConfs(mol, numConfs=num_confs, params=fallback)
+            AllChem.EmbedMultipleConfs(
+                mol,
+                numConfs=num_confs,
+                params=_etkdg_params(seed, num_threads, random_coords=True),
+            )
         )
-
     if not conf_ids:
         return [], []
 
@@ -230,7 +274,7 @@ def _dedup_mmff_conformers(
     conf_ids: list[int],
     energies: list[float],
     max_keep: int,
-    rmsd_thr: float = 0.20,
+    rmsd_thr: float = DEFAULT_RING_DEDUP_RMSD,
 ) -> list[int]:
     """Select up to ``max_keep`` geometrically distinct low-MMFF conformer IDs.
 
@@ -240,25 +284,14 @@ def _dedup_mmff_conformers(
     """
     if not conf_ids or max_keep <= 0:
         return []
-    order = sorted(range(len(conf_ids)), key=lambda i: energies[i])
-    if max_keep == 1:
-        return [conf_ids[order[0]]]
-
-    heavy_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
-    if len(heavy_idx) < 3:
-        heavy_idx = list(range(mol.GetNumAtoms()))
-
-    kept_ids: list[int] = []
-    kept_pos: list[np.ndarray] = []
-    for idx in order:
-        if len(kept_ids) >= max_keep:
-            break
-        cid = conf_ids[idx]
-        pos = np.asarray(mol.GetConformer(cid).GetPositions(), dtype=float)[heavy_idx]
-        if all(_kabsch_rmsd(pos, prev) >= rmsd_thr for prev in kept_pos):
-            kept_ids.append(cid)
-            kept_pos.append(pos)
-    return kept_ids
+    order = [cid for _, cid in sorted(zip(energies, conf_ids), key=lambda t: t[0])]
+    heavy_idx = _heavy_atom_indices(mol)
+    heavy_pos = [
+        np.asarray(mol.GetConformer(cid).GetPositions(), dtype=float)[heavy_idx]
+        for cid in order
+    ]
+    keep = _greedy_distinct(heavy_pos, rmsd_thr, _kabsch_rmsd, max_keep=max_keep)
+    return [order[i] for i in keep]
 
 
 def get_initial_candidates(
@@ -267,7 +300,7 @@ def get_initial_candidates(
     max_confs: int = 32,
     *,
     pool_size: int | None = None,
-    dedup_rmsd: float = 0.20,
+    dedup_rmsd: float = DEFAULT_RING_DEDUP_RMSD,
     num_threads: int = 1,
 ) -> tuple[list[Atoms], Chem.Mol]:
     """Generate ETKDG conformers as initial-structure candidates.
@@ -313,7 +346,9 @@ def get_initial_candidates(
     if not conf_ids:
         raise ValueError(f"Could not generate 3D coordinates for: {smiles}")
 
-    if pool_size is not None and len(conf_ids) > n_score:
+    # Only a pool larger than n_score needs trimming (without pool_size,
+    # n_embed == n_score and every embedded conformer is a candidate).
+    if len(conf_ids) > n_score:
         selected_ids = _dedup_mmff_conformers(
             mol, conf_ids, energies, max_keep=n_score, rmsd_thr=dedup_rmsd
         )
@@ -326,6 +361,47 @@ def get_initial_candidates(
 
     candidates = [mol_to_ase_atoms(mol, conf_id=cid) for cid in selected_ids]
     return candidates, mol
+
+
+def initial_pool_size(
+    smiles: str,
+    *,
+    candidate_cap: int,
+    init_method: str,
+    drop_h_c3: bool,
+) -> int | None:
+    """``pool_size`` for :func:`get_initial_candidates`, or None for no extra pool.
+
+    One embedded pool serves two consumers, so it is sized for the larger need:
+
+    * flexible-ring initial-structure selection (``candidate_cap > 1``) wants
+      ``DEFAULT_RING_EMBED_POOL`` conformers to dedup down from;
+    * ``--init-method etkdg`` wants ``etkdg_seed_pool_size(d)``. This must match the
+      ``n_pool`` that :func:`plan_etkdg_initial_points` computes from the run's
+      dihedrals, or it re-embeds instead of reusing the pool (it logs which).
+
+    Args:
+        smiles: SMILES string of the molecule.
+        candidate_cap: Max initial-structure candidates (1 = single embedding).
+        init_method: The run's ``--init-method``.
+        drop_h_c3: Same flag passed to :func:`detect_dihedrals` for the run.
+
+    Returns:
+        The pool size, or None when neither consumer needs more than the
+        default embedding count (or the SMILES does not parse).
+    """
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
+    mol = Chem.AddHs(mol)
+    target = 0
+    if candidate_cap > 1 and count_flexible_ring_atoms(mol) > 0:
+        target = DEFAULT_RING_EMBED_POOL
+    if init_method == "etkdg":
+        n_active = len(detect_dihedrals(mol, drop_h_c3=drop_h_c3))
+        if n_active > 0:
+            target = max(target, etkdg_seed_pool_size(n_active))
+    return target or None
 
 
 def select_initial_structure(
@@ -1114,13 +1190,12 @@ def plan_etkdg_initial_points(
     fallback_cluster_deg: float = DEFAULT_ETKDG_FALLBACK_CLUSTER_DEG,
     feasible=None,
     num_threads: int = 1,
-    reuse_conformers: bool = True,
 ) -> np.ndarray:
     """Generate distinct low-energy initial dihedral seeds via ETKDGv3 + MMFF94.
 
-    Reuses the MMFF-optimized conformers already stored on ``mol`` (when
-    ``reuse_conformers=True`` and ``mol`` carries at least ``pool_size``
-    conformers with ``"ff_energy"`` properties from :func:`get_initial_candidates`),
+    Reuses the MMFF-optimized conformers already stored on ``mol`` (when it
+    carries at least ``pool_size`` conformers with ``"ff_energy"`` properties
+    from :func:`get_initial_candidates`; see :func:`initial_pool_size`),
     otherwise embeds a fresh dimension-scaled ETKDGv3 + MMFF94 pool on a working
     copy. Filters out any torsion vector that clashes when applied to
     ``start_atoms``, sorts feasible conformers by force-field energy, and
@@ -1144,7 +1219,7 @@ def plan_etkdg_initial_points(
     )
 
     reused = False
-    if reuse_conformers and mol.GetNumConformers() >= n_pool:
+    if mol.GetNumConformers() >= n_pool:
         confs = list(mol.GetConformers())
         if all(c.HasProp("ff_energy") for c in confs):
             work = mol
@@ -1182,6 +1257,12 @@ def plan_etkdg_initial_points(
         return np.empty((0, d_eff), dtype=float)
     order = feas_idx[np.argsort([energies[i] for i in feas_idx])]
 
+    # Greedy clusters at cluster_deg, topped up at the looser fallback threshold
+    # when the first pass finds fewer than max_points.
+    def torsion_rms(a, b):
+        return _periodic_torsion_rms_deg(a, b, periods_deg)
+
+    candidates = raw_angles[order]
     selected: list[np.ndarray] = []
     thresholds = (
         (cluster_deg, fallback_cluster_deg)
@@ -1189,19 +1270,14 @@ def plan_etkdg_initial_points(
         else (cluster_deg,)
     )
     for thresh in thresholds:
-        for i in order:
-            if len(selected) >= max_points:
-                break
-            cand = raw_angles[i]
-            if _periodic_torsion_rms_deg(cand, start_coords, periods_deg) < thresh:
-                continue
-            if all(
-                _periodic_torsion_rms_deg(cand, prev, periods_deg) >= thresh
-                for prev in selected
-            ):
-                selected.append(cand)
         if len(selected) >= max_points:
             break
+        keep = _greedy_distinct(
+            candidates, thresh, torsion_rms,
+            max_keep=max_points - len(selected),
+            exclude=[start_coords, *selected],
+        )
+        selected.extend(candidates[i] for i in keep)
 
     src = "reused pool" if reused else "fresh embeddings"
     logger.info(

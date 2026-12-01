@@ -160,10 +160,11 @@ def _versions():
 
 def _fast_path_blockers():
     """Why BoTorch would NOT use its batched L-BFGS-B for bouquet's call ([] = fast).
-    The SciPy-version gate is the one that can differ between machines."""
+    The SciPy-version gate is the one that can differ between machines. Same check
+    bouquet runs at startup; any failure is recorded rather than aborting the report."""
     try:
-        from botorch.generation.gen import get_reasons_against_fast_path
-        return get_reasons_against_fast_path("L-BFGS-B", True, {"maxiter": 2000}, None)
+        from bouquet.surrogate import botorch_fast_path_blockers
+        return botorch_fast_path_blockers()
     except Exception as e:
         return [f"unknown ({e!r})"]
 

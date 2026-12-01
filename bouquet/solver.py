@@ -41,8 +41,8 @@ from bouquet.config import (
     DEFAULT_GC_WARMUP,
     DEFAULT_RELAXATION_STEPS,
     DEFAULT_PRIOR_DECAY,
-    PRIOR_EXPONENT_FLOOR,
     DEFAULT_PRIOR_EXPONENT,
+    DEFAULT_PRIOR_EXPONENT_FLOOR,
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
@@ -83,6 +83,7 @@ from bouquet.solver_moves import (
     _species_guard,
     build_graph_cuts,
     build_ring_graft_candidates,
+    make_graft_validator,
 )
 from bouquet.solver_ensemble import (
     _build_selection_gp,
@@ -257,7 +258,7 @@ class OptimizationState:
     prior_module: DihedralPriorModule | None = None
     prior_exponent: float = DEFAULT_PRIOR_EXPONENT
     prior_decay: float = DEFAULT_PRIOR_DECAY
-    prior_exponent_floor: float = PRIOR_EXPONENT_FLOOR
+    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
     # Exact per-dihedral rotational symmetry orders (m_j in {1, 2, 3, 6});
     # each dihedral j has irreducible period 360 / m_j degrees.
     symmetry_orders: tuple[int, ...] | None = None
@@ -1583,17 +1584,12 @@ def run_optimization(
             f"before any energy evaluation."
         )
 
-    # Post-BO ring-exocyclic grafting (Plan 2 Phase 2): on flexible-ring
-    # molecules with alternate ring puckers in `mol`'s conformer pool, graft
-    # BO's top exocyclic folds onto alternate rings so single-scaffold BO isn't
-    # trapped on a suboptimal ring pucker.
+    # Post-BO ring-exocyclic grafting: on flexible-ring molecules with alternate
+    # ring puckers in `mol`'s conformer pool, graft BO's top exocyclic folds onto
+    # alternate rings so single-scaffold BO isn't trapped on a suboptimal ring
+    # pucker. (build_ring_graft_candidates returns [] when there is nothing to graft.)
     ring_grafts: list[Atoms] = []
-    if (
-        opts.ring_grafts > 0
-        and relax
-        and mol is not None
-        and mol.GetNumConformers() >= 2
-    ):
+    if opts.ring_grafts > 0 and relax:
         ring_grafts = build_ring_graft_candidates(
             state,
             mol,
@@ -1612,32 +1608,17 @@ def run_optimization(
             _perform_ensemble_exploration(
                 state, dihedrals, calc, relaxCalc, relax, opts, seed=seed
             )
-        extra_ens = list(ensemble_seed_geometries or [])
-        # Ring grafts get the same guards as _evaluate_ring_grafts: after the tight
-        # opt, connectivity must match the START structure (not just the graft's own
-        # pre-opt bonds) and stereochemistry must be retained.
-        graft_validator = None
-        if ring_grafts:
-            from bouquet.rings.harvest import stereo_retained, stereo_signature
-
-            start_sig = stereo_signature(mol, state.start_atoms)
-            ref_bonds = geometry_bond_set(state.start_atoms)
-
-            def graft_validator(rel_a: Atoms) -> str | None:
-                if geometry_bond_set(rel_a) != ref_bonds:
-                    return "ring graft connectivity changed vs start structure"
-                if not stereo_retained(mol, rel_a, start_sig):
-                    return "ring graft stereochemistry inverted"
-                return None
-
         # Select and tightly optimize the low-energy ensemble. The best member
         # is the lowest-energy conformer; fall back to single-best relaxation if
         # the ensemble comes back empty (e.g. all evaluations failed).
         ensemble = _perform_ensemble_relaxation(
             state, dihedrals, calc, relaxCalc,
-            extra_candidates=extra_ens or None,
+            extra_candidates=ensemble_seed_geometries,
             graft_candidates=ring_grafts or None,
-            graft_validator=graft_validator,
+            # Same guard as _evaluate_ring_grafts on the single-best path.
+            graft_validator=(
+                make_graft_validator(mol, state.start_atoms) if ring_grafts else None
+            ),
         )
         if ensemble:
             best_atoms, best_e_e0, _weight = ensemble[0]
