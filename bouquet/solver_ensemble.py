@@ -52,6 +52,8 @@ from bouquet.config import (
     ENSEMBLE_WINDOW_KCAL,
     FAILURE_ENERGY_EV,
     KCAL_TO_EV,
+    ROTAMER_POLISH_ENSEMBLE_MEMBERS,
+    ROTAMER_POLISH_MIN_GAIN_KCAL,
     RunOptions,
 )
 from bouquet.ensemble import (
@@ -62,6 +64,7 @@ from bouquet.ensemble import (
     _exploration_plan,
     _periodic_min_dist,
     _resolve_ensemble_budget,
+    _rmsd,
 )
 from bouquet.setup import DihedralInfo, geometry_bond_set
 from bouquet.surrogate import (
@@ -288,9 +291,6 @@ def tight_optimize_and_weight(
     candidate ``k``: a non-``None`` return is the rejection reason and drops it.
     ``add_entry`` (if given) records each surviving optimum in the run state.
     """
-    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
-    e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
-
     optimized: list[tuple[Atoms, float]] = []
     for k, atoms in enumerate(to_optimize):
         a = atoms.copy()
@@ -323,11 +323,24 @@ def tight_optimize_and_weight(
             )
         logger.info(f"Tight opt {k+1}/{len(to_optimize)}: E-E0 = {rel:12.6f} eV")
 
+    return _dedup_window_weight(optimized)
+
+
+def _dedup_window_weight(
+    optimized: list[tuple[Atoms, float]],
+) -> list[tuple[Atoms, float, float]]:
+    """Dedup -> reporting window -> Boltzmann weights on tight-optimized minima.
+
+    ``optimized`` is ``[(atoms, relative_energy_eV)]`` in any order; returns
+    ``[(atoms, relative_energy_eV, weight)]`` sorted by energy ascending.
+    """
     if not optimized:
         return []
+    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
+    e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
 
     # Post-optimization dedup: pre-opt duplicates can split, distinct points merge.
-    optimized.sort(key=lambda t: t[1])
+    optimized = sorted(optimized, key=lambda t: t[1])
     unique = _dedup(optimized, rmsd_thr=ENSEMBLE_RMSD_THRESHOLD, e_tol_eV=e_tol_eV)
 
     # Final reporting cut + Boltzmann populations on the deduped set.
@@ -341,6 +354,130 @@ def tight_optimize_and_weight(
         f"{ENSEMBLE_WINDOW_KCAL} kcal/mol."
     )
     return [(a, e, float(w)) for (a, e), w in zip(unique, weights)]
+
+
+def _merge_new_minima(
+    existing: list[tuple[Atoms, float]],
+    new: list[tuple[Atoms, float]],
+) -> list[tuple[Atoms, float, float]]:
+    """Add ``new`` minima to ``existing`` members WITHOUT re-deduplicating the members.
+
+    Each new minimum (lowest first) is kept unless it duplicates (energy AND RMSD
+    close, the :func:`bouquet.ensemble._dedup` criterion) an existing member or an
+    already-added new one. Existing members are never merged with each other, so
+    the result is a superset of ``existing`` -- apart from the reporting window,
+    re-applied relative to the (possibly lower) new minimum -- even when the
+    members came from a run whose dedup settings differed. Returns
+    ``[(atoms, relative_energy_eV, weight)]`` sorted by energy ascending.
+    """
+    e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
+    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
+    kept = list(existing)
+    for atoms, energy in sorted(new, key=lambda t: t[1]):
+        if any(
+            abs(energy - ue) < e_tol_eV and _rmsd(ua, atoms) < ENSEMBLE_RMSD_THRESHOLD
+            for ua, ue in kept
+        ):
+            continue
+        kept.append((atoms, energy))
+    kept.sort(key=lambda t: t[1])
+    e_min = kept[0][1]
+    kept = [(a, e) for a, e in kept if (e - e_min) <= window_eV]
+    weights = _boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
+    logger.info(
+        f"Final ensemble: {len(kept)} unique conformer(s) within "
+        f"{ENSEMBLE_WINDOW_KCAL} kcal/mol."
+    )
+    return [(a, e, float(w)) for (a, e), w in zip(kept, weights)]
+
+
+def _expand_ensemble_with_rotamers(
+    ensemble: list[tuple[Atoms, float, float]],
+    state: OptimizationState,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relaxCalc: Calculator,
+    max_members: int = ROTAMER_POLISH_ENSEMBLE_MEMBERS,
+    max_rounds: int = 2,
+) -> list[tuple[Atoms, float, float]]:
+    """Ensemble-mode rotamer polish: add the rotor-flip minima of the lowest members.
+
+    For each of the ``max_members`` lowest-energy members, every eligible single-rotor
+    flip (:func:`bouquet.solver_moves.rotamer_flip_moves`) is tight-relaxed
+    unconstrained. Every valid result -- not only improvements -- is merged with the
+    existing members (:func:`_merge_new_minima`: members are never dropped or merged
+    with each other; only the new minima are deduplicated), then the reporting window
+    and Boltzmann weights are re-applied, so distinct rotamers the search never visited join the ensemble, and a lower global
+    minimum (the constrained-vs-unconstrained rotamer ranking flip) becomes the
+    reported best. If that happens, a second round flips the new minimum (up to
+    ``max_rounds``) so coupled two-rotor improvements are reached too.
+
+    A flip whose relaxation changes connectivity relative to its parent member is
+    discarded (e.g. a nitrile swung onto an aromatic ring cyclizes).
+
+    Cost: at most ``max_members * 3 * d`` tight relaxations in the first round, plus
+    ``3 * d`` per further round.
+    """
+    from bouquet.solver_moves import rotamer_flip_moves, rotamer_flip_start
+
+    moves = rotamer_flip_moves(dihedrals)
+    if not ensemble or not moves:
+        return ensemble
+
+    pool = [(a, e) for a, e, _w in ensemble]
+    parents = [a for a, _e, _w in ensemble[:max_members]]
+    best_e = ensemble[0][1]
+    n_tried = n_rejected = n_valid = 0
+
+    for _round in range(max_rounds):
+        found_lower = None
+        for parent in parents:
+            ref_bonds = geometry_bond_set(parent)
+            for k, offset in moves:
+                trial = rotamer_flip_start(parent, dihedrals, k, offset)
+                if trial is None:
+                    continue
+                n_tried += 1
+                energy, rel_a = relax_structure(trial, calc, relaxCalc, steps=None)
+                rel = energy - state.start_energy
+                if not np.isfinite(rel) or rel >= FAILURE_ENERGY_EV:
+                    n_rejected += 1
+                    continue
+                if geometry_bond_set(rel_a) != ref_bonds:
+                    n_rejected += 1
+                    logger.info(
+                        f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg changed "
+                        f"connectivity; discarding."
+                    )
+                    continue
+                n_valid += 1
+                pool.append((rel_a, rel))
+                if state.add_entry is not None:
+                    state.add_entry(
+                        np.array([d.get_angle(rel_a) for d in dihedrals]), rel_a, energy
+                    )
+                if rel < best_e - ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV and (
+                    found_lower is None or rel < found_lower[1]
+                ):
+                    found_lower = (rel_a, rel)
+        if found_lower is None:
+            break
+        logger.info(
+            f"Ensemble rotamer polish: new lowest conformer "
+            f"{(best_e - found_lower[1]) / KCAL_TO_EV:.2f} kcal/mol below the previous one."
+        )
+        best_e = found_lower[1]
+        parents = [found_lower[0]]
+
+    n_before = len(ensemble)
+    expanded = _merge_new_minima(
+        [(a, e) for a, e, _w in ensemble], pool[len(ensemble):]
+    )
+    logger.info(
+        f"Ensemble rotamer polish: {n_tried} flip(s), {n_rejected} rejected, "
+        f"{n_valid} valid; ensemble {n_before} -> {len(expanded)} conformer(s)."
+    )
+    return expanded
 
 
 # ---------------------------------------------------------------------------

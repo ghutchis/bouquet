@@ -94,9 +94,29 @@ def _conf_to_atoms(mol, conf_id):
 
 
 def _gfnff_calc(method, mol, charge):
-    """The SAME calculator the benchmark uses (matched surface)."""
+    """The SAME calculator the benchmark uses (matched surface).
+
+    xtb's ASE calculator takes charge and spin from the ATOMS (sum of initial
+    charges / magnetic moments), not from this constructor, so the charge is also
+    remembered on the calculator and stamped onto every geometry by :func:`_stamp`
+    before it is evaluated. Geometries read from .xyz files carry no charges: without
+    the stamp every net-charged molecule was evaluated as NEUTRAL (56/561 d<=12
+    stop-bench molecules; m036_d02's cation sat ~10 eV off bouquet's own surface).
+    """
     from bouquet.calculator import CalculatorFactory
-    return CalculatorFactory.create(method=method, mol=mol, charge=charge)
+    calc = CalculatorFactory.create(method=method, mol=mol, charge=charge)
+    calc._bouquet_charge = int(charge)
+    return calc
+
+
+def _stamp(atoms, calc):
+    """Put the calculator's molecular charge (and lowest consistent spin) on ``atoms``
+    in place, the way the bouquet CLI does for its own evaluations."""
+    charge = getattr(calc, "_bouquet_charge", None)
+    if charge is None:
+        return
+    from bouquet.setup import apply_charge_spin, default_multiplicity
+    apply_charge_spin(atoms, charge, default_multiplicity(atoms, charge))
 
 
 def _optimize(atoms, calc, fmax=0.05, steps=300):
@@ -111,6 +131,8 @@ def _optimize(atoms, calc, fmax=0.05, steps=300):
     """
     from bouquet.rings.harvest import quench
 
+    atoms = atoms.copy()
+    _stamp(atoms, calc)
     with _suppress_c_stdout():
         return quench(atoms, calc, fmax=fmax, steps=steps, require_convergence=False)
 
@@ -400,7 +422,7 @@ def build_one(task):
             for atoms, e_e0, kind in _read_trail(tf):
                 cand["bo"].append(atoms)
                 if kind == "final" and not math.isnan(e_e0) and e_start is None:
-                    sp = atoms.copy(); sp.calc = calc
+                    sp = atoms.copy(); _stamp(sp, calc); sp.calc = calc
                     try:
                         with _suppress_c_stdout():
                             e_start = float(sp.get_potential_energy()) - e_e0

@@ -123,6 +123,18 @@ DEFAULT_GC_WARMUP = 5
 # p=1.9e-6; matched budget 18/6/2, -0.94 kcal/mol, p=1.3e-4). 0 disables.
 DEFAULT_RING_GRAFTS = 6
 
+# Post-relaxation rotamer polish: after the final relaxation, try +120/+180/+240 deg on
+# one rotor at a time and keep any lower tight minimum (connectivity-guarded). Fixes the
+# constrained-vs-unconstrained rotamer ranking flip on polar groups, where every seed
+# ends in the same wrong rotamer (ms_stop_bench 2026-11-29: a003_d01 CHO 0.61 and
+# m066_d03 OH 0.90 kcal/mol above the CREST minimum on all 5 seeds).
+DEFAULT_ROTAMER_POLISH = True
+ROTAMER_POLISH_OFFSETS_DEG = (120.0, 180.0, 240.0)  # discrete alternates tried per rotor
+ROTAMER_POLISH_MIN_GAIN_KCAL = 0.05  # smallest accepted drop (don't churn on noise)
+# Ensemble mode: rotor-flip variants are generated from this many lowest-energy
+# members; every valid distinct minimum they reach joins the ensemble.
+ROTAMER_POLISH_ENSEMBLE_MEMBERS = 5
+
 # Energy clipping for Bayesian optimization
 ENERGY_CLIP_OFFSET = 2.0
 
@@ -380,6 +392,9 @@ class RunOptions:
     # Post-BO alternate-ring x best-exocyclic grafting on flexible-ring molecules
     # (0 = off; >0 = max distinct MMFF-screened grafts to relax after BO).
     ring_grafts: int = DEFAULT_RING_GRAFTS
+
+    # One-rotor-at-a-time rotamer polish of the final structure.
+    rotamer_polish: bool = DEFAULT_ROTAMER_POLISH
 
     # Benchmark-only logging (hidden from the normal CLI happy path)
     cert_log_path: Optional[Path] = None
