@@ -7,7 +7,6 @@ The pure-function tests run without a calculator; the integration test is marked
 import numpy as np
 import pytest
 import torch
-from ase import Atoms
 
 from bouquet.config import KCAL_TO_EV, RunOptions
 from bouquet.ensemble import (
@@ -15,28 +14,13 @@ from bouquet.ensemble import (
     periodic_min_dist,
     resolve_ensemble_budget,
 )
-from bouquet.solver import OptimizationState
 from bouquet.solver_ensemble import (
     _build_selection_gp,
     _fit_selection_gp_valid,
     _initial_basins,
     _max_posterior_sigma,
 )
-
-
-def _h2(length: float) -> Atoms:
-    return Atoms("H2", positions=[[0, 0, 0], [0, 0, length]])
-
-
-def _make_state(energies, coords, atoms, start_energy=-100.0):
-    return OptimizationState(
-        start_atoms=atoms[0],
-        start_coords=np.zeros(coords.shape[1]),
-        start_energy=start_energy,
-        initial_coords=coords,
-        initial_energies=energies,
-        observed_atoms=atoms,
-    )
+from tests.helpers import h2, make_state
 
 
 def _toy_selection_gp(seed=0, n=15):
@@ -150,7 +134,7 @@ class TestFitSelectionGpValid:
     def test_none_with_too_few_valid(self):
         energies = torch.tensor([0.0, 1000.0], dtype=torch.float64)
         coords = torch.zeros(2, 2, dtype=torch.float64)
-        state = _make_state(energies, coords, [_h2(1.0), _h2(1.01)])
+        state = make_state(energies, coords, [h2(1.0), h2(1.01)])
         gp, e_min = _fit_selection_gp_valid(state)
         assert gp is None and e_min is None
 
@@ -158,7 +142,7 @@ class TestFitSelectionGpValid:
         energies = torch.tensor([0.2, 0.0, 1000.0, 0.1, 0.3], dtype=torch.float64)
         rng = np.random.RandomState(1)
         coords = torch.tensor(rng.uniform(0, 360, (5, 2)), dtype=torch.float64)
-        state = _make_state(energies, coords, [_h2(1.0 + 0.01 * i) for i in range(5)])
+        state = make_state(energies, coords, [h2(1.0 + 0.01 * i) for i in range(5)])
         gp, e_min = _fit_selection_gp_valid(state)
         assert gp is not None
         # e_min ignores the 1000 eV failure sentinel.
@@ -174,8 +158,8 @@ class TestInitialBasins:
     def _state(self, energies, coords):
         e = torch.tensor(energies, dtype=torch.float64)
         c = torch.tensor(coords, dtype=torch.float64)
-        atoms = [_h2(1.0 + 0.01 * i) for i in range(len(energies))]
-        return _make_state(e, c, atoms)
+        atoms = [h2(1.0 + 0.01 * i) for i in range(len(energies))]
+        return make_state(e, c, atoms)
 
     def test_dedup_and_window(self):
         delta = 10.0 * KCAL_TO_EV
@@ -215,15 +199,8 @@ class TestRunOptionsValidation:
 class TestExplorationIntegration:
     """End-to-end: active exploration appends points and yields a valid ensemble."""
 
-    @pytest.fixture
-    def gfnff_calc(self):
-        pytest.importorskip("xtb")
-        from bouquet.calculator import CalculatorFactory
-
-        return CalculatorFactory.create("gfnff")
-
-    def test_active_exploration_enriches_ensemble(self, gfnff_calc, temp_dir, monkeypatch):
-        monkeypatch.chdir(temp_dir)
+    def test_active_exploration_enriches_ensemble(self, gfnff_calc, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         from bouquet.solver import run_optimization
         from bouquet.structure import get_initial_structure
         from bouquet.topology import detect_dihedrals

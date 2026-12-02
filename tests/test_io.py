@@ -17,31 +17,31 @@ from bouquet.io import (
 class TestSetupLogging:
     """Tests for the setup_logging function."""
 
-    def test_creates_log_file(self, temp_dir):
+    def test_creates_log_file(self, tmp_path):
         """Test that setup_logging creates a runtime.log file."""
-        setup_logging(temp_dir)
-        log_file = temp_dir / "runtime.log"
+        setup_logging(tmp_path)
+        log_file = tmp_path / "runtime.log"
         assert log_file.exists()
 
-    def test_returns_logger(self, temp_dir):
+    def test_returns_logger(self, tmp_path):
         """Test that setup_logging returns a logger instance."""
-        logger = setup_logging(temp_dir)
+        logger = setup_logging(tmp_path)
         assert isinstance(logger, logging.Logger)
         assert logger.name == "bouquet"
 
-    def test_custom_logger_name(self, temp_dir):
+    def test_custom_logger_name(self, tmp_path):
         """Test setup_logging with custom logger name."""
-        logger = setup_logging(temp_dir, logger_name="custom_test")
+        logger = setup_logging(tmp_path, logger_name="custom_test")
         assert logger.name == "custom_test"
 
-    def test_logger_writes_to_file(self, temp_dir):
+    def test_logger_writes_to_file(self, tmp_path):
         """Test that logger writes messages to file."""
         import logging as log_module
 
         # Clear any existing handlers to avoid conflicts
         log_module.root.handlers.clear()
 
-        logger = setup_logging(temp_dir, logger_name="test_write_unique")
+        logger = setup_logging(tmp_path, logger_name="test_write_unique")
         logger.info("Test message")
 
         # Force handlers to flush and close
@@ -50,16 +50,16 @@ class TestSetupLogging:
             handler.close()
             logger.removeHandler(handler)
 
-        log_content = (temp_dir / "runtime.log").read_text()
+        log_content = (tmp_path / "runtime.log").read_text()
         assert "Test message" in log_content
 
 
 class TestCreateOutputDirectory:
     """Tests for the create_output_directory function."""
 
-    def test_creates_directory(self, temp_dir, monkeypatch):
+    def test_creates_directory(self, tmp_path, monkeypatch):
         """Test that output directory is created."""
-        monkeypatch.chdir(temp_dir)
+        monkeypatch.chdir(tmp_path)
 
         args_dict = {"test": "value"}
         out_dir = create_output_directory("test_mol", 42, "gfn2", args_dict)
@@ -67,9 +67,9 @@ class TestCreateOutputDirectory:
         assert out_dir.exists()
         assert out_dir.is_dir()
 
-    def test_directory_name_format(self, temp_dir, monkeypatch):
+    def test_directory_name_format(self, tmp_path, monkeypatch):
         """Test that directory name follows expected format."""
-        monkeypatch.chdir(temp_dir)
+        monkeypatch.chdir(tmp_path)
 
         args_dict = {"test": "value"}
         out_dir = create_output_directory("butane", 123, "gfn2", args_dict)
@@ -79,9 +79,9 @@ class TestCreateOutputDirectory:
         assert "123" in out_dir.name
         assert "gfn2" in out_dir.name
 
-    def test_hash_changes_with_args(self, temp_dir, monkeypatch):
+    def test_hash_changes_with_args(self, tmp_path, monkeypatch):
         """Test that different args produce different hashes."""
-        monkeypatch.chdir(temp_dir)
+        monkeypatch.chdir(tmp_path)
 
         dir1 = create_output_directory("mol", 1, "gfn2", {"a": 1})
         dir2 = create_output_directory("mol", 1, "gfn2", {"a": 2})
@@ -89,33 +89,33 @@ class TestCreateOutputDirectory:
         # Last 6 characters (hash) should differ
         assert dir1.name != dir2.name
 
-    def test_creates_parent_directories(self, temp_dir, monkeypatch):
+    def test_creates_parent_directories(self, tmp_path, monkeypatch):
         """Test that parent 'solutions' directory is created."""
-        monkeypatch.chdir(temp_dir)
+        monkeypatch.chdir(tmp_path)
 
         args_dict = {"test": "value"}
         create_output_directory("test", 1, "gfn2", args_dict)
 
-        assert (temp_dir / "solutions").exists()
+        assert (tmp_path / "solutions").exists()
 
 
 class TestSaveRunParameters:
     """Tests for the save_run_parameters function."""
 
-    def test_saves_json_file(self, temp_dir):
+    def test_saves_json_file(self, tmp_path):
         """Test that parameters are saved as JSON."""
         args_dict = {"smiles": "CCCC", "method": "gfn2", "steps": 32}
-        save_run_parameters(temp_dir, args_dict)
+        save_run_parameters(tmp_path, args_dict)
 
-        params_file = temp_dir / "run_params.json"
+        params_file = tmp_path / "run_params.json"
         assert params_file.exists()
 
-    def test_json_content_matches(self, temp_dir):
+    def test_json_content_matches(self, tmp_path):
         """Test that saved JSON matches input dictionary."""
         args_dict = {"smiles": "CCCC", "method": "gfn2", "steps": 32}
-        save_run_parameters(temp_dir, args_dict)
+        save_run_parameters(tmp_path, args_dict)
 
-        with (temp_dir / "run_params.json").open() as f:
+        with (tmp_path / "run_params.json").open() as f:
             loaded = json.load(f)
 
         assert loaded == args_dict
@@ -124,18 +124,18 @@ class TestSaveRunParameters:
 class TestSaveStructure:
     """Tests for the save_structure function."""
 
-    def test_saves_xyz_file(self, temp_dir, simple_atoms):
+    def test_saves_xyz_file(self, tmp_path, simple_atoms):
         """Test that structure is saved as XYZ file."""
-        save_structure(temp_dir, simple_atoms, "test.xyz")
+        save_structure(tmp_path, simple_atoms, "test.xyz")
 
-        xyz_file = temp_dir / "test.xyz"
+        xyz_file = tmp_path / "test.xyz"
         assert xyz_file.exists()
 
-    def test_xyz_content_format(self, temp_dir, simple_atoms):
+    def test_xyz_content_format(self, tmp_path, simple_atoms):
         """Test that XYZ file has correct format."""
-        save_structure(temp_dir, simple_atoms, "test.xyz")
+        save_structure(tmp_path, simple_atoms, "test.xyz")
 
-        content = (temp_dir / "test.xyz").read_text()
+        content = (tmp_path / "test.xyz").read_text()
         lines = content.strip().split("\n")
 
         # First line should be atom count
@@ -143,11 +143,11 @@ class TestSaveStructure:
         # Third line onwards should have atom positions
         assert lines[2].startswith("O")
 
-    def test_xyz_with_comment(self, temp_dir, simple_atoms):
+    def test_xyz_with_comment(self, tmp_path, simple_atoms):
         """Test that comment is included in XYZ file."""
-        save_structure(temp_dir, simple_atoms, "test.xyz", comment="Test comment")
+        save_structure(tmp_path, simple_atoms, "test.xyz", comment="Test comment")
 
-        content = (temp_dir / "test.xyz").read_text()
+        content = (tmp_path / "test.xyz").read_text()
         lines = content.split("\n")
 
         # Second line is the comment
@@ -184,23 +184,23 @@ class TestAtomsToXyzString:
 class TestInitializeStructureLog:
     """Tests for the initialize_structure_log function."""
 
-    def test_creates_csv_file(self, temp_dir):
+    def test_creates_csv_file(self, tmp_path):
         """Test that CSV log file is created."""
-        log_path, ens_path = initialize_structure_log(temp_dir)
+        log_path, ens_path = initialize_structure_log(tmp_path)
 
         assert log_path.exists()
         assert log_path.name == "structures.csv"
 
-    def test_returns_paths(self, temp_dir):
+    def test_returns_paths(self, tmp_path):
         """Test that function returns correct paths."""
-        log_path, ens_path = initialize_structure_log(temp_dir)
+        log_path, ens_path = initialize_structure_log(tmp_path)
 
-        assert log_path == temp_dir / "structures.csv"
-        assert ens_path == temp_dir / "ensemble.xyz"
+        assert log_path == tmp_path / "structures.csv"
+        assert ens_path == tmp_path / "ensemble.xyz"
 
-    def test_csv_has_headers(self, temp_dir):
+    def test_csv_has_headers(self, tmp_path):
         """Test that CSV file has correct headers."""
-        log_path, _ = initialize_structure_log(temp_dir)
+        log_path, _ = initialize_structure_log(tmp_path)
 
         content = log_path.read_text()
         assert "time" in content
@@ -208,13 +208,13 @@ class TestInitializeStructureLog:
         assert "energy" in content
         assert "ediff" in content
 
-    def test_rerun_truncates_both_files(self, temp_dir, simple_atoms):
+    def test_rerun_truncates_both_files(self, tmp_path, simple_atoms):
         """A rerun into the same directory starts the CSV and the ensemble XYZ
         afresh, so the two stay aligned row-for-frame."""
         import numpy as np
 
         for _ in range(2):
-            log_path, ens_path = initialize_structure_log(temp_dir)
+            log_path, ens_path = initialize_structure_log(tmp_path)
             add_entry = create_structure_logger(log_path, ens_path, -100.0)
             add_entry(np.array([180.0, 60.0]), simple_atoms, -99.5)
 
@@ -230,18 +230,18 @@ class TestInitializeStructureLog:
 class TestCreateStructureLogger:
     """Tests for the create_structure_logger function."""
 
-    def test_returns_callable(self, temp_dir):
+    def test_returns_callable(self, tmp_path):
         """Test that function returns a callable."""
-        log_path, ens_path = initialize_structure_log(temp_dir)
+        log_path, ens_path = initialize_structure_log(tmp_path)
         add_entry = create_structure_logger(log_path, ens_path, -100.0)
 
         assert callable(add_entry)
 
-    def test_logs_entry_to_csv(self, temp_dir, simple_atoms):
+    def test_logs_entry_to_csv(self, tmp_path, simple_atoms):
         """Test that entry is logged to CSV file."""
         import numpy as np
 
-        log_path, ens_path = initialize_structure_log(temp_dir)
+        log_path, ens_path = initialize_structure_log(tmp_path)
         add_entry = create_structure_logger(log_path, ens_path, -100.0)
 
         coords = np.array([180.0, 60.0])
@@ -253,11 +253,11 @@ class TestCreateStructureLogger:
         # Should have energy difference (0.5)
         assert "0.5" in content
 
-    def test_logs_entry_to_ensemble(self, temp_dir, simple_atoms):
+    def test_logs_entry_to_ensemble(self, tmp_path, simple_atoms):
         """Test that entry is added to ensemble XYZ file."""
         import numpy as np
 
-        log_path, ens_path = initialize_structure_log(temp_dir)
+        log_path, ens_path = initialize_structure_log(tmp_path)
         add_entry = create_structure_logger(log_path, ens_path, -100.0)
 
         coords = np.array([180.0])
@@ -269,13 +269,13 @@ class TestCreateStructureLogger:
         # Should have energy in comment
         assert "-99.0" in content
 
-    def test_multiple_entries(self, temp_dir, simple_atoms):
+    def test_multiple_entries(self, tmp_path, simple_atoms):
         """Test logging multiple entries."""
         import csv
 
         import numpy as np
 
-        log_path, ens_path = initialize_structure_log(temp_dir)
+        log_path, ens_path = initialize_structure_log(tmp_path)
         add_entry = create_structure_logger(log_path, ens_path, -100.0)
 
         for i in range(3):

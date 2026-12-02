@@ -13,17 +13,8 @@ from ase.build import molecule
 from bouquet.config import KCAL_TO_EV
 from bouquet.geometry import HAVE_IRMSD, boltzmann_weights, dedup_conformers, rmsd
 from bouquet.io import save_ensemble
-from bouquet.solver import OptimizationState
 from bouquet.solver_ensemble import _select_ensemble_candidates
-
-
-def _h2(length: float) -> Atoms:
-    """A simple two-atom molecule with a tunable bond length.
-
-    Used only as a lightweight placeholder where the RMSD backend is never
-    invoked (selection and file-writing tests).
-    """
-    return Atoms("H2", positions=[[0, 0, 0], [0, 0, length]])
+from tests.helpers import h2, make_state
 
 
 def _mol() -> Atoms:
@@ -116,17 +107,6 @@ class TestRmsdAndDedup:
         assert rmsd(m, swapped) < 1e-3
 
 
-def _make_state(energies, coords, atoms, start_energy=-100.0):
-    return OptimizationState(
-        start_atoms=atoms[0],
-        start_coords=np.zeros(coords.shape[1]),
-        start_energy=start_energy,
-        initial_coords=coords,
-        initial_energies=energies,
-        observed_atoms=atoms,
-    )
-
-
 class TestSelectEnsembleCandidates:
     def _coords(self, n, dim=2, seed=0):
         rng = np.random.RandomState(seed)
@@ -136,8 +116,8 @@ class TestSelectEnsembleCandidates:
         # One observation is a failed-eval sentinel (~1000 eV relative).
         energies = torch.tensor([0.0, 0.01, 0.02, 1000.0, 0.03, 0.05], dtype=torch.float64)
         coords = self._coords(6)
-        atoms = [_h2(1.0 + 0.01 * i) for i in range(6)]
-        state = _make_state(energies, coords, atoms)
+        atoms = [h2(1.0 + 0.01 * i) for i in range(6)]
+        state = make_state(energies, coords, atoms)
 
         cands = _select_ensemble_candidates(
             state,
@@ -154,8 +134,8 @@ class TestSelectEnsembleCandidates:
     def test_alignment_assertion(self):
         energies = torch.tensor([0.0, 0.01, 0.02], dtype=torch.float64)
         coords = self._coords(3)
-        atoms = [_h2(1.0), _h2(1.01)]  # deliberately one short
-        state = _make_state(energies, coords, atoms)
+        atoms = [h2(1.0), h2(1.01)]  # deliberately one short
+        state = make_state(energies, coords, atoms)
         with pytest.raises(AssertionError):
             _select_ensemble_candidates(
                 state,
@@ -169,8 +149,8 @@ class TestSelectEnsembleCandidates:
         # < 3 valid points: flat-window fallback, no GP fit, must not raise.
         energies = torch.tensor([0.0, 0.02], dtype=torch.float64)
         coords = self._coords(2)
-        atoms = [_h2(1.0), _h2(1.01)]
-        state = _make_state(energies, coords, atoms)
+        atoms = [h2(1.0), h2(1.01)]
+        state = make_state(energies, coords, atoms)
         cands = _select_ensemble_candidates(
             state,
             window_eV=6.0 * KCAL_TO_EV,
@@ -183,8 +163,8 @@ class TestSelectEnsembleCandidates:
     def test_no_valid_observations(self):
         energies = torch.tensor([1000.0, 1001.0], dtype=torch.float64)
         coords = self._coords(2)
-        atoms = [_h2(1.0), _h2(1.01)]
-        state = _make_state(energies, coords, atoms)
+        atoms = [h2(1.0), h2(1.01)]
+        state = make_state(energies, coords, atoms)
         cands = _select_ensemble_candidates(
             state,
             window_eV=6.0 * KCAL_TO_EV,
@@ -196,15 +176,15 @@ class TestSelectEnsembleCandidates:
 
 
 class TestSaveEnsemble:
-    def test_writes_xyz_and_csv(self, temp_dir):
+    def test_writes_xyz_and_csv(self, tmp_path):
         ensemble = [
-            (_h2(1.0), 0.0, 0.6),
-            (_h2(1.05), 0.01, 0.4),  # 0.01 eV above the minimum
+            (h2(1.0), 0.0, 0.6),
+            (h2(1.05), 0.01, 0.4),  # 0.01 eV above the minimum
         ]
-        save_ensemble(temp_dir, ensemble)
+        save_ensemble(tmp_path, ensemble)
 
-        xyz = temp_dir / "ensemble_final.xyz"
-        csv = temp_dir / "ensemble.csv"
+        xyz = tmp_path / "ensemble_final.xyz"
+        csv = tmp_path / "ensemble.csv"
         assert xyz.exists() and csv.exists()
 
         # Two frames in the XYZ.
@@ -217,25 +197,18 @@ class TestSaveEnsemble:
         rel_kcal = float(lines[2].split(",")[1])
         assert np.isclose(rel_kcal, 0.01 / KCAL_TO_EV, atol=1e-4)
 
-    def test_empty_ensemble_writes_nothing(self, temp_dir):
-        save_ensemble(temp_dir, [])
-        assert not (temp_dir / "ensemble_final.xyz").exists()
-        assert not (temp_dir / "ensemble.csv").exists()
+    def test_empty_ensemble_writes_nothing(self, tmp_path):
+        save_ensemble(tmp_path, [])
+        assert not (tmp_path / "ensemble_final.xyz").exists()
+        assert not (tmp_path / "ensemble.csv").exists()
 
 
 @pytest.mark.slow
 class TestEnsembleIntegration:
     """End-to-end check that observed_atoms stays aligned and an ensemble is built."""
 
-    @pytest.fixture
-    def gfnff_calc(self):
-        pytest.importorskip("xtb")
-        from bouquet.calculator import CalculatorFactory
-
-        return CalculatorFactory.create("gfnff")
-
-    def test_butane_ensemble_alignment_and_populations(self, gfnff_calc, temp_dir, monkeypatch):
-        monkeypatch.chdir(temp_dir)
+    def test_butane_ensemble_alignment_and_populations(self, gfnff_calc, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         from bouquet.solver import run_optimization
         from bouquet.structure import get_initial_structure
         from bouquet.topology import detect_dihedrals

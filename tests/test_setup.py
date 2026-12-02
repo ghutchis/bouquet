@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
 """Tests for structure building and dihedral detection (bouquet.structure / topology)."""
 
-import sys
-import tempfile
-from pathlib import Path
-
-# Add parent directory to path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 from bouquet.structure import (
     get_conformers_from_file,
     get_initial_candidates,
@@ -44,7 +37,7 @@ def test_smiles_to_structure():
     print("  ✓ All SMILES tests passed\n")
 
 
-def test_xyz_file_reading():
+def test_xyz_file_reading(tmp_path):
     """Test reading from XYZ file"""
     print("=" * 60)
     print("Test 2: XYZ file reading")
@@ -63,27 +56,16 @@ H     0.509235    -0.881823    -1.158568
 H     0.509235     0.881823    -1.158568
 """
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".xyz", delete=False) as f:
-        f.write(xyz_content)
-        xyz_path = f.name
-
-    try:
-        atoms, mol = get_initial_structure_from_file(xyz_path)
-        print(f"  Loaded ethane from XYZ: {len(atoms)} atoms")
-
-        # Check bond detection worked: ethane has 7 bonds (1 C-C + 6 C-H)
-        assert mol.GetNumBonds() == 7
-
-        dihedrals = detect_dihedrals(mol)
-        print(f"  Detected {len(dihedrals)} dihedrals")
-
-        print("  ✓ XYZ reading test passed\n")
-
-    finally:
-        Path(xyz_path).unlink()
+    xyz_path = tmp_path / "ethane.xyz"
+    xyz_path.write_text(xyz_content)
+    atoms, mol = get_initial_structure_from_file(str(xyz_path))
+    assert len(atoms) == mol.GetNumAtoms() == 8
+    # Bond detection: ethane has 7 bonds (1 C-C + 6 C-H) and one C-C rotor.
+    assert mol.GetNumBonds() == 7
+    assert len(detect_dihedrals(mol)) == 1
 
 
-def test_sdf_file_reading():
+def test_sdf_file_reading(tmp_path):
     """Test reading from SDF file"""
     print("=" * 60)
     print("Test 3: SDF file reading")
@@ -106,20 +88,14 @@ def test_sdf_file_reading():
 M  END
 """
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".sdf", delete=False) as f:
-        f.write(sdf_content)
-        sdf_path = f.name
-
-    try:
-        atoms, mol = get_initial_structure_from_file(sdf_path)
-        print(f"  Loaded methane from SDF: {len(atoms)} atoms")
-        print("  ✓ SDF reading test passed\n")
-
-    finally:
-        Path(sdf_path).unlink()
+    sdf_path = tmp_path / "methane.sdf"
+    sdf_path.write_text(sdf_content)
+    atoms, mol = get_initial_structure_from_file(str(sdf_path))
+    assert list(atoms.get_chemical_symbols()) == ["C", "H", "H", "H", "H"]
+    assert mol.GetNumBonds() == 4
 
 
-def test_multi_conformer_xyz():
+def test_multi_conformer_xyz(tmp_path):
     """Test reading multiple conformers from XYZ"""
     print("=" * 60)
     print("Test 4: Multi-conformer XYZ reading")
@@ -143,18 +119,10 @@ H     0.750000     0.000000    -0.460000
 H    -0.750000     0.000000    -0.460000
 """
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".xyz", delete=False) as f:
-        f.write(xyz_content)
-        xyz_path = f.name
-
-    try:
-        conformers = get_conformers_from_file(xyz_path)
-        print(f"  Loaded {len(conformers)} water conformers")
-        assert len(conformers) == 3, "Should have 3 conformers"
-        print("  ✓ Multi-conformer test passed\n")
-
-    finally:
-        Path(xyz_path).unlink()
+    xyz_path = tmp_path / "water_confs.xyz"
+    xyz_path.write_text(xyz_content)
+    conformers = get_conformers_from_file(str(xyz_path))
+    assert len(conformers) == 3, "Should have 3 conformers"
 
 
 def test_dihedral_detection():
@@ -286,31 +254,6 @@ def test_initial_candidates():
     candidates, _ = get_initial_candidates("C1CCCCC1", seed=7, max_confs=1)
     assert len(candidates) == 1, "cap=1 should yield a single candidate"
     print("  ✓ Initial candidate generation test passed\n")
-
-
-def main():
-    """Run all tests"""
-    print("\n" + "=" * 60)
-    print("TESTING REFACTORED BOUQUET/SETUP.PY (RDKit-based)")
-    print("=" * 60 + "\n")
-
-    test_smiles_to_structure()
-    test_xyz_file_reading()
-    test_sdf_file_reading()
-    test_multi_conformer_xyz()
-    test_dihedral_detection()
-    test_rotating_group()
-    test_charge_handling()
-    test_flexible_ring_atoms()
-    test_initial_candidates()
-
-    print("=" * 60)
-    print("ALL TESTS PASSED!")
-    print("=" * 60)
-
-
-if __name__ == "__main__":
-    main()
 
 
 def test_file_without_coordinates_embed_fallback(tmp_path, monkeypatch):
