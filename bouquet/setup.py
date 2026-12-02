@@ -516,14 +516,17 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
         logger.info("No conformer found in file, generating 3D coordinates")
         embed_result = AllChem.EmbedMolecule(mol, AllChem.ETKDGv3())
         if embed_result == -1:
-            # Fallback to random coordinates
-            AllChem.EmbedMolecule(mol, AllChem.EmbedParameters())
+            # Fallback: ETKDG from random starting coordinates (seed -1 = unseeded,
+            # matching the primary embed above).
+            AllChem.EmbedMolecule(mol, _etkdg_params(-1, 1, random_coords=True))
         if mol.GetNumConformers() == 0:
             raise ValueError(f"Could not generate 3D coordinates for molecule from: {filepath}")
+        # MMFF clean-up, falling back to UFF for atoms MMFF cannot type. Non-fatal:
+        # the search relaxes the structure anyway.
         try:
-            AllChem.MMFFOptimizeMolecule(mol)
-        except Exception:
-            pass  # Optimization failure is non-fatal
+            ff_optimize_confs(mol, max_iters=200)
+        except Exception as exc:
+            logger.warning(f"Force-field clean-up of the embedded structure failed: {exc}")
 
     atoms = mol_to_ase_atoms(mol)
     return atoms, mol
@@ -725,12 +728,6 @@ class DihedralInfo:
     """Atoms that form the dihedral. ASE rotates the last atom when setting a dihedral angle"""
     group: set[int] = None
     """List of atoms that should rotate along with this dihedral"""
-    type: str = None
-    """Optional classification of the dihedral (e.g., 'backbone', 'sidechain')"""
-    prior_type: str | int | None = None
-    """Prior type ID for PiBO (assigned by SMARTS matching)"""
-    correlated_with: int | None = None
-    """Index of correlated dihedral (for bivariate priors)"""
     symmetry_order: int = 1
     """Exact local rotational symmetry order m (period = 360 / m degrees).
 
@@ -931,9 +928,9 @@ def get_dihedral_info(
 
     # Determine which component rotates
     if bond[1] in a:
-        return DihedralInfo(chain=tuple(points), group=a, type="backbone")
+        return DihedralInfo(chain=tuple(points), group=a)
     else:
-        return DihedralInfo(chain=tuple(points), group=b, type="backbone")
+        return DihedralInfo(chain=tuple(points), group=b)
 
 
 def _side_symmetry_order(

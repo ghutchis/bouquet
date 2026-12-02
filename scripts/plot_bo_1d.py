@@ -145,7 +145,9 @@ def fit_arm(
 
     gx = torch.tensor(grid_deg / 360.0, dtype=torch.float64).unsqueeze(-1)  # (M,1)
     with torch.no_grad():
-        post = gp.posterior(gx)
+        # (M, 1, 1): each grid point its own q=1 posterior; the gradient GP
+        # supports only q=1, and only marginals are plotted anyway.
+        post = gp.posterior(gx.unsqueeze(1))
         m_std = post.mean.reshape(-1)
         sd_std = post.variance.clamp_min(0.0).sqrt().reshape(-1)
 

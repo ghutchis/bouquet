@@ -184,7 +184,6 @@ def test_dihedral_detection():
     for dih in dihedrals:
         assert len(dih.chain) == 4, "Dihedral chain should have 4 atoms"
         assert dih.group is not None, "Dihedral should have a rotation group"
-        assert dih.type is not None, "Dihedral should have a type"
 
     print("  ✓ Dihedral detection test passed\n")
 
@@ -320,3 +319,31 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_file_without_coordinates_embed_fallback(tmp_path, monkeypatch):
+    """When a file yields no conformer and ETKDG fails, the fallback embed must
+    actually use random starting coordinates (it used to pass plain
+    EmbedParameters, which is neither ETKDG nor random-coordinate embedding)."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    import bouquet.setup as setup_mod
+
+    path = tmp_path / "ethanol.mol"
+    path.write_text("placeholder")  # the reader is patched below
+    monkeypatch.setattr(
+        setup_mod.Chem, "MolFromMolFile", lambda *a, **k: Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    )
+    real_embed = AllChem.EmbedMolecule
+    calls = []
+
+    def embed(mol, params):
+        calls.append(params)
+        return -1 if len(calls) == 1 else real_embed(mol, params)
+
+    monkeypatch.setattr(setup_mod.AllChem, "EmbedMolecule", embed)
+    atoms, mol = setup_mod.get_initial_structure_from_file(str(path))
+    assert len(calls) == 2
+    assert calls[1].useRandomCoords
+    assert len(atoms) == mol.GetNumAtoms() == 9

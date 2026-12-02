@@ -94,3 +94,10 @@ def test_geometry_rules_require_ring_idx():
 def test_unknown_rule_is_rejected():
     with pytest.raises(ValueError, match="unknown rule"):
         select_seeds(_spread_seeds(), 2, "nope")
+
+
+def test_default_rule_is_energy():
+    """The default matches RingSeeds.select: plain energy rank (empirically best)."""
+    import inspect
+
+    assert inspect.signature(select_seeds).parameters["rule"].default == "energy"

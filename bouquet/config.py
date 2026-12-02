@@ -68,6 +68,10 @@ def auto_total_budget(num_dihedrals: int) -> int:
 # replay can pick/calibrate beta without re-running. See solver._compute_certificate.
 DEFAULT_CERTIFICATE_BETAS = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
 
+# Version of the out_dir/result.json run summary (solver._write_run_result). Bump
+# when a field is renamed or removed so readers can tell old files apart.
+RUN_RESULT_SCHEMA = 1
+
 
 def format_certificate_betas(betas: tuple) -> str:
     """Serialize a certificate beta grid to the comma-separated CLI form."""
@@ -180,6 +184,9 @@ ACQ_RAW_SAMPLES = 24
 # floor of 50 is not a compromise there -- but it IS extrapolation above d=12.
 GRADIENT_MATRIX_CAP = 4000
 GRADIENT_WINDOW_MIN = 50
+# Which points keep their gradients when the window binds (see
+# surrogate._restrict_gradient_mask).
+GRADIENT_KEEP_MODES = ("recent", "best", "both")
 
 # Initial guess sampling
 INITIAL_GUESS_STD = 90
@@ -356,9 +363,7 @@ class RunOptions:
 
     # Gradient-enhanced surrogate + its cost controls
     use_gradients: bool = False
-    gradient_steps: int = 0
     grad_refit_dense_until: int = 20
-    grad_refit_every: int = 0
     # High-leverage gradient subset. gradient_window > 0 pins W explicitly and ignores
     # the cap; gradient_window == 0 derives W from gradient_matrix_cap (see the
     # GRADIENT_MATRIX_CAP comment). Set gradient_matrix_cap = 0 for the old keep-all
@@ -450,12 +455,12 @@ class RunOptions:
         if isinstance(self.structure_log_path, str):
             self.structure_log_path = Path(self.structure_log_path)
 
-        # Validate the gradient-windowing knobs up front: solver._restrict_gradient_mask
-        # silently treats window <= 0 as keep-all and any unknown mode as "both", so an
-        # out-of-range value would otherwise change the surrogate without warning.
-        if self.gradient_keep not in ("recent", "best", "both"):
+        # Validate the gradient-windowing knobs up front, so a bad value fails at
+        # configuration time rather than at the first surrogate fit
+        # (surrogate._restrict_gradient_mask treats window <= 0 as keep-all).
+        if self.gradient_keep not in GRADIENT_KEEP_MODES:
             raise ValueError(
-                f"gradient_keep must be one of 'recent', 'best', 'both', got {self.gradient_keep!r}"
+                f"gradient_keep must be one of {GRADIENT_KEEP_MODES}, got {self.gradient_keep!r}"
             )
         if self.gradient_window < 0:
             raise ValueError(

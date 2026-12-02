@@ -226,3 +226,18 @@ def test_botorch_acquisition_integration():
     assert candidate.shape == (1, d)
     assert torch.isfinite(value).all()
     assert (candidate >= 0).all() and (candidate <= 1).all()
+
+
+def test_posterior_rejects_joint_batches():
+    """posterior() computes marginal variances only, so q > 1 (which would need the
+    joint covariance) and output_indices are refused rather than answered wrongly."""
+    torch.manual_seed(0)
+    n, d = 8, 2
+    X, Y, G = torch.rand(n, d), torch.randn(n, 1), torch.randn(n, d)
+    model = GradientEnhancedPeriodicGP(X, Y, G, period=1.0)
+    model.fit(steps=5)
+    assert model.posterior(torch.rand(3, 1, d)).mean.shape == (3, 1, 1)
+    with pytest.raises(NotImplementedError):
+        model.posterior(torch.rand(3, d))  # q = 3
+    with pytest.raises(NotImplementedError):
+        model.posterior(torch.rand(3, 1, d), output_indices=[0])

@@ -49,6 +49,7 @@ from bouquet.config import (
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
     ROTAMER_POLISH_MIN_GAIN_KCAL,
+    RUN_RESULT_SCHEMA,
     RunOptions,
 )
 from bouquet.io import (
@@ -57,6 +58,7 @@ from bouquet.io import (
     create_structure_logger,
     initialize_structure_log,
     save_structure,
+    write_run_result,
 )
 from bouquet.priors import DihedralPriorModule
 from bouquet.setup import (
@@ -150,7 +152,9 @@ class OptimizationState:
     observed_atoms: list[Atoms] = field(default_factory=list)
     device: torch.device = field(default_factory=_get_device)
     init_steps: int = 0
-    best_step: int = 0
+    # 0-based BO step of the last best-so-far improvement; None until the BO loop
+    # improves on the initial observations (including when it runs no steps).
+    best_step: int | None = None
     # Species guard: the covalent bond set of the initial structure, used as the
     # reference for both directions of connectivity change (None disables both
     # checks). Rejected evaluations get a failure energy so they're never selected.
@@ -171,6 +175,9 @@ class OptimizationState:
     n_bond_breaks: int = 0
     n_bond_forms: int = 0
     n_collective_clash_rejects: int = 0
+    # E-E0 (eV) of the final constrained relaxation, for result.json; None until the
+    # single-best finish runs it (the ensemble finish usually does not).
+    e_e0_constrained: float | None = None
     # Steric-clash feasibility test restricting the acquisition domain to the
     # clash-free region (None searches the full torsion box). See bouquet.clash.
     clash_feasibility: Callable | None = None
@@ -189,23 +196,13 @@ class OptimizationState:
     # When True, evaluations also record dE/dtheta and the acquisition GP uses
     # the gradient-enhanced surrogate (see GradientEnhancedPeriodicGP).
     use_gradients: bool = False
-    # Number of leading BO steps that use the gradient-enhanced GP; once the loop
-    # passes this many steps it switches to the value-only GP (gradients are still
-    # recorded, just not fed to the surrogate). The gradient GP's per-step cost
-    # grows as O((n*(1+d))^3), so on large/floppy molecules it becomes intractable
-    # late in the run; spending the gradient signal early -- where it helps most --
-    # and then dropping to the cheap n*n GP keeps the search tractable. <=0 means
-    # never switch (gradient GP for the whole run).
-    gradient_steps: int = 0
     # Gradient-GP hyperparameter refit schedule (see _run_optimization_loop). Cold
     # full fits for the first `grad_refit_dense_until` BO steps, then the
-    # hyperparameters are frozen and later steps only re-condition; `grad_refit_every`
-    # > 0 optionally cold-refreshes them every that many post-dense steps. Default
-    # (20, 0) = the "gradfreeze" schedule; set grad_refit_dense_until=0 for a full fit
-    # every step. `grad_gp_hypers` holds the last cold-fitted hyperparameters (frozen
-    # on condition-only steps).
+    # hyperparameters are frozen and later steps only re-condition (the "gradfreeze"
+    # schedule); set grad_refit_dense_until=0 for a full fit every step.
+    # `grad_gp_hypers` holds the last cold-fitted hyperparameters (frozen on
+    # condition-only steps).
     grad_refit_dense_until: int = 20
-    grad_refit_every: int = 0
     grad_gp_hypers: dict | None = None
     # Acquisition-optimizer effort (optimize_acqf); see Configuration.
     acq_num_restarts: int = ACQ_NUM_RESTARTS
@@ -400,9 +397,7 @@ class OptimizationState:
         two collective-move RNGs when their move is enabled. Prior (PiBO) settings
         are set by the caller since ``prior_module`` is not a ``RunOptions`` field.
         """
-        self.gradient_steps = opts.gradient_steps
         self.grad_refit_dense_until = opts.grad_refit_dense_until
-        self.grad_refit_every = opts.grad_refit_every
         self.acq_num_restarts = opts.acq_num_restarts
         self.acq_raw_samples = opts.acq_raw_samples
         self.kernel_arm = opts.kernel_arm
@@ -507,7 +502,6 @@ def _setup_initial_state(
         ),
         use_gradients=use_gradients,
         device=device,
-        best_step=0,
         add_entry=add_entry,
         symmetry_orders=tuple(d.symmetry_order for d in dihedrals),
     )
@@ -836,10 +830,8 @@ def _evaluate_initial_guesses(
 
 def _grad_gp_refit_decision(
     step: int,
-    step_uses_gradients: bool,
-    schedule_active: bool,
+    use_gradients: bool,
     dense_until: int,
-    refit_every: int,
     grad_gp_hypers: dict | None,
 ) -> tuple[dict | None, dict | None]:
     """Decide the gradient-GP fit mode for one BO step.
@@ -848,20 +840,17 @@ def _grad_gp_refit_decision(
     - ``frozen_hypers`` is None on a cold fit (optimize fresh hyperparameters) or
       the stored hyperparameters on a condition-only update (reuse them, no Adam).
     - ``hyper_out`` is a fresh dict to capture the fitted hyperparameters, but only
-      when a cold fit runs under an active schedule (so a later step can freeze on
+      when a cold fit runs under the freeze schedule (so a later step can freeze on
       them); otherwise None.
 
-    A cold fit happens when there is no active schedule, no frozen hyperparameters
-    yet, we are still in the dense phase (``step < dense_until``), or a periodic
-    refresh is due. See the schedule notes in ``_run_optimization_loop`` and
-    ``_fit_gradient_gp``.
+    Steps past the dense phase (``step >= dense_until > 0``) condition on the frozen
+    hyperparameters once a cold fit has stored them; every other step cold-fits.
+    See the schedule notes in ``_run_optimization_loop`` and ``_fit_gradient_gp``.
     """
-    cold_fit = True
-    if step_uses_gradients and schedule_active and grad_gp_hypers is not None:
-        on_refit = refit_every > 0 and (step - dense_until) % refit_every == 0
-        cold_fit = step < dense_until or on_refit
-    frozen_hypers = None if cold_fit else grad_gp_hypers
-    hyper_out = {} if step_uses_gradients and cold_fit and schedule_active else None
+    schedule_active = use_gradients and dense_until > 0
+    frozen = schedule_active and grad_gp_hypers is not None and step >= dense_until
+    frozen_hypers = grad_gp_hypers if frozen else None
+    hyper_out = {} if schedule_active and not frozen else None
     return frozen_hypers, hyper_out
 
 
@@ -911,10 +900,6 @@ def _run_optimization_loop(
         relax: Whether to relax non-dihedral degrees of freedom
         out_dir: Output path for saving best structure
     """
-    # Optional grad->value handoff: use the gradient-enhanced GP only for the first
-    # `gradient_steps` BO steps, then the cheap value-only GP (see OptimizationState).
-    switch_at = state.gradient_steps if state.gradient_steps > 0 else None
-
     # Gradient-GP hyperparameter refit schedule. A full fit runs ~200 Choleskys and
     # its cost grows steeply with the observation count, so fitting every step
     # dominates the run late on. Instead: full (cold) fits for the first
@@ -922,15 +907,11 @@ def _run_optimization_loop(
     # still small -- then FREEZE them and only re-condition, which folds each new
     # point in under the frozen hyperparameters for one Cholesky instead of ~200
     # (a cold fit vs. a condition-only update, selected per step below via
-    # `gp_frozen_hypers`). `refit_every > 0` optionally refreshes the frozen
-    # hyperparameters with a *cold* refit every that many post-dense steps (cold,
-    # not warm-started: warm-starting the fit drifts the hyperparameters and
-    # degrades the search). The shipped default freezes after `dense_until` steps;
-    # the opt-out `dense_until=0` (with `refit_every<=1`) refits every step -- the
-    # slow full-gradient reference. See _fit_gradient_gp.
+    # `gp_frozen_hypers`). Every fit is cold: warm-starting from the previous
+    # hyperparameters drifts them and degrades the search. The opt-out
+    # `dense_until=0` refits every step -- the slow full-gradient reference. See
+    # _fit_gradient_gp.
     dense_until = max(0, state.grad_refit_dense_until)
-    refit_every = state.grad_refit_every
-    schedule_active = dense_until > 0 or refit_every > 1
 
     # Geometry trail (benchmark): snapshot the best after the initial guesses, so a
     # global minimum already found in the init phase is captured before any BO step.
@@ -949,23 +930,11 @@ def _run_optimization_loop(
 
     loop_start = time.perf_counter()
     for step in range(n_steps):
-        step_uses_gradients = state.use_gradients and (switch_at is None or step < switch_at)
-        if switch_at is not None and state.use_gradients and step == switch_at:
-            logger.info(
-                f"Switching to value-only GP after {switch_at} gradient-enhanced "
-                f"step(s) (gradient GP cost grows with observation count)."
-            )
-
         # Per-step gradient-GP cost: a cold full fit vs. a condition-only update that
         # reuses the frozen hyperparameters and runs no Adam (see the schedule notes
         # above and _grad_gp_refit_decision).
         frozen_hypers, hyper_out = _grad_gp_refit_decision(
-            step,
-            step_uses_gradients,
-            schedule_active,
-            dense_until,
-            refit_every,
-            state.grad_gp_hypers,
+            step, state.use_gradients, dense_until, state.grad_gp_hypers
         )
 
         # Collective moves: with some probability (past a warmup) this step is replaced
@@ -1041,7 +1010,7 @@ def _run_optimization_loop(
                     prior_exponent=state.prior_exponent,
                     prior_exponent_floor=state.prior_exponent_floor,
                     observed_gradients=state.observed_gradients,
-                    use_gradients=step_uses_gradients,
+                    use_gradients=state.use_gradients,
                     gp_frozen_hypers=frozen_hypers,
                     gp_hyper_out=hyper_out,
                     cert_out=cert_out,
@@ -1137,6 +1106,87 @@ def _run_optimization_loop(
         )
 
 
+def _write_run_result(
+    out_dir: Path | None,
+    state: OptimizationState | None,
+    *,
+    n_dihedrals: int,
+    e_e0_final: float,
+    ensemble: list | None,
+    t_start: float,
+    start_energy: float | None = None,
+) -> None:
+    """Write ``out_dir/result.json``: the run's outcome in machine-readable form.
+
+    Benchmark harnesses read this instead of scraping ``runtime.log``. Energies are
+    in eV; ``e_e0_*`` are relative to the relaxed start structure. ``state`` is None
+    on the zero-rotor path, which has no search to report and passes its
+    ``start_energy`` explicitly; otherwise it comes from ``state``.
+    """
+    if out_dir is None:
+        return
+    searched = state is not None
+    if searched:
+        start_energy = state.start_energy
+    clash = state.clash_feasibility if searched else None
+
+    def count(attr: str) -> int:
+        return getattr(state, attr) if searched else 0
+
+    milestones = (
+        _search_milestones(state)
+        if searched
+        else {"best_step": None, "low_step": None, "good_step": None}
+    )
+    e_e0_constrained = state.e_e0_constrained if searched else None
+    result = {
+        "schema": RUN_RESULT_SCHEMA,
+        "n_dihedrals": n_dihedrals,
+        "start_energy_eV": float(start_energy),
+        "final_energy_eV": float(start_energy + e_e0_final),
+        "e_e0_final_eV": float(e_e0_final),
+        "e_e0_constrained_eV": None if e_e0_constrained is None else float(e_e0_constrained),
+        "ensemble_size": len(ensemble) if ensemble is not None else None,
+        "n_calls": len(state.observed_energies) if searched else 1,
+        "init_steps": count("init_steps"),
+        **milestones,
+        "moves": {
+            "lowmode": count("lowmode_count"),
+            "category": count("category_count"),
+            "graph_crossover": count("gc_count"),
+        },
+        "rejections": {
+            "bond_formed": count("n_bond_forms"),
+            "bond_broken": count("n_bond_breaks"),
+            "collective_clash": count("n_collective_clash_rejects"),
+            "clash_screened": clash.n_screened if clash is not None else 0,
+            "clash_rejected": clash.n_rejected if clash is not None else 0,
+        },
+        "wall_s": time.perf_counter() - t_start,
+    }
+    write_run_result(out_dir, result)
+
+
+def _search_milestones(state: OptimizationState) -> dict[str, int | None]:
+    """BO-step milestones of the search, as reported in the run log and result.json.
+
+    ``best_step`` is the 1-based BO step of the last best-so-far improvement, or
+    None if no BO step improved on the initial observations.
+    ``low_step`` / ``good_step`` are when the search first came within 10 / 1
+    kcal/mol of the best observed energy, counted in BO steps (negative or zero
+    when an initial guess already got there); None if never.
+    """
+    energies = state.observed_energies
+    delta = (energies - energies.min()).abs()
+    near = torch.nonzero(delta < KCAL_TO_EV * 10.0, as_tuple=False)
+    good = torch.nonzero(delta < KCAL_TO_EV, as_tuple=False)
+    return {
+        "best_step": state.best_step + 1 if state.best_step is not None else None,
+        "low_step": near[0].item() - state.init_steps if near.numel() else None,
+        "good_step": good[0].item() - state.init_steps if good.numel() else None,
+    }
+
+
 def _perform_final_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
@@ -1159,18 +1209,14 @@ def _perform_final_relaxation(
     best_idx = state.observed_energies.argmin().item()
     best_coords = state.observed_coords[best_idx].cpu().numpy()
 
-    logger.info(f"Best energy found on step {state.best_step + 1}")
-
-    # Report when the search first entered the best basin (within 10 kcal/mol of the
-    # best energy) and first reached it (within 1 kcal/mol). Step numbers are offset
-    # by init_steps so they count BO steps rather than initial guesses.
-    delta = (state.observed_energies - state.observed_energies[best_idx]).abs()
-    near = torch.nonzero(delta < KCAL_TO_EV * 10.0, as_tuple=False)
-    good = torch.nonzero(delta < KCAL_TO_EV, as_tuple=False)
-    if near.numel():
-        logger.info(f"Found low energy on step {near[0].item() - state.init_steps}")
-    if good.numel():
-        logger.info(f"Found first good energy on step {good[0].item() - state.init_steps}")
+    milestones = _search_milestones(state)
+    # The log keeps its historical "step 1" when no BO step improved (log parsers
+    # read this line); result.json reports None for that case.
+    logger.info(f"Best energy found on step {milestones['best_step'] or 1}")
+    if milestones["low_step"] is not None:
+        logger.info(f"Found low energy on step {milestones['low_step']}")
+    if milestones["good_step"] is not None:
+        logger.info(f"Found first good energy on step {milestones['good_step']}")
 
     # Seed from the actual best observation (aligned with best_idx/best_coords),
     # which may come from the initial point, a seeded conformer, a random guess,
@@ -1301,9 +1347,10 @@ def _perform_final_relaxation(
     report_constrained = (
         constrained_energy if constrained_energy < RELAX_FAILURE_ENERGY_EV else best_energy
     )
+    state.e_e0_constrained = report_constrained - state.start_energy
     logger.info(
         f"Performed final relaxation with dihedral constraints. "
-        f"E: {report_constrained}. E-E0: {report_constrained - state.start_energy}"
+        f"E: {report_constrained}. E-E0: {state.e_e0_constrained}"
     )
     logger.info(
         f"Performed final relaxation without dihedral constraints. "
@@ -1470,6 +1517,7 @@ def run_optimization(
     """
     # RunOptions.__post_init__ has already validated the gradient-windowing knobs.
     opts = opts if opts is not None else RunOptions()
+    t_start = time.perf_counter()
 
     n_dihedrals = len(dihedrals)
 
@@ -1488,6 +1536,7 @@ def run_optimization(
             except Exception:
                 energy = RELAX_FAILURE_ENERGY_EV
         logger.info(f"Energy (no rotatable dihedrals): {energy}")
+        start_energy = energy
         # Ring-pucker seeds are the ONLY conformational diversity a zero-rotor
         # molecule has: the BO loop turns rotors and there are none, so the seed
         # full geometries (distinct ring puckers from ETKDG / --conformer-file) are
@@ -1513,7 +1562,9 @@ def run_optimization(
         coords = np.zeros(n_dihedrals, dtype=float)
         if out_dir is not None or opts.structure_log_path is not None:
             log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
-            add_entry = create_structure_logger(log_path, ens_path, energy)
+            # ediff is relative to the relaxed start, so an adopted pucker shows
+            # its gain (energy may have moved to the ensemble minimum above).
+            add_entry = create_structure_logger(log_path, ens_path, start_energy)
             add_entry(coords, best_atoms, energy)
         if out_dir is not None:
             if relax:
@@ -1525,10 +1576,25 @@ def run_optimization(
             geom_log_path = Path(opts.geom_log_path)
             geom_log_path.parent.mkdir(parents=True, exist_ok=True)
             geom_log_path.open("w").close()
-            append_xyz_frame(geom_log_path, best_atoms, "n_calls=1 e_e0_eV=0.000000 kind=final")
+            append_xyz_frame(
+                geom_log_path,
+                best_atoms,
+                f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
+            )
         if return_ensemble:
             # Singleton fallback when no seeds were supplied (or all seeds failed).
-            return best_atoms, ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
+            ensemble = ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
+        _write_run_result(
+            out_dir,
+            None,
+            n_dihedrals=0,
+            start_energy=start_energy,
+            e_e0_final=energy - start_energy,
+            ensemble=ensemble if return_ensemble else None,
+            t_start=t_start,
+        )
+        if return_ensemble:
+            return best_atoms, ensemble
         return best_atoms
 
     # Resolve the "auto"/None search knobs now that the dihedral count is known
@@ -1758,19 +1824,26 @@ def run_optimization(
             best_atoms, best_e_e0, _weight = ensemble[0]
         else:
             best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
-        _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
-        return best_atoms, ensemble
+    else:
+        # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish.
+        ensemble = None
+        best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
+        if ring_grafts:
+            best_atoms, best_e_e0 = _evaluate_ring_grafts(
+                ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relaxCalc
+            )
+        if opts.rotamer_polish:
+            best_atoms, best_e_e0 = _rotamer_polish(
+                best_atoms, best_e_e0, state, dihedrals, calc, relaxCalc
+            )
 
-    # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish, and
-    # return best
-    best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
-    if ring_grafts:
-        best_atoms, best_e_e0 = _evaluate_ring_grafts(
-            ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relaxCalc
-        )
-    if opts.rotamer_polish:
-        best_atoms, best_e_e0 = _rotamer_polish(
-            best_atoms, best_e_e0, state, dihedrals, calc, relaxCalc
-        )
     _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
-    return best_atoms
+    _write_run_result(
+        out_dir,
+        state,
+        n_dihedrals=n_dihedrals,
+        e_e0_final=best_e_e0,
+        ensemble=ensemble,
+        t_start=t_start,
+    )
+    return (best_atoms, ensemble) if return_ensemble else best_atoms

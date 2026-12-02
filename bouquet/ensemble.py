@@ -25,6 +25,7 @@ from bouquet.config import (
     ENSEMBLE_BOUNDARY_HI_KCAL,
     ENSEMBLE_BOUNDARY_KAPPA,
     ENSEMBLE_BOUNDARY_LO_KCAL,
+    ENSEMBLE_EXPLORE_MODES,
     KB_EV_PER_K,
     KCAL_TO_EV,
 )
@@ -139,7 +140,7 @@ class _DiversityAcquisition(AnalyticAcquisitionFunction):
         if self._penalize:
             periods = 360.0 if self._periods_deg is None else self._periods_deg.to(X)
             term = term * _diversity_factor(
-                X, self.minima_deg, self.diversity_lambda, periods_deg=periods
+                X, self.minima_deg.to(X), self.diversity_lambda, periods_deg=periods
             )
         return term
 
@@ -235,6 +236,8 @@ def _exploration_plan(mode: str, budget: int, delta_eV: float) -> list[tuple[str
     offset annealed LO->HI -- over the second half. The loop body just consumes
     this, so each mode is one schedule rather than branches scattered through it.
     """
+    if mode not in ENSEMBLE_EXPLORE_MODES:
+        raise ValueError(f"exploration mode must be one of {ENSEMBLE_EXPLORE_MODES}; got {mode!r}")
     levelset = ("levelset", delta_eV, 0.0)
     if mode == "levelset":
         return [levelset] * budget

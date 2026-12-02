@@ -36,9 +36,8 @@ class RDKitCalculator(Calculator, ABC):
         - energy (in eV)
         - forces
 
-    Subclasses should implement:
-        - _setup_force_field
-        - _create_force_field
+    Subclasses implement ``_create_force_field`` and may override the optional
+    ``_setup_force_field`` hook (MMFF uses it to precompute atom types).
     """
 
     implemented_properties = ["energy", "forces"]
@@ -66,15 +65,20 @@ class RDKitCalculator(Calculator, ABC):
         self._setup_force_field()
         self._ff = self._create_force_field(conf_id=self._conf_id)
         if self._ff is None:
-            raise ValueError(f"Could not create {self.__class__.__name__} force field for molecule")
+            raise ValueError(
+                f"Could not create {self.__class__.__name__} force field for molecule. "
+                "The molecule may contain unsupported atom types."
+            )
 
-    @abstractmethod
     def _setup_force_field(self) -> None:
-        """Set up force field-specific properties. Called during __init__."""
-        pass
+        """Set up force field-specific properties before the force field is built.
+
+        A hook for subclasses that need precomputed parameters (MMFF atom types);
+        a no-op by default.
+        """
 
     @abstractmethod
-    def _create_force_field(self, conf_id: int = 0):
+    def _create_force_field(self, conf_id: int):
         """Create a force field instance for the current geometry.
 
         Args:
@@ -139,7 +143,7 @@ class RDKitMMFFCalculator(RDKitCalculator):
                 "The molecule may contain unsupported atom types."
             )
 
-    def _create_force_field(self, conf_id: int = 0):
+    def _create_force_field(self, conf_id: int):
         """Create an MMFF force field instance."""
         return AllChem.MMFFGetMoleculeForceField(
             self.mol, self.mmff_props, nonBondedThresh=_ALL_PAIRS_THRESH, confId=conf_id
@@ -149,18 +153,7 @@ class RDKitMMFFCalculator(RDKitCalculator):
 class RDKitUFFCalculator(RDKitCalculator):
     """ASE Calculator wrapper for RDKit's UFF (Universal Force Field)."""
 
-    def _setup_force_field(self) -> None:
-        """Verify UFF can handle this molecule."""
-        # UFF doesn't require pre-computed properties like MMFF,
-        # but we verify it can be created for this molecule
-        ff = AllChem.UFFGetMoleculeForceField(self.mol, confId=0)
-        if ff is None:
-            raise ValueError(
-                "Could not create UFF force field for molecule. "
-                "The molecule may contain unsupported atom types."
-            )
-
-    def _create_force_field(self, conf_id: int = 0):
+    def _create_force_field(self, conf_id: int):
         """Create a UFF force field instance."""
         return AllChem.UFFGetMoleculeForceField(
             self.mol, vdwThresh=_ALL_PAIRS_THRESH, confId=conf_id

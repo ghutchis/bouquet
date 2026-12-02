@@ -598,6 +598,8 @@ def _select_exploration_point(
     sigma for the stop rule) -- or ``(None, None)`` when there are too few valid
     points to fit.
     """
+    if mode not in ("levelset", "boundary"):
+        raise ValueError(f"exploration step mode must be levelset or boundary; got {mode!r}")
     gp, e_min = _fit_selection_gp_valid(state)
     if gp is None:
         return None, None

@@ -1,4 +1,4 @@
-"""Acquisition micro-benchmark (Phase 0 of plans/acquisition_speedup_plan_v2.md).
+"""Acquisition micro-benchmark.
 
 Run on a cluster node ALONE and then with N concurrent copies to separate raw
 per-core speed from memory-bandwidth contention, e.g.

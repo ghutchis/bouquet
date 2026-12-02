@@ -40,15 +40,22 @@ def _module_available(module: str) -> bool:
     # Already-imported (or test-injected) modules count as available without
     # re-importing -- mirrors __import__'s sys.modules-first lookup and lets tests
     # inject mocks via patch.dict("sys.modules", ...).
+    # sys.modules[name] = None is the standard way to block an import.
     if module in sys.modules:
-        return True
+        return sys.modules[module] is not None
     # Otherwise check importability without executing the module, so building the
     # registry never eagerly imports heavy backends. For dotted names, find_spec
-    # imports the parent packages and raises ModuleNotFoundError if one is missing.
+    # imports the parent packages and raises ModuleNotFoundError if one is missing
+    # (ValueError if a parent is a stub without __spec__).
     try:
         return importlib.util.find_spec(module) is not None
-    except ModuleNotFoundError:
+    except (ModuleNotFoundError, ValueError):
         return False
+
+
+# The ASE wrapper module ships with ASE itself and imports fine without psi4, so
+# psi4 must be checked directly; otherwise every psi4 method is listed as available.
+_PSI4_REQUIRES = ("psi4", "ase.calculators.psi4")
 
 
 def _check_requirements(spec: MethodSpec) -> bool:
@@ -70,6 +77,7 @@ def _psi4_calculator(
     solvent: str | None = None,
 ) -> "Calculator":
     try:
+        import psi4  # noqa: F401 -- the ASE wrapper below imports without psi4
         from ase.calculators.psi4 import Psi4
     except ImportError as e:
         raise RuntimeError("Psi4 is required for this method") from e
@@ -234,7 +242,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 solvent=solv,
             ),
             category="dft",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("dftd4",),
             description="B3LYP with D4 dispersion",
         ),
@@ -248,7 +256,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 solvent=solv,
             ),
             category="dft",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("s-dftd3",),
             description="ωB97X with D3(BJ) dispersion",
         ),
@@ -263,7 +271,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 solvent=solv,
             ),
             category="wavefunction",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             description="Density-fitted MP2",
         ),
         # ---- 3c methods ------------------------------------------------------
@@ -276,7 +284,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 "hf3c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
             ),
             category="qm-fast",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("gcp", "s-dftd3"),
             description="HF-3c composite method",
         ),
@@ -285,7 +293,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 "b973c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
             ),
             category="qm-fast",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("gcp", "s-dftd3"),
             description="B97-3c composite DFT",
         ),
@@ -294,7 +302,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 "r2scan3c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
             ),
             category="qm-fast",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("gcp", "dftd4"),
             description="r2SCAN-3c composite DFT",
         ),
@@ -365,7 +373,7 @@ class CalculatorFactory:
     def uses_psi4(cls, method: str) -> bool:
         """Whether `method` is built on psi4 (b3lyp, wb97x, mp2, hf3c, b973c, r2scan3c)."""
         spec = _FULL_REGISTRY.get(method)
-        return spec is not None and "ase.calculators.psi4" in spec.requires
+        return spec is not None and "psi4" in spec.requires
 
     @classmethod
     def describe_methods(cls) -> dict[str, str]:

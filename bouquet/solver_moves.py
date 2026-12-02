@@ -33,6 +33,7 @@ from ase.calculators.calculator import Calculator
 
 from bouquet.assess import _reset_calculators, evaluate_energy, relax_structure
 from bouquet.config import (
+    DEFAULT_CLASH_RATIO,
     DEFAULT_RING_DEDUP_RMSD,
     FAILURE_ENERGY_EV,
     KCAL_TO_EV,
@@ -619,7 +620,7 @@ def build_ring_graft_candidates(
     max_grafts: int,
     *,
     clash_constraint: bool = True,
-    clash_threshold: float = 0.6,
+    clash_threshold: float = DEFAULT_CLASH_RATIO,
     clash_exclude_hbonds: bool = True,
 ) -> list[Atoms]:
     """Build up to ``max_grafts`` distinct alternate-ring x BO-best-exocyclic

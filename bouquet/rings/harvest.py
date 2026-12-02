@@ -236,14 +236,17 @@ def coarse_prefilter(frames, ring_idx, coarse_tol: float, max_coarse: int = 0):
     ``max_coarse`` is COST. A tolerance tight enough to be safe leaves hundreds of frames on
     a floppy molecule and quench is the dominant expense (Stage-0 molecules ran up to 50
     min). Farthest-point sampling then keeps the most geometrically spread frames, which is
-    what the classifier needs, rather than an arbitrary prefix. 0 disables the budget.
+    what the classifier needs, rather than an arbitrary prefix. 0 (or negative) disables
+    the budget.
     """
+    if len(ring_idx) == 0:
+        raise ValueError("coarse_prefilter needs ring atoms (ring_idx is empty)")
     coarse: list[np.ndarray] = []
     for pos in frames:
         if all(_kabsch_rmsd(pos[ring_idx], c[ring_idx]) >= coarse_tol for c in coarse):
             coarse.append(pos)
 
-    if not max_coarse or len(coarse) <= max_coarse:
+    if max_coarse <= 0 or len(coarse) <= max_coarse:
         return coarse
 
     picked = [coarse[0]]

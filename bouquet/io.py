@@ -120,6 +120,15 @@ def save_run_parameters(out_dir: Path, args_dict: dict) -> None:
         json.dump(args_dict, fp, default=str)
 
 
+def write_run_result(out_dir: Path, result: dict) -> None:
+    """Write the run summary to ``out_dir/result.json`` (see solver._write_run_result)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / "result.json").open("w", encoding="utf-8") as fp:
+        json.dump(result, fp, indent=2, sort_keys=True)
+        fp.write("\n")
+
+
 def save_structure(out_dir: Path, atoms: Atoms, filename: str, comment: str = "") -> None:
     """Save an atomic structure to an XYZ file.
 
@@ -186,6 +195,9 @@ def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tup
     with log_path.open("w", newline="") as fp:
         writer = DictWriter(fp, ["time", "coords", "xyz", "energy", "ediff"])
         writer.writeheader()
+    # The structure logger appends each evaluated geometry to ens_path; start it
+    # empty too, so a rerun into the same directory keeps the two files in step.
+    ens_path.open("w").close()
 
     return log_path, ens_path
 

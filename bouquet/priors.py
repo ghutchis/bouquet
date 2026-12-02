@@ -541,7 +541,9 @@ class DihedralPriorModule(nn.Module):
 
         # Bivariate contributions. These factors are *unnormalized*, so the uniform
         # background (which needs a normalized density to mix against) is not applied
-        # here; they keep the hard clamp below as their floor.
+        # to them. NOTE: with a background weight > 0 the function returns before the
+        # -20 clamp below, so bivariate terms then have no floor beyond their cosine
+        # form's own lower bound.
         for (d1, d2), dist in self.bivariate_dists.items():
             # The prior was fitted on the SMARTS pattern's own quartets; subtract
             # the constant offset (stored in degrees) AFTER converting X to radians

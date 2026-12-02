@@ -44,7 +44,7 @@ from pathlib import Path
 
 # Reuse the log parser from batch.py (same directory).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from batch import parse_log_output  # noqa: E402
+from batch import parse_run_output  # noqa: E402
 
 from bouquet.calculator import CalculatorFactory  # noqa: E402
 
@@ -284,10 +284,10 @@ def run_one(
         cmd += ["--optimizer", optimizer_method]
 
     proc, returncode = subprocess_run(cmd, timeout=timeout, env=env)
-    parsed = parse_log_output(proc)
+    parsed = parse_run_output(proc)
     # Mirror batch.py: a trial only counts as successful when the process exited
-    # cleanly AND a best step was parsed from the log.
-    ok = returncode == 0 and parsed["best_step"] is not None
+    # cleanly AND it completed (result.json, or the legacy best-step log line).
+    ok = returncode == 0 and parsed["completed"]
     row = {
         "config": config,
         "name": name,
@@ -422,21 +422,6 @@ def _flag_int(extra_args: list[str], flag: str) -> int | None:
         except (IndexError, ValueError):
             return None
     return None
-
-
-def arm_gradient_steps(extra_args: list[str], budget: int) -> int:
-    """Number of BO steps this arm would run the *gradient-enhanced* GP for, given
-    a molecule's BO ``budget``.
-
-    0 if the arm is value-only. A ``--gradient-steps N`` cap (e.g. the hybrid arm)
-    limits it to ``min(N, budget)``; an uncapped ``--use-gradients`` arm runs the
-    gradient GP for the whole ``budget``. This is what the predictive skip tests
-    against, so capped arms are never skipped for being long.
-    """
-    if "--use-gradients" not in extra_args:
-        return 0
-    cap = _flag_int(extra_args, "--gradient-steps")
-    return min(cap, budget) if cap and cap > 0 else budget
 
 
 def arm_freezes_hypers(extra_args: list[str]) -> bool:
@@ -695,9 +680,9 @@ def run_sweep(
         budget = budget_cache[smiles]
         if budget is None:  # couldn't predict -> don't skip, just run it
             return False
-        gsteps = arm_gradient_steps(extra, budget)
-        if gsteps > skip_thresh:
-            skipped.append((config, name, gsteps, budget))
+        # A gradient arm runs the gradient GP for its whole BO budget.
+        if budget > skip_thresh:
+            skipped.append((config, name, budget))
             return True
         return False
 
@@ -745,8 +730,8 @@ def run_sweep(
             f"\nPredictively skipped {len(skipped)} (config, molecule) cell(s) "
             f"with > {skip_thresh} gradient-GP steps (all seeds each):"
         )
-        for config, name, gsteps, budget in skipped:
-            print(f"  SKIP {config:<16} {name:<20} ({gsteps} grad steps of {budget}-step budget)")
+        for config, name, budget in skipped:
+            print(f"  SKIP {config:<16} {name:<20} ({budget} gradient-GP steps)")
         print()
 
     total = len(tasks)
@@ -899,7 +884,9 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
 
     df["improved_init"] = df["e_e0_unconstrained"] < -tol  # better than start geom
     df["bo_improved"] = df["best_step"] > 1  # BO beat the first guess
-    df["stuck_step1"] = df["best_step"] == 1  # best came from step 1
+    # Best came from step 1 or no BO step improved at all (blank best_step in
+    # result.json-era rows; older log-parsed rows reported 1 for that case).
+    df["stuck_step1"] = (df["best_step"] == 1) | df["best_step"].isna()
 
     # Step/trapping summary over ALL successful trials (energy magnitude irrelevant).
     print("\n=== Per-config step/trapping summary (all successful trials) ===")
@@ -1415,8 +1402,7 @@ def add_run_args(
         "for a molecule (estimated from its dihedral count and the "
         "--auto budget), instead of grinding to a timeout. The "
         "gradient GP's per-step cost grows steeply, so large "
-        "molecules can run for hours. A --gradient-steps N cap "
-        "counts only N, so capped arms (e.g. gradhybrid) stay in. "
+        "molecules can run for hours. "
         "0 (default) disables.",
     )
     if gradients_default is not None:

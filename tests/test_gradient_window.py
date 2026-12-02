@@ -111,3 +111,16 @@ class TestRunOptionsValidation:
         """Silent coercion here would change the surrogate without warning."""
         with pytest.raises(ValueError):
             RunOptions(**kwargs)
+
+
+def test_unknown_keep_mode_is_rejected():
+    """An unrecognized keep mode used to fall through to 'both' silently."""
+    import torch
+
+    from bouquet.surrogate import _restrict_gradient_mask
+
+    mask = torch.ones(10, dtype=torch.bool)
+    y = torch.arange(10, dtype=torch.float64)
+    assert _restrict_gradient_mask(mask, y, 4, "best").sum() == 4
+    with pytest.raises(ValueError, match="keep mode"):
+        _restrict_gradient_mask(mask, y, 4, "newest")

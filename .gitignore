@@ -11,3 +11,19 @@ build/
 
 # stop-benchmark descriptor cache (regenerable via select_smiles.py ingest)
 descriptors_all.csv
+
+# fixed-seed reproducibility panel outputs (scripts/repro_panel.py)
+repro_panel/
+
+# local tooling / test artifacts
+.coverage
+.pytest_cache/
+.ruff_cache/
+.vscode/
+.claude/
+# large result archives
+*.tar.zst
+*.tar.zstd
+
+# internal planning notes (kept local, not published)
+plans/

@@ -7,6 +7,7 @@ Runs multiple seeds for each molecule in a CSV file and collects results.
 
 import argparse
 import csv
+import json
 import re
 import subprocess
 import sys
@@ -43,6 +44,7 @@ def parse_log_output(log_text: str) -> dict:
         "e_e0_constrained": None,
         "e_e0_unconstrained": None,
         "num_dihedrals": None,
+        "completed": False,
     }
 
     # Parse number of dihedral angles
@@ -54,6 +56,7 @@ def parse_log_output(log_text: str) -> dict:
     match = re.search(r"Best energy found on step (\d+)", log_text)
     if match:
         results["best_step"] = int(match.group(1))
+        results["completed"] = True  # the legacy success marker
 
     # Parse low energy step
     match = re.search(r"Found low energy on step (\d+)", log_text)
@@ -83,6 +86,43 @@ def parse_log_output(log_text: str) -> dict:
         results["e_e0_unconstrained"] = float(final_records[-1])
 
     return results
+
+
+def read_run_result(log_text: str) -> dict | None:
+    """Load the run's ``result.json``, located via the CLI's final "Done" log line.
+
+    Returns None for runs that predate result.json, or that did not finish.
+    Relative output directories resolve against the current directory, which is
+    where the subprocess ran.
+    """
+    match = re.search(r"Done\. Files are stored in (.+)$", log_text, re.MULTILINE)
+    if not match:
+        return None
+    path = Path(match.group(1).strip()) / "result.json"
+    if not path.is_file():
+        return None
+    with path.open(encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+def parse_run_output(log_text: str) -> dict:
+    """Run metrics in :func:`parse_log_output`'s format, preferring ``result.json``.
+
+    ``result.json`` is exact and independent of log wording; the log scrape is the
+    fallback for runs that predate it.
+    """
+    run = read_run_result(log_text)
+    if run is None:
+        return parse_log_output(log_text)
+    return {
+        "num_dihedrals": run["n_dihedrals"],
+        "best_step": run["best_step"],
+        "low_step": run["low_step"],
+        "good_step": run["good_step"],
+        "e_e0_constrained": run["e_e0_constrained_eV"],
+        "e_e0_unconstrained": run["e_e0_final_eV"],
+        "completed": True,
+    }
 
 
 def run_single(
@@ -125,7 +165,7 @@ def run_single(
     # Combine stdout and stderr since logging might go to either
     log_text = result.stdout + "\n" + result.stderr
 
-    return parse_log_output(log_text), result.returncode == 0, log_text
+    return parse_run_output(log_text), result.returncode == 0, log_text
 
 
 def build_header(seeds: list[int]) -> list[str]:
@@ -166,7 +206,7 @@ def process_molecule(
                 results, success, log_text = run_single(
                     smiles, name, seed, energy_method, optimizer_method
                 )
-                if success and results["best_step"] is not None:
+                if success and results["completed"]:
                     if num_dihedrals is None and results["num_dihedrals"] is not None:
                         num_dihedrals = results["num_dihedrals"]
                     seed_results[seed] = [
@@ -202,7 +242,7 @@ def process_molecule(
                 seed = future_to_seed[future]
                 try:
                     results, success, log_text = future.result()
-                    if success and results["best_step"] is not None:
+                    if success and results["completed"]:
                         if num_dihedrals is None and results["num_dihedrals"] is not None:
                             num_dihedrals = results["num_dihedrals"]
                         seed_results[seed] = [
@@ -401,9 +441,9 @@ def main():
         for j, _seed in enumerate(seeds):
             best_step_idx = 3 + 5 * j
             best_step = row[best_step_idx]
-            if best_step != "":  # successful trial
+            if best_step != "":  # successful trial ("" marks a failed one)
                 total_trials += 1
-                if best_step > 1:
+                if best_step is not None and best_step > 1:
                     improved_trials += 1
 
     # Print summary

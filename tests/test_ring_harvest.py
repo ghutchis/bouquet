@@ -193,6 +193,16 @@ def test_coarse_prefilter_tolerance_separates_close_frames():
     assert len(coarse_prefilter([a, b], ring_idx, coarse_tol=sep * 2.0)) == 1
 
 
+def test_coarse_prefilter_nonpositive_budget_disables_it():
+    rng = np.random.default_rng(0)
+    frames = [rng.normal(size=(6, 3)) for _ in range(5)]
+    ring_idx = np.arange(6)
+    assert len(coarse_prefilter(frames, ring_idx, 1e-9, max_coarse=-1)) == 5
+    assert len(coarse_prefilter(frames, ring_idx, 1e-9, max_coarse=0)) == 5
+    with pytest.raises(ValueError, match="ring atoms"):
+        coarse_prefilter(frames, np.array([], dtype=int), 1e-9)
+
+
 def test_coarse_prefilter_budget_keeps_the_spread_not_a_prefix():
     """max_coarse must farthest-point sample, so the extremes survive the budget."""
     rng = np.random.default_rng(0)

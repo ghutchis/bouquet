@@ -91,6 +91,27 @@ def test_seed_roundtrip(tmp_path):
     )
 
 
+def test_n_states_found_counts_distinct_states(tmp_path):
+    """State ids can have gaps (filters run after clustering): ids {0, 3} are two
+    states found, not four."""
+    mol = Chem.MolFromSmiles("OC1CCC(N)CC1")
+    molh = Chem.AddHs(mol)
+    cids = AllChem.EmbedMultipleConfs(molh, numConfs=2, randomSeed=1)
+    result = _fake_result(molh, cids)
+    result.seeds[1].ring_state = {0: 3}
+    out = tmp_path / "seeds.json"
+    write_seeds(out, mol, perceive_ring_systems(molh), result, RingMTDConfig())
+    assert json.loads(out.read_text())["ring_systems"][0]["n_states_found"] == 2
+
+
+def test_jsonable_handles_arrays():
+    from bouquet.rings.seeds import _jsonable
+
+    out = _jsonable({"a": np.array([1, 2]), "b": [np.float64(0.5), np.array([[True]])]})
+    assert out == {"a": [1, 2], "b": [0.5, [[True]]]}
+    json.dumps(out)
+
+
 def test_build_config_overrides_only_given_flags():
     args = build_config_args(walkers=8, engine="gfn2", topology_check=True)
     cfg = build_config(args)
