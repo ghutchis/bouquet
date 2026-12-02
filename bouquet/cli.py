@@ -26,6 +26,7 @@ from bouquet.config import (
     DEFAULT_PRIOR_MAX_CONCENTRATION,
     DEFAULT_RING_GRAFTS,
     ENSEMBLE_EXPLORE_MODES,
+    GRADIENT_KEEP_MODES,
     GRADIENT_MATRIX_CAP,
     GRADIENT_WINDOW_MIN,
     INIT_METHODS,
@@ -475,7 +476,7 @@ def build_parser() -> ArgumentParser:
     )
     parser.add_argument(
         "--gradient-keep",
-        choices=["recent", "best", "both"],
+        choices=list(GRADIENT_KEEP_MODES),
         default="both",
         help=SUPPRESS,
     )

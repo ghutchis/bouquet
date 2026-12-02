@@ -145,6 +145,17 @@ def calibrate_alpha(atoms, calc, systems, cfg: RingMTDConfig, rng=None) -> np.nd
     return np.clip(1.0 / (2.0 * sigma**2), *cfg.alpha_clamp)
 
 
+def _deposit_hill(bias, atoms) -> None:
+    """Deposit a hill at the current geometry and drop the stale combined result.
+
+    ``atoms.calc`` is the SumCalculator wrapping the engine and ``bias``; it caches the
+    pre-deposit sum at these unchanged positions. The engine's own cache stays valid,
+    so clearing the sum costs one bias evaluation, not an engine call.
+    """
+    bias.deposit(atoms)
+    atoms.calc.results.clear()
+
+
 def _run_walker(task: dict):
     """One independent biased-MD walker; returns its list of snapshot coordinate arrays.
 
@@ -195,10 +206,11 @@ def _run_walker(task: dict):
         friction=cfg.friction_inv_fs / units.fs,
         rng=walker_rng,
     )
-    bias.deposit(atoms)  # reference 0 = the starting basin
+    _deposit_hill(bias, atoms)  # reference 0 = the starting basin
     frames: list[np.ndarray] = []
     dyn.attach(
-        lambda: bias.deposit(atoms), interval=_steps(cfg.deposit_interval_ps, cfg.timestep_fs)
+        lambda: _deposit_hill(bias, atoms),
+        interval=_steps(cfg.deposit_interval_ps, cfg.timestep_fs),
     )
     dyn.attach(
         lambda: frames.append(atoms.get_positions().copy()),

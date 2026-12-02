@@ -109,19 +109,17 @@ def parse_run_output(log_text: str) -> dict:
     ``result.json`` is exact and independent of log wording; the log scrape is the
     fallback for runs that predate it.
     """
-    results = parse_log_output(log_text)
     run = read_run_result(log_text)
     if run is None:
-        return results
-    results.update(
-        num_dihedrals=run["n_dihedrals"],
-        best_step=run["best_step"],
-        low_step=run["low_step"],
-        good_step=run["good_step"],
-        e_e0_constrained=run["e_e0_constrained_eV"],
-        e_e0_unconstrained=run["e_e0_final_eV"],
-    )
-    return results
+        return parse_log_output(log_text)
+    return {
+        "num_dihedrals": run["n_dihedrals"],
+        "best_step": run["best_step"],
+        "low_step": run["low_step"],
+        "good_step": run["good_step"],
+        "e_e0_constrained": run["e_e0_constrained_eV"],
+        "e_e0_unconstrained": run["e_e0_final_eV"],
+    }
 
 
 def run_single(

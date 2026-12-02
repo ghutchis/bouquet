@@ -117,14 +117,10 @@ class RMSDBias(Calculator):
             self.refs[gi].append(pos[idx].copy())
             if len(self.refs[gi]) > self.max_refs:
                 self.refs[gi].pop(0)
-        # The bias just changed, but the atoms did not, so ASE would serve the cached
-        # pre-deposit energy/forces at these positions. Drop that cache here and in
-        # an enclosing calculator (e.g. the SumCalculator mtd.py wraps us in); the
-        # engine's own cache stays valid, so this costs no extra engine call.
+        # The bias just changed but the atoms did not, so ASE would serve the cached
+        # pre-deposit energy/forces at these positions. A calculator wrapping this
+        # one (mtd.py's SumCalculator) caches too; its owner must clear that.
         self.results.clear()
-        outer = atoms.calc
-        if outer is not None and outer is not self:
-            outer.results.clear()
 
     def n_refs(self) -> list[int]:
         """Number of stored references per group (for diagnostics/provenance)."""

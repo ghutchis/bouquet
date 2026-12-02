@@ -1110,64 +1110,59 @@ def _write_run_result(
     state: OptimizationState | None,
     *,
     n_dihedrals: int,
-    start_energy: float,
     e_e0_final: float,
     ensemble: list | None,
     t_start: float,
+    start_energy: float | None = None,
 ) -> None:
     """Write ``out_dir/result.json``: the run's outcome in machine-readable form.
 
     Benchmark harnesses read this instead of scraping ``runtime.log``. Energies are
     in eV; ``e_e0_*`` are relative to the relaxed start structure. ``state`` is None
-    on the zero-rotor path, which has no search to report.
+    on the zero-rotor path, which has no search to report and passes its
+    ``start_energy`` explicitly; otherwise it comes from ``state``.
     """
     if out_dir is None:
         return
-    result: dict = {
+    searched = state is not None
+    if searched:
+        start_energy = state.start_energy
+    clash = state.clash_feasibility if searched else None
+
+    def count(attr: str) -> int:
+        return getattr(state, attr) if searched else 0
+
+    milestones = (
+        _search_milestones(state)
+        if searched
+        else {"best_step": None, "low_step": None, "good_step": None}
+    )
+    e_e0_constrained = state.e_e0_constrained if searched else None
+    result = {
         "schema": RUN_RESULT_SCHEMA,
         "n_dihedrals": n_dihedrals,
         "start_energy_eV": float(start_energy),
         "final_energy_eV": float(start_energy + e_e0_final),
         "e_e0_final_eV": float(e_e0_final),
-        "e_e0_constrained_eV": None,
+        "e_e0_constrained_eV": None if e_e0_constrained is None else float(e_e0_constrained),
         "ensemble_size": len(ensemble) if ensemble is not None else None,
-        "n_calls": 1,
-        "init_steps": 0,
-        "best_step": None,
-        "low_step": None,
-        "good_step": None,
-        "moves": {"lowmode": 0, "category": 0, "graph_crossover": 0},
+        "n_calls": len(state.observed_energies) if searched else 1,
+        "init_steps": count("init_steps"),
+        **milestones,
+        "moves": {
+            "lowmode": count("lowmode_count"),
+            "category": count("category_count"),
+            "graph_crossover": count("gc_count"),
+        },
         "rejections": {
-            "bond_formed": 0,
-            "bond_broken": 0,
-            "collective_clash": 0,
-            "clash_screened": 0,
-            "clash_rejected": 0,
+            "bond_formed": count("n_bond_forms"),
+            "bond_broken": count("n_bond_breaks"),
+            "collective_clash": count("n_collective_clash_rejects"),
+            "clash_screened": clash.n_screened if clash is not None else 0,
+            "clash_rejected": clash.n_rejected if clash is not None else 0,
         },
         "wall_s": time.perf_counter() - t_start,
     }
-    if state is not None:
-        clash = state.clash_feasibility
-        result.update(
-            e_e0_constrained_eV=(
-                float(state.e_e0_constrained) if state.e_e0_constrained is not None else None
-            ),
-            n_calls=len(state.observed_energies),
-            init_steps=state.init_steps,
-            **_search_milestones(state),
-            moves={
-                "lowmode": state.lowmode_count,
-                "category": state.category_count,
-                "graph_crossover": state.gc_count,
-            },
-            rejections={
-                "bond_formed": state.n_bond_forms,
-                "bond_broken": state.n_bond_breaks,
-                "collective_clash": state.n_collective_clash_rejects,
-                "clash_screened": clash.n_screened if clash is not None else 0,
-                "clash_rejected": clash.n_rejected if clash is not None else 0,
-            },
-        )
     write_run_result(out_dir, result)
 
 
@@ -1819,37 +1814,26 @@ def run_optimization(
             best_atoms, best_e_e0, _weight = ensemble[0]
         else:
             best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
-        _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
-        _write_run_result(
-            out_dir,
-            state,
-            n_dihedrals=n_dihedrals,
-            start_energy=state.start_energy,
-            e_e0_final=best_e_e0,
-            ensemble=ensemble,
-            t_start=t_start,
-        )
-        return best_atoms, ensemble
+    else:
+        # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish.
+        ensemble = None
+        best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
+        if ring_grafts:
+            best_atoms, best_e_e0 = _evaluate_ring_grafts(
+                ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relaxCalc
+            )
+        if opts.rotamer_polish:
+            best_atoms, best_e_e0 = _rotamer_polish(
+                best_atoms, best_e_e0, state, dihedrals, calc, relaxCalc
+            )
 
-    # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish, and
-    # return best
-    best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
-    if ring_grafts:
-        best_atoms, best_e_e0 = _evaluate_ring_grafts(
-            ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relaxCalc
-        )
-    if opts.rotamer_polish:
-        best_atoms, best_e_e0 = _rotamer_polish(
-            best_atoms, best_e_e0, state, dihedrals, calc, relaxCalc
-        )
     _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
     _write_run_result(
         out_dir,
         state,
         n_dihedrals=n_dihedrals,
-        start_energy=state.start_energy,
         e_e0_final=best_e_e0,
-        ensemble=None,
+        ensemble=ensemble,
         t_start=t_start,
     )
-    return best_atoms
+    return (best_atoms, ensemble) if return_ensemble else best_atoms

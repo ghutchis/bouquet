@@ -158,7 +158,7 @@ def test_multiple_hills_accumulate(rng):
 
 def test_deposit_invalidates_cached_energy(rng):
     """Depositing at unchanged positions must not serve the cached pre-deposit
-    energy -- neither from the bias nor from a SumCalculator wrapping it."""
+    energy -- neither from the bias nor from the SumCalculator wrapping it in mtd."""
     from ase.calculators.lj import LennardJones
     from ase.calculators.mixing import SumCalculator
 
@@ -169,10 +169,12 @@ def test_deposit_invalidates_cached_energy(rng):
     bias.deposit(atoms)  # same positions, no manual cache clearing
     assert abs(atoms.get_potential_energy() - e1 - k) < 1e-12
 
-    engine = LennardJones()
-    atoms.calc = SumCalculator([engine, bias])
+    # Wrapped as in mtd.py: the wrapper's cache is cleared by mtd's deposit helper.
+    from bouquet.rings.mtd import _deposit_hill
+
+    atoms.calc = SumCalculator([LennardJones(), bias])
     e2 = atoms.get_potential_energy()
-    bias.deposit(atoms)
+    _deposit_hill(bias, atoms)
     assert abs(atoms.get_potential_energy() - e2 - k) < 1e-12
 
 

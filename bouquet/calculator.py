@@ -370,7 +370,7 @@ class CalculatorFactory:
     def uses_psi4(cls, method: str) -> bool:
         """Whether `method` is built on psi4 (b3lyp, wb97x, mp2, hf3c, b973c, r2scan3c)."""
         spec = _FULL_REGISTRY.get(method)
-        return spec is not None and spec.requires == _PSI4_REQUIRES
+        return spec is not None and "psi4" in spec.requires
 
     @classmethod
     def describe_methods(cls) -> dict[str, str]:

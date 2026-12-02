@@ -184,6 +184,9 @@ ACQ_RAW_SAMPLES = 24
 # floor of 50 is not a compromise there -- but it IS extrapolation above d=12.
 GRADIENT_MATRIX_CAP = 4000
 GRADIENT_WINDOW_MIN = 50
+# Which points keep their gradients when the window binds (see
+# surrogate._restrict_gradient_mask).
+GRADIENT_KEEP_MODES = ("recent", "best", "both")
 
 # Initial guess sampling
 INITIAL_GUESS_STD = 90
@@ -455,9 +458,9 @@ class RunOptions:
         # Validate the gradient-windowing knobs up front: solver._restrict_gradient_mask
         # silently treats window <= 0 as keep-all and any unknown mode as "both", so an
         # out-of-range value would otherwise change the surrogate without warning.
-        if self.gradient_keep not in ("recent", "best", "both"):
+        if self.gradient_keep not in GRADIENT_KEEP_MODES:
             raise ValueError(
-                f"gradient_keep must be one of 'recent', 'best', 'both', got {self.gradient_keep!r}"
+                f"gradient_keep must be one of {GRADIENT_KEEP_MODES}, got {self.gradient_keep!r}"
             )
         if self.gradient_window < 0:
             raise ValueError(

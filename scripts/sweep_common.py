@@ -424,14 +424,6 @@ def _flag_int(extra_args: list[str], flag: str) -> int | None:
     return None
 
 
-def arm_gradient_steps(extra_args: list[str], budget: int) -> int:
-    """Number of BO steps this arm would run the *gradient-enhanced* GP for, given
-    a molecule's BO ``budget``: the whole budget for a ``--use-gradients`` arm, 0
-    for a value-only arm. This is what the predictive skip tests against.
-    """
-    return budget if "--use-gradients" in extra_args else 0
-
-
 def arm_freezes_hypers(extra_args: list[str]) -> bool:
     """True if the gradient arm uses the freeze schedule, so its whole-run gradient
     GP is tractable and the predictive skip should leave it in.
@@ -688,9 +680,9 @@ def run_sweep(
         budget = budget_cache[smiles]
         if budget is None:  # couldn't predict -> don't skip, just run it
             return False
-        gsteps = arm_gradient_steps(extra, budget)
-        if gsteps > skip_thresh:
-            skipped.append((config, name, gsteps, budget))
+        # A gradient arm runs the gradient GP for its whole BO budget.
+        if budget > skip_thresh:
+            skipped.append((config, name, budget))
             return True
         return False
 
@@ -738,8 +730,8 @@ def run_sweep(
             f"\nPredictively skipped {len(skipped)} (config, molecule) cell(s) "
             f"with > {skip_thresh} gradient-GP steps (all seeds each):"
         )
-        for config, name, gsteps, budget in skipped:
-            print(f"  SKIP {config:<16} {name:<20} ({gsteps} grad steps of {budget}-step budget)")
+        for config, name, budget in skipped:
+            print(f"  SKIP {config:<16} {name:<20} ({budget} gradient-GP steps)")
         print()
 
     total = len(tasks)

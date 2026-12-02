@@ -33,10 +33,12 @@ import argparse
 import csv
 import json
 import os
-import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sweep_common import single_thread_env, subprocess_run  # noqa: E402
 
 PANEL = [
     # (name, smiles); dihedral counts are from the stop-benchmark set.
@@ -80,10 +82,13 @@ ARMS = {
 }
 BIVARIATE_ENV = "BOUQUET_PANEL_BIVARIATE"  # optional bivariate prior JSON for "full"
 
-# Columns that carry wall-clock time and so differ run to run.
-_TIMING_COLS = {"time", "wall_s"}
+RUN_TIMEOUT_S = 1800  # a panel run takes minutes; anything longer is hung
 
-_PINNED_ENV = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
+# Columns/keys that carry wall-clock time and so differ run to run.
+_TIMING_COLS = {"time", "wall_s"}
+# Outputs that legitimately differ run to run (timestamps, paths) and are not compared.
+_UNCOMPARED_FILES = {"stdout.txt", "runtime.log"}
+_RUN_PARAMS_PATH_KEYS = {"out_dir", "certificate_log"}
 
 
 def _run_one(out_root: Path, name: str, smiles: str, arm: str) -> tuple[str, int]:
@@ -107,23 +112,26 @@ def _run_one(out_root: Path, name: str, smiles: str, arm: str) -> tuple[str, int
     biv = os.environ.get(BIVARIATE_ENV)
     if arm == "full" and biv:
         cmd += ["--bivariate-priors", biv]
-    env = {**os.environ, **_PINNED_ENV}
-    with (out / "stdout.txt").open("w") as fp:
-        rc = subprocess.run(cmd, stdout=fp, stderr=subprocess.STDOUT, env=env).returncode
+    output, rc = subprocess_run(cmd, timeout=RUN_TIMEOUT_S, env=single_thread_env())
+    (out / "stdout.txt").write_text(output)
     return f"{name}_{arm}", rc
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     out_root = Path(args.out_dir)
+    # Longest runs first (PANEL is ordered by size; "full" costs more than "value"),
+    # so the slowest jobs do not start last and set the wall time.
     jobs = [
         (n, s, a)
-        for n, s in PANEL
-        for a in ARMS
+        for n, s in reversed(PANEL)
+        for a in reversed(ARMS)
         if (not args.only or n in args.only) and (not args.arms or a in args.arms)
     ]
     failed = 0
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for key, rc in pool.map(lambda j: _run_one(out_root, *j), jobs):
+        futures = [pool.submit(_run_one, out_root, *job) for job in jobs]
+        for future in as_completed(futures):
+            key, rc = future.result()
             print(f"{'ok  ' if rc == 0 else 'FAIL'} {key} (rc={rc})", flush=True)
             failed += rc != 0
     return 1 if failed else 0
@@ -138,10 +146,15 @@ def _csv_rows(path: Path) -> list[dict]:
         return [{k: v for k, v in row.items() if not _is_timing(k)} for row in csv.DictReader(fp)]
 
 
+def _json_changed_keys(fa: Path, fb: Path, ignore) -> list[str]:
+    ja, jb = json.loads(fa.read_text()), json.loads(fb.read_text())
+    return sorted(k for k in ja.keys() | jb.keys() if not ignore(k) and ja.get(k) != jb.get(k))
+
+
 def _compare_run(a: Path, b: Path) -> list[str]:
     problems = []
-    files_a = {p.name for p in a.iterdir()} - {"stdout.txt", "runtime.log"}
-    files_b = {p.name for p in b.iterdir()} - {"stdout.txt", "runtime.log"}
+    files_a = {p.name for p in a.iterdir()} - _UNCOMPARED_FILES
+    files_b = {p.name for p in b.iterdir()} - _UNCOMPARED_FILES
     for missing in sorted(files_a - files_b):
         problems.append(f"only in baseline: {missing}")
     for added in sorted(files_b - files_a):  # a new output is not a regression
@@ -149,21 +162,13 @@ def _compare_run(a: Path, b: Path) -> list[str]:
     for fname in sorted(files_a & files_b):
         fa, fb = a / fname, b / fname
         if fname == "run_params.json":
-            pa, pb = json.loads(fa.read_text()), json.loads(fb.read_text())
-            changed = sorted(
-                k
-                for k in pa.keys() | pb.keys()
-                if k not in ("out_dir", "certificate_log") and pa.get(k) != pb.get(k)
-            )
+            changed = _json_changed_keys(fa, fb, _RUN_PARAMS_PATH_KEYS.__contains__)
             if changed:
                 print(f"    note {a.name}: run_params keys changed: {changed}")
         elif fname == "result.json":
-            ja, jb = json.loads(fa.read_text()), json.loads(fb.read_text())
-            ja.pop("wall_s", None)
-            jb.pop("wall_s", None)
-            if ja != jb:
-                keys = sorted(k for k in ja.keys() | jb.keys() if ja.get(k) != jb.get(k))
-                problems.append(f"result.json: differs in {keys}")
+            changed = _json_changed_keys(fa, fb, _is_timing)
+            if changed:
+                problems.append(f"result.json: differs in {changed}")
         elif fname.endswith(".csv"):
             ra, rb = _csv_rows(fa), _csv_rows(fb)
             if ra != rb:

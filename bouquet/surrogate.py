@@ -58,6 +58,7 @@ from bouquet.config import (
     ENERGY_CLIP_OFFSET,
     GP_PERIOD_LENGTH_MEAN,
     GP_PERIOD_LENGTH_STD,
+    GRADIENT_KEEP_MODES,
     KERNEL_ARMS,
 )
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
@@ -304,8 +305,8 @@ def _restrict_gradient_mask(
     refining the incumbent basin), or 'both' (half each, union). Points are
     selected only among those already in ``mask`` (gradient-valid, clamp-inactive);
     every point still contributes its value. No-op if <= window valid gradients."""
-    if mode not in ("recent", "best", "both"):
-        raise ValueError(f"gradient keep mode must be recent, best or both; got {mode!r}")
+    if mode not in GRADIENT_KEEP_MODES:
+        raise ValueError(f"gradient keep mode must be one of {GRADIENT_KEEP_MODES}; got {mode!r}")
     valid = torch.nonzero(mask, as_tuple=False).flatten()  # ascending obs order
     if window <= 0 or valid.numel() <= window:
         return mask
