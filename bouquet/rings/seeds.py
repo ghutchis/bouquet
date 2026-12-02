@@ -27,6 +27,8 @@ def _jsonable(x):
         return {k: _jsonable(v) for k, v in x.items()}
     if isinstance(x, (list, tuple)):
         return [_jsonable(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return _jsonable(x.tolist())
     if isinstance(x, (np.integer,)):
         return int(x)
     if isinstance(x, (np.floating,)):
@@ -49,10 +51,13 @@ def seeds_to_dict(mol, systems, result, config, wall_seconds: float | None = Non
         atomic_numbers = [int(z) for z in result.seeds[0].atoms.get_atomic_numbers()]
     else:
         atomic_numbers = [a.GetAtomicNum() for a in Chem.AddHs(mol).GetAtoms()]
-    n_states = {s.id: 0 for s in systems}
+    # Distinct states per system among the kept seeds. (Not max(id) + 1: state ids
+    # come from clustering before the stereo/energy filters, so they can have gaps.)
+    states: dict = {s.id: set() for s in systems}
     for seed in result.seeds:
         for sid, st in seed.ring_state.items():
-            n_states[sid] = max(n_states[sid], int(st) + 1)
+            states[sid].add(int(st))
+    n_states = {sid: len(found) for sid, found in states.items()}
 
     return {
         "schema_version": SCHEMA_VERSION,

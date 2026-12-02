@@ -50,7 +50,7 @@ def _ring_coords(seed, ring_idx):
     return np.asarray(c, dtype=float)[list(ring_idx)]
 
 
-def select_seeds(seeds, k: int, rule: str = "coverage", ring_idx=None) -> list[int]:
+def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int]:
     """Indices of the ``k`` seeds to hand bouquet, in the order they should be used.
 
     ``energy``     -- lowest relative energy first. The incumbent, and the baseline the
