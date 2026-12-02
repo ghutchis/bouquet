@@ -224,8 +224,9 @@ class TestExplorationIntegration:
 
     def test_active_exploration_enriches_ensemble(self, gfnff_calc, temp_dir, monkeypatch):
         monkeypatch.chdir(temp_dir)
-        from bouquet.setup import detect_dihedrals, get_initial_structure
         from bouquet.solver import run_optimization
+        from bouquet.structure import get_initial_structure
+        from bouquet.topology import detect_dihedrals
 
         atoms, mol = get_initial_structure("CCCC")
         dihedrals = detect_dihedrals(mol)

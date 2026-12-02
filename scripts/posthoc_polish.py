@@ -93,7 +93,8 @@ def _setup(smiles: str, method: str, optimizer: str | None = None):
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
-    from bouquet.setup import apply_charge_spin, default_multiplicity, detect_dihedrals
+    from bouquet.structure import apply_charge_spin, default_multiplicity
+    from bouquet.topology import detect_dihedrals
 
     mol = Chem.MolFromSmiles(smiles)
     molh = Chem.AddHs(mol)

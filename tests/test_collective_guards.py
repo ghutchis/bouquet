@@ -15,8 +15,8 @@ import pytest
 from ase import Atoms
 
 from bouquet.config import RELAX_FAILURE_ENERGY_EV
-from bouquet.setup import DihedralInfo
 from bouquet.solver_moves import _collective_clash_reject, _collective_result
+from bouquet.topology import DihedralInfo
 
 
 class _State:
@@ -44,7 +44,7 @@ class _SpyCalc:
 @pytest.fixture
 def chain():
     """A short carbon chain with one dihedral, and its reference bond set."""
-    from bouquet.setup import geometry_bond_set
+    from bouquet.topology import geometry_bond_set
 
     atoms = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [2.2, 1.3, 0], [3.7, 1.3, 0]])
     dihedrals = [DihedralInfo(chain=(0, 1, 2, 3), group={3})]

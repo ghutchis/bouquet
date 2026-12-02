@@ -14,13 +14,13 @@ rdkit = pytest.importorskip("rdkit")
 from rdkit import Chem  # noqa: E402
 from rdkit.Chem import AllChem  # noqa: E402
 
-from bouquet.ensemble import _HAVE_IRMSD  # noqa: E402
+from bouquet.geometry import HAVE_IRMSD  # noqa: E402
 from bouquet.rings.systems import perceive_ring_systems, ring_state_distance  # noqa: E402
 
 # ring_state_distance falls back to proper-rotation Kabsch without iRMSD, which by
 # design cannot merge mirror images; these tests pin the iRMSD behavior.
 requires_irmsd = pytest.mark.skipif(
-    not _HAVE_IRMSD, reason="reflection invariance requires the iRMSD backend"
+    not HAVE_IRMSD, reason="reflection invariance requires the iRMSD backend"
 )
 
 

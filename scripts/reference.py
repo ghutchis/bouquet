@@ -124,7 +124,7 @@ def _stamp(atoms, calc):
     charge = getattr(calc, "_bouquet_charge", None)
     if charge is None:
         return
-    from bouquet.setup import apply_charge_spin, default_multiplicity
+    from bouquet.structure import apply_charge_spin, default_multiplicity
 
     apply_charge_spin(atoms, charge, default_multiplicity(atoms, charge))
 
@@ -287,7 +287,7 @@ def _drop_stereoisomers(pools: dict, molh, rejected: dict | None = None):
     from rdkit import Chem
     from rdkit.Chem import rdCIPLabeler
 
-    from bouquet.rings.harvest import stereo_signature
+    from bouquet.topology import bond_key, stereo_signature
 
     # Reference signature comes from the SMILES-derived graph, not from a pool member.
 
@@ -300,9 +300,7 @@ def _drop_stereoisomers(pools: dict, molh, rejected: dict | None = None):
         a.GetIdx(): a.GetProp("_CIPCode") for a in ref_mol.GetAtoms() if a.HasProp("_CIPCode")
     }
     want_bonds = {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-        for b in ref_mol.GetBonds()
-        if b.HasProp("_CIPCode")
+        bond_key(b): b.GetProp("_CIPCode") for b in ref_mol.GetBonds() if b.HasProp("_CIPCode")
     }
     if not want_atoms and not want_bonds:  # nothing stereo-specified -> nothing to enforce
         return pools, {src: 0 for src in pools}
@@ -376,12 +374,12 @@ def _read_refined_xyz(path):
 
 def _dedup(pairs, rmsd_thr, e_tol_eV):
     """Deduplicate (atoms, E_eV) by energy-AND-geometry, keeping lowest energy."""
-    from bouquet.ensemble import _rmsd
+    from bouquet.geometry import rmsd
 
     pairs = sorted(pairs, key=lambda p: p[1])
     uniq = []
     for atoms, e in pairs:
-        if any(abs(e - ue) < e_tol_eV and _rmsd(ua, atoms) < rmsd_thr for ua, ue in uniq):
+        if any(abs(e - ue) < e_tol_eV and rmsd(ua, atoms) < rmsd_thr for ua, ue in uniq):
             continue
         uniq.append((atoms, e))
     return uniq
@@ -405,7 +403,7 @@ def build_one(task):
     try:
         from rdkit import Chem
 
-        from bouquet.setup import detect_dihedrals
+        from bouquet.topology import detect_dihedrals
 
         mol = Chem.MolFromSmiles(task["smiles"])
         if mol is None:
@@ -454,7 +452,7 @@ def build_one(task):
 
         # Fallback anchor: GF N-FF energy of bouquet's fixed initial structure.
         if e_start is None:
-            from bouquet.setup import get_initial_structure
+            from bouquet.structure import get_initial_structure
 
             try:
                 init_atoms, _ = get_initial_structure(task["smiles"])
@@ -467,7 +465,7 @@ def build_one(task):
         # optimized geometry changed connectivity (GFN-FF can rearrange/dissociate
         # odd species into a spuriously low, non-conformer structure -- e.g. the
         # 101 kcal m017 artifact). The check shares atom ordering with molh. ---
-        from bouquet.setup import connectivity_changed
+        from bouquet.topology import connectivity_changed
 
         raw = {}
         rejected = {}

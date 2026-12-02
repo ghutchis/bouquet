@@ -37,7 +37,7 @@ from bouquet.config import (
     TIGHT_MAX_STEPS,
 )
 from bouquet.gradients import compute_torsion_gradient
-from bouquet.setup import DihedralInfo
+from bouquet.topology import DihedralInfo
 
 logger = logging.getLogger(__name__)
 

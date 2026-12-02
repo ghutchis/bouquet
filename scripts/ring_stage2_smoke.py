@@ -99,7 +99,7 @@ def _final_energy(geom_file: Path, molh, charge: int, method: str):
         frames = [a for a, _e, _k in ref._read_trail(str(geom_file))][-1:]
     if not frames:
         return None
-    from bouquet.setup import apply_charge_spin, default_multiplicity
+    from bouquet.structure import apply_charge_spin, default_multiplicity
 
     calc = ref._gfnff_calc(method, molh, charge)
     mult = default_multiplicity(frames[0], charge)
@@ -161,7 +161,7 @@ def smoke(task: dict) -> dict:
         if not crest_min:
             row["note"] = "no reference geometry"
             return row
-        from bouquet.setup import apply_charge_spin, default_multiplicity
+        from bouquet.structure import apply_charge_spin, default_multiplicity
 
         calc = ref._gfnff_calc(task["method"], molh, charge)
         mult = default_multiplicity(crest_min[0], charge)

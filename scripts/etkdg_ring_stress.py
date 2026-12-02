@@ -49,7 +49,7 @@ def _embed(smiles, n, small_ring_torsions, seed):
     from rdkit import Chem
     from rdkit.Chem import AllChem
 
-    from bouquet.setup import mol_to_ase_atoms
+    from bouquet.structure import mol_to_ase_atoms
 
     mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
     p = AllChem.ETKDGv3()
@@ -65,7 +65,8 @@ def _embed(smiles, n, small_ring_torsions, seed):
 def stress(task: dict) -> list[dict]:
     from rdkit import Chem
 
-    from bouquet.setup import apply_charge_spin, connectivity_changed, default_multiplicity
+    from bouquet.structure import apply_charge_spin, default_multiplicity
+    from bouquet.topology import connectivity_changed
 
     mid, smiles = task["mol_id"], task["smiles"]
     rows = []

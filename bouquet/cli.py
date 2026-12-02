@@ -48,7 +48,7 @@ def _resolve_priors_arg(value: str | None) -> Path | None:
     if value is None:
         return None
     if value == "__bundled__":
-        from bouquet.priors import default_priors_path
+        from bouquet.torsion_types import default_priors_path
 
         return default_priors_path()
     return Path(value)
@@ -662,7 +662,6 @@ def main(argv=None):
 
     # Defer heavy scientific-stack imports (numpy, rdkit, torch, botorch, ase)
     # until after argument parsing and validation succeed.
-    import numpy as np
     from rdkit import Chem
 
     from bouquet.io import (
@@ -672,11 +671,11 @@ def main(argv=None):
         save_structure,
         setup_logging,
     )
-    from bouquet.setup import (
+    from bouquet.solver import plan_initial_points, run_optimization
+    from bouquet.structure import (
         align_conformers_to_mol,
         apply_charge_spin,
         default_multiplicity,
-        detect_dihedrals,
         get_conformers_from_file,
         get_initial_candidates,
         get_initial_structure_from_file,
@@ -684,7 +683,7 @@ def main(argv=None):
         plan_etkdg_initial_points,
         select_initial_structure,
     )
-    from bouquet.solver import plan_initial_points, run_optimization
+    from bouquet.topology import detect_dihedrals, dihedral_angles
 
     # Gradient labels are only consistent with the energy objective when the
     # geometry is a constrained minimum of the *energy* calculator. With
@@ -859,7 +858,7 @@ def main(argv=None):
     # equivalent rotors for the category-tied collective move and is independent of the
     # fitted priors above -- so category moves are available even with PiBO steering off
     # (the auto-default fires on large molecules with real repeat structure).
-    from bouquet.priors import assign_categories
+    from bouquet.torsion_types import assign_categories
 
     category_assignments = assign_categories(mol, [d.chain for d in dihedrals])
     logger.info(
@@ -918,7 +917,7 @@ def main(argv=None):
         planning_module = prior_module
         if planning_module is None:
             planning_module = create_prior_module(mol=mol, dihedrals=[d.chain for d in dihedrals])
-        start_coords = np.array([d.get_angle(init_atoms) for d in dihedrals])
+        start_coords = dihedral_angles(init_atoms, dihedrals)
         # The grid is best-first, so the --auto cap keeps the most probable mode
         # combinations.
         max_init = auto_init_cap

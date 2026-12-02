@@ -29,7 +29,8 @@ import torch
 from bouquet import solver
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.calculator import CalculatorFactory
-from bouquet.setup import detect_dihedrals, get_initial_structure
+from bouquet.structure import get_initial_structure
+from bouquet.topology import detect_dihedrals
 
 MOLECULES = {
     "butanediol": "OCCCCO",

@@ -106,7 +106,7 @@ def test_relax_structure_resets_after_calculator_failure():
 def test_evaluate_energy_resets_after_calculator_failure():
     """Same guarantee on the non-relaxing path in evaluate_energy."""
     from bouquet.assess import evaluate_energy
-    from bouquet.setup import DihedralInfo
+    from bouquet.topology import DihedralInfo
 
     atoms = Atoms("H4", positions=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [1, 1, 1.0]])
     calc = _PoisoningCalculator()

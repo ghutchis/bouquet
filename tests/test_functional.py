@@ -11,7 +11,8 @@ from bouquet.assess import evaluate_energy, relax_structure
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import Configuration
 from bouquet.io import create_output_directory, save_structure
-from bouquet.setup import detect_dihedrals, get_initial_structure, get_initial_structure_from_file
+from bouquet.structure import get_initial_structure, get_initial_structure_from_file
+from bouquet.topology import detect_dihedrals
 
 # Mark all tests in this module as slow (they involve actual calculations)
 pytestmark = pytest.mark.slow

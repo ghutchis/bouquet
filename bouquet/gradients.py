@@ -33,7 +33,7 @@ import numpy as np
 from ase import Atoms
 from ase.calculators.calculator import Calculator
 
-from bouquet.setup import DihedralInfo
+from bouquet.topology import DihedralInfo
 
 # 1 radian in degrees; dE/dtheta[deg] = dE/dtheta[rad] / DEG_PER_RAD.
 DEG_PER_RAD = 180.0 / np.pi

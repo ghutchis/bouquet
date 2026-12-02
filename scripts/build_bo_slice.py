@@ -55,12 +55,12 @@ def _load(xyz: str, smiles: str, method: str):
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
-    from bouquet.setup import (
+    from bouquet.structure import (
         apply_charge_spin,
         default_multiplicity,
-        detect_dihedrals,
         get_initial_structure_from_file,
     )
+    from bouquet.topology import detect_dihedrals, dihedral_angles
 
     # Rewrite through ASE so the comment line (which carries numbers in the
     # reference files) can't trip RDKit's XYZ reader.
@@ -71,7 +71,7 @@ def _load(xyz: str, smiles: str, method: str):
     apply_charge_spin(atoms, charge, default_multiplicity(atoms, charge))
     dihedrals = detect_dihedrals(mol)
     calc = CalculatorFactory.create(method, mol)
-    anchor = np.array([d.get_angle(atoms) for d in dihedrals])
+    anchor = dihedral_angles(atoms, dihedrals)
     _STATE["v"] = (atoms, dihedrals, calc, anchor)
     return _STATE["v"]
 

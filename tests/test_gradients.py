@@ -16,7 +16,8 @@ from bouquet.gradients import (
     compute_torsion_gradient,
     project_torsion_gradient,
 )
-from bouquet.setup import detect_dihedrals, get_initial_structure
+from bouquet.structure import get_initial_structure
+from bouquet.topology import detect_dihedrals
 
 
 @pytest.fixture

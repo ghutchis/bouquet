@@ -40,18 +40,22 @@ from bouquet.config import (
     RELAX_FAILURE_ENERGY_EV,
     ROTAMER_POLISH_OFFSETS_DEG,
 )
-from bouquet.setup import (
+from bouquet.geometry import (
+    greedy_distinct,
+    heavy_atom_indices,
+    kabsch_rmsd,
+    periodic_torsion_rms_deg,
+)
+from bouquet.structure import ff_optimize_confs
+from bouquet.surrogate import _select_next_points_botorch
+from bouquet.topology import (
     DihedralInfo,
-    _greedy_distinct,
-    _heavy_atom_indices,
-    _kabsch_rmsd,
-    _periodic_torsion_rms_deg,
     bonds_broken,
     bonds_formed,
-    ff_optimize_confs,
+    dihedral_angles,
+    flex_ring_heavy_indices,
     geometry_bond_set,
 )
-from bouquet.surrogate import _select_next_points_botorch
 
 if TYPE_CHECKING:
     from rdkit import Chem
@@ -167,7 +171,7 @@ def _collective_result(
         return None
     if _species_guard(state, atoms, energy, calc, relaxCalc):
         return None
-    new_coords = np.array([di.get_angle(atoms) for di in dihedrals])
+    new_coords = dihedral_angles(atoms, dihedrals)
     return new_coords, atoms, energy
 
 
@@ -463,15 +467,14 @@ def _elite_basins_for_gc(
     if valid.size < 3:
         return np.empty((0, coords_deg.shape[1]), dtype=float)
     order = valid[np.argsort(rel_energies[valid])]
-    elites: list[np.ndarray] = []
-    for i in order:
-        c = coords_deg[i] % periods_deg
-        if all(
-            _periodic_torsion_rms_deg(c, prev, periods_deg) >= _GC_ELITE_SEP_DEG for prev in elites
-        ):
-            elites.append(c)
-            if len(elites) >= _GC_TOP_K:
-                break
+    wrapped = [coords_deg[i] % periods_deg for i in order]
+    keep = greedy_distinct(
+        wrapped,
+        _GC_ELITE_SEP_DEG,
+        lambda a, b: periodic_torsion_rms_deg(a, b, periods_deg),
+        max_keep=_GC_TOP_K,
+    )
+    elites = [wrapped[i] for i in keep]
     return (
         np.asarray(elites, dtype=float)
         if elites
@@ -533,7 +536,7 @@ def _propose_gc_crossover(
         return None
 
     # Vectorized novelty filter against every observed point
-    min_rms = _periodic_torsion_rms_deg(
+    min_rms = periodic_torsion_rms_deg(
         cand_arr[:, None, :], obs_coords[None, :, :], periods_deg
     ).min(axis=-1)
     pool = cand_arr[min_rms >= _GC_NOVEL_DEG][:_GC_POOL_SIZE]
@@ -603,16 +606,6 @@ _RING_GRAFT_RING_RMSD = 0.15
 _RING_GRAFT_EXO_SEP_DEG = 25.0
 
 
-def _flex_ring_heavy_indices(mol) -> list[int]:
-    """Heavy-atom indices belonging to non-aromatic (flexible) rings."""
-    ri = mol.GetRingInfo()
-    idx: set[int] = set()
-    for ring in ri.AtomRings():
-        if not all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in ring):
-            idx.update(i for i in ring if mol.GetAtomWithIdx(i).GetAtomicNum() > 1)
-    return sorted(idx)
-
-
 def build_ring_graft_candidates(
     state: OptimizationState,
     mol,
@@ -631,7 +624,7 @@ def build_ring_graft_candidates(
     """
     if max_grafts <= 0 or mol is None or not dihedrals or mol.GetNumConformers() < 2:
         return []
-    ring_idx = _flex_ring_heavy_indices(mol)
+    ring_idx = flex_ring_heavy_indices(mol)
     if not ring_idx:
         return []
 
@@ -643,10 +636,10 @@ def build_ring_graft_candidates(
         key=lambda c: c.GetDoubleProp("ff_energy") if c.HasProp("ff_energy") else math.inf,
     )
     pool_pos = [np.asarray(c.GetPositions(), dtype=float) for c in confs]
-    keep = _greedy_distinct(
+    keep = greedy_distinct(
         [pos[ring_idx] for pos in pool_pos],
         _RING_GRAFT_RING_RMSD,
-        _kabsch_rmsd,
+        kabsch_rmsd,
         max_keep=_RING_GRAFT_MAX_SCAFFOLDS,
         exclude=[state.start_atoms.get_positions()[ring_idx]],
     )
@@ -660,10 +653,10 @@ def build_ring_graft_candidates(
     obs_e = state.observed_energies.cpu().numpy()
     valid = np.nonzero(obs_e < FAILURE_ENERGY_EV)[0]
     order = valid[np.argsort(obs_e[valid])]
-    keep = _greedy_distinct(
+    keep = greedy_distinct(
         obs_coords[order],
         _RING_GRAFT_EXO_SEP_DEG,
-        lambda a, b: _periodic_torsion_rms_deg(a, b, periods_deg),
+        lambda a, b: periodic_torsion_rms_deg(a, b, periods_deg),
         max_keep=_RING_GRAFT_TOP_EXO,
     )
     if not keep:
@@ -704,11 +697,11 @@ def build_ring_graft_candidates(
     # 4. Keep the lowest-energy, heavy-atom-distinct quenched grafts.
     quenched_pos = [np.asarray(c.GetPositions(), dtype=float) for c in work.GetConformers()]
     ranked = [i for i in np.argsort(energies) if np.isfinite(energies[i])]
-    heavy_idx = _heavy_atom_indices(mol)
-    keep = _greedy_distinct(
+    heavy_idx = heavy_atom_indices(mol)
+    keep = greedy_distinct(
         [quenched_pos[i][heavy_idx] for i in ranked],
         DEFAULT_RING_DEDUP_RMSD,
-        _kabsch_rmsd,
+        kabsch_rmsd,
         max_keep=max_grafts,
     )
     grafts: list[Atoms] = []
@@ -727,7 +720,7 @@ def make_graft_validator(mol, start_atoms: Atoms) -> Callable[[Atoms], str | Non
     pre-relaxation bonds are no reference: connectivity is compared against the
     START structure, and stereochemistry against the start's stereo signature.
     """
-    from bouquet.rings.harvest import stereo_retained, stereo_signature
+    from bouquet.topology import stereo_retained, stereo_signature
 
     start_sig = stereo_signature(mol, start_atoms)
     ref_bonds = geometry_bond_set(start_atoms)
@@ -781,7 +774,7 @@ def _evaluate_ring_grafts(
             best_atoms = relaxed
             best_e_e0 = best_energy - state.start_energy
             if state.add_entry is not None:
-                coords = np.array([d.get_angle(relaxed) for d in dihedrals])
+                coords = dihedral_angles(relaxed, dihedrals)
                 state.add_entry(coords, relaxed, best_energy)
 
     if best_energy < initial_best - 1e-6:
@@ -834,7 +827,7 @@ def rotamer_flip_start(
     trial.set_constraint()
     try:
         # ASE raises ZeroDivisionError measuring a collinear (undefined) torsion.
-        angles = np.array([d.get_angle(trial) for d in dihedrals])
+        angles = dihedral_angles(trial, dihedrals)
         angles[k] += offset
         trial.positions[:] = TorsionGeometry(trial, dihedrals).build(angles)
     except (ZeroDivisionError, DegenerateDihedralError):

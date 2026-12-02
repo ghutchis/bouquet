@@ -61,11 +61,7 @@ from bouquet.io import (
     write_run_result,
 )
 from bouquet.priors import DihedralPriorModule
-from bouquet.setup import (
-    DihedralInfo,
-    bonds_broken,
-    geometry_bond_set,
-)
+from bouquet.topology import DihedralInfo, bonds_broken, dihedral_angles, geometry_bond_set
 
 if TYPE_CHECKING:
     from rdkit import Chem
@@ -466,7 +462,7 @@ def _setup_initial_state(
     # start contributes a gradient observation like every other point). When
     # relax=True we already relaxed init_atoms above, so evaluate directly at
     # its geometry without repeating a redundant 10-step relaxation.
-    start_coords = np.array([d.get_angle(init_atoms) for d in dihedrals])
+    start_coords = dihedral_angles(init_atoms, dihedrals)
     logger.info(f"Initial dihedral angles: {start_coords}")
     if use_gradients:
         start_energy, start_atoms, start_gradient = evaluate_energy_with_gradient(
@@ -774,10 +770,7 @@ def _evaluate_initial_guesses(
     # wrapped to [0, 360) so standardization later sees a consistent range.
     periods_deg = _periods_deg_array(len(dihedrals), state.symmetry_orders)
     if initial_conformers is not None:
-        guesses = [
-            np.array([d.get_angle(conformer) for d in dihedrals])
-            for conformer in initial_conformers
-        ]
+        guesses = [dihedral_angles(conformer, dihedrals) for conformer in initial_conformers]
         label = "provided conformer"
     elif initial_dihedrals is not None:
         guesses = [np.asarray(g, dtype=float) % periods_deg for g in initial_dihedrals]
@@ -1357,7 +1350,7 @@ def _perform_final_relaxation(
         f"E: {best_energy}. E-E0: {best_energy - state.start_energy}"
     )
 
-    best_coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
+    best_coords = dihedral_angles(best_atoms, dihedrals)
     if state.add_entry is not None:
         state.add_entry(best_coords, best_atoms, best_energy)
 
@@ -1437,7 +1430,7 @@ def _rotamer_polish(
                 improved = True
                 done_rotor = k
                 if state.add_entry is not None:
-                    coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
+                    coords = dihedral_angles(best_atoms, dihedrals)
                     state.add_entry(coords, best_atoms, best_energy)
         if not improved:
             break

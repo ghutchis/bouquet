@@ -13,7 +13,8 @@ pytest.importorskip("botorch")
 
 from bouquet import solver  # noqa: E402
 from bouquet.calc_rdkit import RDKitMMFFCalculator  # noqa: E402
-from bouquet.setup import detect_dihedrals, get_initial_structure  # noqa: E402
+from bouquet.structure import get_initial_structure  # noqa: E402
+from bouquet.topology import detect_dihedrals  # noqa: E402
 
 
 @pytest.fixture

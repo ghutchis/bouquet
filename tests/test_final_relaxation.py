@@ -17,7 +17,8 @@ pytest.importorskip("botorch")
 from bouquet import solver  # noqa: E402
 from bouquet.assess import RELAX_FAILURE_ENERGY_EV  # noqa: E402
 from bouquet.calc_rdkit import RDKitMMFFCalculator  # noqa: E402
-from bouquet.setup import detect_dihedrals, get_initial_structure  # noqa: E402
+from bouquet.structure import get_initial_structure  # noqa: E402
+from bouquet.topology import detect_dihedrals  # noqa: E402
 
 
 @pytest.fixture
@@ -56,7 +57,7 @@ def test_final_relaxation_reverts_on_formed_bond(populated_state, monkeypatch):
     structure as a spurious global minimum."""
     import numpy as np
 
-    from bouquet.setup import geometry_bond_set
+    from bouquet.topology import geometry_bond_set
 
     state, dihedrals, calc = populated_state
 

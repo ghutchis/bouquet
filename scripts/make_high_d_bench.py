@@ -139,7 +139,7 @@ def main() -> None:
             }
 
     # --- extra .smi sources -------------------------------------------------------
-    from bouquet.setup import detect_dihedrals
+    from bouquet.topology import detect_dihedrals
 
     by_canon = {Chem.CanonSmiles(r["smiles"]): n for n, r in rows.items()}
     skipped, autonamed = [], []

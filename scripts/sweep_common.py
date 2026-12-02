@@ -361,7 +361,8 @@ def predict_bo_budget(smiles: str) -> int | None:
     """
     try:
         from bouquet.config import Configuration
-        from bouquet.setup import detect_dihedrals, get_initial_structure
+        from bouquet.structure import get_initial_structure
+        from bouquet.topology import detect_dihedrals
 
         _, mol = get_initial_structure(smiles)
         d = len(detect_dihedrals(mol))
@@ -383,7 +384,7 @@ def dihedral_count(smiles: str) -> int | None:
     try:
         from rdkit import Chem
 
-        from bouquet.setup import detect_dihedrals
+        from bouquet.topology import detect_dihedrals
     except ImportError:
         return None
 

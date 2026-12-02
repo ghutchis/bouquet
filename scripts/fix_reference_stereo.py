@@ -47,20 +47,20 @@ def cip_from_graph(molh):
     from rdkit import Chem
     from rdkit.Chem import rdCIPLabeler
 
+    from bouquet.topology import bond_key
+
     m = Chem.Mol(molh)
     Chem.AssignStereochemistry(m, cleanIt=True, force=True)
     rdCIPLabeler.AssignCIPLabels(m)
-    return {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-        for b in m.GetBonds()
-        if b.HasProp("_CIPCode")
-    }
+    return {bond_key(b): b.GetProp("_CIPCode") for b in m.GetBonds() if b.HasProp("_CIPCode")}
 
 
 def cip_from_3d(molh, atoms):
     from rdkit import Chem
     from rdkit.Chem import rdCIPLabeler
     from rdkit.Geometry import Point3D
+
+    from bouquet.topology import bond_key
 
     m = Chem.Mol(molh)
     conf = Chem.Conformer(m.GetNumAtoms())
@@ -70,11 +70,7 @@ def cip_from_3d(molh, atoms):
     m.AddConformer(conf, assignId=True)
     Chem.AssignStereochemistryFrom3D(m)
     rdCIPLabeler.AssignCIPLabels(m)
-    return {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-        for b in m.GetBonds()
-        if b.HasProp("_CIPCode")
-    }
+    return {bond_key(b): b.GetProp("_CIPCode") for b in m.GetBonds() if b.HasProp("_CIPCode")}
 
 
 def frames_with_energy(path: Path):

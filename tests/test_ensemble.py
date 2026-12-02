@@ -11,7 +11,7 @@ from ase import Atoms
 from ase.build import molecule
 
 from bouquet.config import KCAL_TO_EV
-from bouquet.ensemble import _HAVE_IRMSD, _boltzmann_weights, _dedup, _rmsd
+from bouquet.geometry import HAVE_IRMSD, boltzmann_weights, dedup_conformers, rmsd
 from bouquet.io import save_ensemble
 from bouquet.solver import OptimizationState, _select_ensemble_candidates
 
@@ -37,13 +37,13 @@ def _mol() -> Atoms:
 
 class TestBoltzmannWeights:
     def test_weights_normalize(self):
-        w = _boltzmann_weights(np.array([0.0, 0.02, 0.05]), 298.15)
+        w = boltzmann_weights(np.array([0.0, 0.02, 0.05]), 298.15)
         assert np.isclose(w.sum(), 1.0)
 
     def test_temperature_flattens_distribution(self):
         e = np.array([0.0, 0.02, 0.05])  # eV
-        w_low = _boltzmann_weights(e, 100.0)
-        w_high = _boltzmann_weights(e, 1000.0)
+        w_low = boltzmann_weights(e, 100.0)
+        w_high = boltzmann_weights(e, 1000.0)
         # Higher temperature => more uniform => smaller max population.
         assert w_high.max() < w_low.max()
         # Lowest-energy member always has the largest population.
@@ -69,13 +69,13 @@ class TestRmsdAndDedup:
         b.rotate(57.0, "y")
         b.translate([5.0, -2.0, 1.0])
         # Same conformer up to rigid-body motion: RMSD ~ 0 under both backends.
-        assert _rmsd(a, b) < 1e-3
+        assert rmsd(a, b) < 1e-3
 
     def test_rmsd_distinct_geometry_is_large(self):
         a = _mol()
         c = a.copy()
         c.rattle(0.5, seed=42)  # large random displacement
-        assert _rmsd(a, c) > 0.125
+        assert rmsd(a, c) > 0.125
 
     def test_dedup_merges_near_identical(self):
         e_tol = 0.1 * KCAL_TO_EV
@@ -83,7 +83,7 @@ class TestRmsdAndDedup:
         b = a.copy()  # geometrically identical, energy-close
         b.rotate(30.0, "z")
         b.translate([1.0, 0.0, -2.0])
-        unique = _dedup([(a, 0.0), (b, 0.0005)], rmsd_thr=0.125, e_tol_eV=e_tol)
+        unique = dedup_conformers([(a, 0.0), (b, 0.0005)], rmsd_thr=0.125, e_tol_eV=e_tol)
         assert len(unique) == 1
 
     def test_dedup_keeps_distinct_geometry(self):
@@ -91,17 +91,17 @@ class TestRmsdAndDedup:
         a = _mol()
         c = a.copy()
         c.rattle(0.5, seed=7)  # distinct geometry, but energy-close
-        unique = _dedup([(a, 0.0), (c, 0.0005)], rmsd_thr=0.125, e_tol_eV=e_tol)
+        unique = dedup_conformers([(a, 0.0), (c, 0.0005)], rmsd_thr=0.125, e_tol_eV=e_tol)
         assert len(unique) == 2
 
     def test_dedup_keeps_energy_separated(self):
         e_tol = 0.1 * KCAL_TO_EV
         a = _mol()
         b = a.copy()  # identical geometry, but far in energy
-        unique = _dedup([(a, 0.0), (b, 5.0 * KCAL_TO_EV)], rmsd_thr=0.125, e_tol_eV=e_tol)
+        unique = dedup_conformers([(a, 0.0), (b, 5.0 * KCAL_TO_EV)], rmsd_thr=0.125, e_tol_eV=e_tol)
         assert len(unique) == 2
 
-    @pytest.mark.skipif(not _HAVE_IRMSD, reason="permutation invariance requires the iRMSD backend")
+    @pytest.mark.skipif(not HAVE_IRMSD, reason="permutation invariance requires the iRMSD backend")
     def test_rmsd_is_permutation_invariant(self):
         # Swapping two symmetry-equivalent hydrogens leaves the molecule
         # physically unchanged. iRMSD canonicalizes atom ordering and reports
@@ -112,7 +112,7 @@ class TestRmsdAndDedup:
         pos[[1, 2]] = pos[[2, 1]]
         swapped.set_positions(pos)
 
-        assert _rmsd(m, swapped) < 1e-3
+        assert rmsd(m, swapped) < 1e-3
 
 
 def _make_state(energies, coords, atoms, start_energy=-100.0):
@@ -235,8 +235,9 @@ class TestEnsembleIntegration:
 
     def test_butane_ensemble_alignment_and_populations(self, gfnff_calc, temp_dir, monkeypatch):
         monkeypatch.chdir(temp_dir)
-        from bouquet.setup import detect_dihedrals, get_initial_structure
         from bouquet.solver import run_optimization
+        from bouquet.structure import get_initial_structure
+        from bouquet.topology import detect_dihedrals
 
         atoms, mol = get_initial_structure("CCCC")
         dihedrals = detect_dihedrals(mol)

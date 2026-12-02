@@ -82,7 +82,7 @@ def descr(arg):
         from rdkit import Chem
         from stop_rules import ring_class
 
-        from bouquet.setup import detect_dihedrals
+        from bouquet.topology import detect_dihedrals
 
         mol = Chem.MolFromSmiles(smi)
         if mol is None or Chem.GetFormalCharge(mol) != 0:

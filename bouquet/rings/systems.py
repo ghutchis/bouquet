@@ -26,12 +26,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from bouquet.ensemble import _HAVE_IRMSD, _rmsd
-
 # Proper-rotation Kabsch RMSD, shared with the core package; used here for the cheap
 # coarse pre-dedup in harvest (where over-splitting is harmless) and as the iRMSD
 # fallback when the wheel is absent. Re-exported for harvest/mtd/select.
-from bouquet.setup import _kabsch_rmsd
+from bouquet.geometry import HAVE_IRMSD, kabsch_rmsd, rmsd
 
 logger = logging.getLogger(__name__)
 _WARNED_NO_IRMSD = False
@@ -149,12 +147,12 @@ def ring_state_distance(system: RingSystem, coords_a: np.ndarray, coords_b: np.n
     given the upstream stereo filter.
     """
     idx = system.dedup_idx
-    if _HAVE_IRMSD:
+    if HAVE_IRMSD:
         from ase import Atoms
 
         a = Atoms(numbers=system.dedup_numbers, positions=coords_a[idx])
         b = Atoms(numbers=system.dedup_numbers, positions=coords_b[idx])
-        return _rmsd(a, b)  # reuse ensemble's iRMSD wrapper (same backend used elsewhere)
+        return rmsd(a, b)  # reuse ensemble's iRMSD wrapper (same backend used elsewhere)
     global _WARNED_NO_IRMSD
     if not _WARNED_NO_IRMSD:
         logger.warning(
@@ -162,4 +160,4 @@ def ring_state_distance(system: RingSystem, coords_a: np.ndarray, coords_b: np.n
             "Kabsch, which over-splits mirror-image embeddings"
         )
         _WARNED_NO_IRMSD = True
-    return _kabsch_rmsd(coords_a[idx], coords_b[idx])
+    return kabsch_rmsd(coords_a[idx], coords_b[idx])

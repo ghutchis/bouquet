@@ -146,7 +146,7 @@ def compute_descriptors(arg):
         from rdkit import Chem
         from rdkit.Chem import Descriptors, rdMolDescriptors
 
-        from bouquet.setup import detect_dihedrals
+        from bouquet.topology import detect_dihedrals
 
         mol = Chem.MolFromSmiles(smi)
         if mol is None:

@@ -6,12 +6,9 @@ import numpy as np
 
 from bouquet.clash import build_feasibility
 from bouquet.config import DEFAULT_INIT_METHOD, auto_init_steps, etkdg_seed_pool_size
-from bouquet.setup import (
-    _periodic_torsion_rms_deg,
-    detect_dihedrals,
-    get_initial_structure,
-    plan_etkdg_initial_points,
-)
+from bouquet.geometry import periodic_torsion_rms_deg
+from bouquet.structure import get_initial_structure, plan_etkdg_initial_points
+from bouquet.topology import detect_dihedrals, dihedral_angles
 
 
 def test_etkdg_seed_pool_size_scales_and_clamps():
@@ -54,11 +51,11 @@ def test_plan_etkdg_initial_points_distinct_clash_free_and_deterministic():
         assert bool(np.all(feas(pts1)))
 
     # Distinct from start_coords and from one another in symmetry-reduced torsion RMSD
-    start = np.array([d.get_angle(atoms) for d in dihs], dtype=float) % periods
+    start = dihedral_angles(atoms, dihs) % periods
     for i in range(len(pts1)):
-        assert _periodic_torsion_rms_deg(pts1[i], start, periods) >= 20.0 - 1e-6
+        assert periodic_torsion_rms_deg(pts1[i], start, periods) >= 20.0 - 1e-6
         for j in range(i + 1, len(pts1)):
-            assert _periodic_torsion_rms_deg(pts1[i], pts1[j], periods) >= 20.0 - 1e-6
+            assert periodic_torsion_rms_deg(pts1[i], pts1[j], periods) >= 20.0 - 1e-6
 
 
 def test_plan_etkdg_initial_points_small_d_and_zero_d():
@@ -97,7 +94,7 @@ def test_unified_pool_dedups_rings_and_reuses_conformers_without_reembedding(
     """get_initial_candidates(pool_size=...) dedups to <= n_score distinct
     low-MMFF structures while leaving the full ff_energy-stamped pool on mol
     for plan_etkdg_initial_points to reuse directly."""
-    from bouquet.setup import get_initial_candidates, num_initial_embeddings
+    from bouquet.structure import get_initial_candidates, num_initial_embeddings
 
     smiles = "O[C@@H]1CCCC[C@H]1CCC(=O)Nc1ccccc1"
     candidates, mol = get_initial_candidates(smiles, seed=5, max_confs=16, pool_size=64)

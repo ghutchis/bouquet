@@ -57,16 +57,13 @@ from bouquet.config import (
     RunOptions,
 )
 from bouquet.ensemble import (
-    _boltzmann_weights,
     _BoundaryAcquisition,
-    _dedup,
     _exploration_plan,
     _LevelSetAcquisition,
     _periodic_min_dist,
     _resolve_ensemble_budget,
-    _rmsd,
 )
-from bouquet.setup import DihedralInfo, geometry_bond_set
+from bouquet.geometry import boltzmann_weights, dedup_conformers, rmsd
 from bouquet.surrogate import (
     _FEASIBLE_MAX_CHUNKS,
     _cert_sobol_pool,
@@ -76,6 +73,7 @@ from bouquet.surrogate import (
     _periodic_covar_module,
     _suppress_fit_warnings,
 )
+from bouquet.topology import DihedralInfo, dihedral_angles, geometry_bond_set
 
 if TYPE_CHECKING:
     from bouquet.solver import OptimizationState
@@ -328,7 +326,7 @@ def tight_optimize_and_weight(
                 continue
         optimized.append((a, rel))
         if add_entry is not None:
-            add_entry(np.array([d.get_angle(a) for d in (dihedrals or [])]), a, energy)
+            add_entry(dihedral_angles(a, dihedrals or []), a, energy)
         logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: E-E0 = {rel:12.6f} eV")
 
     return _dedup_window_weight(optimized)
@@ -349,13 +347,13 @@ def _dedup_window_weight(
 
     # Post-optimization dedup: pre-opt duplicates can split, distinct points merge.
     optimized = sorted(optimized, key=lambda t: t[1])
-    unique = _dedup(optimized, rmsd_thr=ENSEMBLE_RMSD_THRESHOLD, e_tol_eV=e_tol_eV)
+    unique = dedup_conformers(optimized, rmsd_thr=ENSEMBLE_RMSD_THRESHOLD, e_tol_eV=e_tol_eV)
 
     # Final reporting cut + Boltzmann populations on the deduped set.
     e_min = min(e for _, e in unique)
     unique = [(a, e) for a, e in unique if (e - e_min) <= window_eV]
     energies = np.array([e for _, e in unique])
-    weights = _boltzmann_weights(energies, ENSEMBLE_TEMPERATURE)
+    weights = boltzmann_weights(energies, ENSEMBLE_TEMPERATURE)
 
     logger.info(
         f"Final ensemble: {len(unique)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
@@ -370,7 +368,7 @@ def _merge_new_minima(
     """Add ``new`` minima to ``existing`` members WITHOUT re-deduplicating the members.
 
     Each new minimum (lowest first) is kept unless it duplicates (energy AND RMSD
-    close, the :func:`bouquet.ensemble._dedup` criterion) an existing member or an
+    close, the :func:`bouquet.ensemble.dedup_conformers` criterion) an existing member or an
     already-added new one. Existing members are never merged with each other, so
     the result is a superset of ``existing`` -- apart from the reporting window,
     re-applied relative to the (possibly lower) new minimum -- even when the
@@ -382,7 +380,7 @@ def _merge_new_minima(
     kept = list(existing)
     for atoms, energy in sorted(new, key=lambda t: t[1]):
         if any(
-            abs(energy - ue) < e_tol_eV and _rmsd(ua, atoms) < ENSEMBLE_RMSD_THRESHOLD
+            abs(energy - ue) < e_tol_eV and rmsd(ua, atoms) < ENSEMBLE_RMSD_THRESHOLD
             for ua, ue in kept
         ):
             continue
@@ -390,7 +388,7 @@ def _merge_new_minima(
     kept.sort(key=lambda t: t[1])
     e_min = kept[0][1]
     kept = [(a, e) for a, e in kept if (e - e_min) <= window_eV]
-    weights = _boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
+    weights = boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
     logger.info(
         f"Final ensemble: {len(kept)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
     )
@@ -461,9 +459,7 @@ def _expand_ensemble_with_rotamers(
                 n_valid += 1
                 pool.append((rel_a, rel))
                 if state.add_entry is not None:
-                    state.add_entry(
-                        np.array([d.get_angle(rel_a) for d in dihedrals]), rel_a, energy
-                    )
+                    state.add_entry(dihedral_angles(rel_a, dihedrals), rel_a, energy)
                 if rel < best_e - ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV and (
                     found_lower is None or rel < found_lower[1]
                 ):

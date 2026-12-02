@@ -15,14 +15,13 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bouquet.priors import (
+from bouquet.priors import BivariateVonMisesMixture, DihedralPriorModule
+from bouquet.torsion_types import (
     TOPOLOGY_DEFINITIONS,
     BivariateAssignment,
     BivariateSMARTS,
     BivariateTopology,
-    BivariateVonMisesMixture,
     DihedralPriorMatcher,
-    DihedralPriorModule,
 )
 
 rdkit = pytest.importorskip("rdkit")
@@ -314,7 +313,7 @@ def test_offset_is_invariant_under_rotation():
     """
     from rdkit.Chem import rdMolTransforms as rmt
 
-    from bouquet.setup import detect_dihedrals
+    from bouquet.topology import detect_dihedrals
 
     mol = _embedded("CC(c1ccccc1)c1ccccc1")
     conf = mol.GetConformer()
@@ -340,7 +339,7 @@ def test_hydrogen_terminal_pattern_still_matches():
     bouquet's rotor list is heavy-atom only, so requiring an exact quartet made
     this whole class of fitted priors unable to fire.
     """
-    from bouquet.setup import detect_dihedrals
+    from bouquet.topology import detect_dihedrals
 
     mol = _embedded("CC(c1ccccc1)c1ccccc1")
     smarts = "[a:1][c:2]!@[C&X4&H1:3]([a:4][a:5])[#1:6]"  # y1665
@@ -359,7 +358,7 @@ def test_offset_puts_the_mode_where_the_prior_expects_it():
     """Scoring must peak at the fitted mean expressed in bouquet's own frame."""
     from rdkit.Chem import rdMolTransforms as rmt
 
-    from bouquet.setup import detect_dihedrals
+    from bouquet.topology import detect_dihedrals
 
     mol = _embedded("CC(c1ccccc1)c1ccccc1")
     conf = mol.GetConformer()

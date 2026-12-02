@@ -20,7 +20,7 @@ from bouquet.rings.harvest import HarvestResult, RingStateSeed  # noqa: E402
 from bouquet.rings.mtd import RingMTDConfig  # noqa: E402
 from bouquet.rings.seeds import SCHEMA_VERSION, read_seeds, write_seeds  # noqa: E402
 from bouquet.rings.systems import perceive_ring_systems  # noqa: E402
-from bouquet.setup import mol_to_ase_atoms  # noqa: E402
+from bouquet.structure import mol_to_ase_atoms  # noqa: E402
 
 
 def _fake_result(molh, cids):
@@ -214,7 +214,7 @@ def test_select_rules_can_differ(tmp_path):
 
 def test_get_conformers_from_file_applies_the_budget(tmp_path):
     """The path bouquet actually takes for --conformer-file."""
-    from bouquet.setup import get_conformers_from_file
+    from bouquet.structure import get_conformers_from_file
 
     out, n = _seed_file(tmp_path)
     assert len(get_conformers_from_file(str(out))) == n  # default: all

@@ -82,7 +82,7 @@ def draw_molecule(surface: SliceSurface, size=(520, 400)) -> np.ndarray:
     from rdkit.Chem import AllChem
     from rdkit.Chem.Draw import rdMolDraw2D
 
-    from bouquet.setup import get_initial_structure_from_file
+    from bouquet.structure import get_initial_structure_from_file
 
     xyz = surface.path.with_name(f"{surface.mol_id}.xyz")
     clean = Path(tempfile.mkdtemp()) / xyz.name

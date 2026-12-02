@@ -24,58 +24,22 @@ from ase import Atoms
 
 from bouquet.assess import _reset_calculators
 from bouquet.config import KCAL_TO_EV
-from bouquet.ensemble import _boltzmann_weights
-from bouquet.rings.systems import RingSystem, _kabsch_rmsd, ring_state_distance
-from bouquet.setup import apply_charge_spin, mol_bond_set, species_changed
+from bouquet.geometry import (
+    boltzmann_weights,
+    farthest_point_select,
+    greedy_distinct,
+    kabsch_rmsd,
+)
+from bouquet.rings.systems import RingSystem, ring_state_distance
+from bouquet.structure import apply_charge_spin
+from bouquet.topology import (
+    StereoSignature,
+    mol_bond_set,
+    species_changed,
+    stereo_retained,
+)
 
 logger = logging.getLogger(__name__)
-
-StereoSignature = tuple  # (atom_idx -> "R"/"S", (i, j) -> "E"/"Z"), both dicts
-
-
-# --------------------------------------------------------------------------- #
-# Stereochemistry filter (atom R/S + bond E/Z)
-# --------------------------------------------------------------------------- #
-def stereo_signature(ref_mol, atoms: Atoms) -> StereoSignature:
-    """Full 3D stereo signature perceived from ``atoms`` on ``ref_mol``'s topology.
-
-    Returns ``(atom_cip, bond_cip)`` where ``atom_cip`` maps a stereocenter atom index to
-    its CIP label ("R"/"S") and ``bond_cip`` maps a stereo double bond (sorted index pair)
-    to "E"/"Z". Perceived from coordinates (``AssignStereochemistryFrom3D``) then labelled
-    with the modern CIP algorithm, so it captures every real centre -- including ones the
-    input SMILES left unspecified. ``ref_mol`` must carry explicit Hs (atom count matches).
-    """
-    from rdkit import Chem
-    from rdkit.Chem import rdCIPLabeler
-    from rdkit.Geometry import Point3D
-
-    m = Chem.Mol(ref_mol)
-    pos = atoms.get_positions()
-    if m.GetNumAtoms() != len(pos):
-        raise ValueError("ref_mol atom count does not match the geometry")
-    conf = Chem.Conformer(m.GetNumAtoms())
-    for i, p in enumerate(pos):
-        conf.SetAtomPosition(i, Point3D(float(p[0]), float(p[1]), float(p[2])))
-    m.RemoveAllConformers()
-    m.AddConformer(conf, assignId=True)
-    Chem.AssignStereochemistryFrom3D(m)
-    rdCIPLabeler.AssignCIPLabels(m)
-    atom_cip = {a.GetIdx(): a.GetProp("_CIPCode") for a in m.GetAtoms() if a.HasProp("_CIPCode")}
-    bond_cip = {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-        for b in m.GetBonds()
-        if b.HasProp("_CIPCode")
-    }
-    return atom_cip, bond_cip
-
-
-def stereo_retained(ref_mol, atoms: Atoms, reference: StereoSignature) -> bool:
-    """True iff every atom and bond stereocentre matches the ``reference`` signature.
-
-    ``reference`` is the START geometry's :func:`stereo_signature`. A differing, missing, or
-    newly-flattened centre all count as a change and reject the structure.
-    """
-    return stereo_signature(ref_mol, atoms) == reference
 
 
 def topology_retained(ref_mol, atoms: Atoms, tol: float = 1.3) -> bool:
@@ -198,7 +162,7 @@ def rank_and_window(clusters, temperature: float, energy_window_kcal: float) -> 
     window_eV = energy_window_kcal * KCAL_TO_EV
     kept = [c for c in clusters if (c[1] - e_min) <= window_eV]
     kept.sort(key=lambda c: c[1])
-    weights = _boltzmann_weights(np.array([c[1] for c in kept]), temperature)
+    weights = boltzmann_weights(np.array([c[1] for c in kept]), temperature)
     seeds = []
     for (atoms, energy, ids, size), w in zip(kept, weights):
         seeds.append(
@@ -241,23 +205,18 @@ def coarse_prefilter(frames, ring_idx, coarse_tol: float, max_coarse: int = 0):
     """
     if len(ring_idx) == 0:
         raise ValueError("coarse_prefilter needs ring atoms (ring_idx is empty)")
-    coarse: list[np.ndarray] = []
-    for pos in frames:
-        if all(_kabsch_rmsd(pos[ring_idx], c[ring_idx]) >= coarse_tol for c in coarse):
-            coarse.append(pos)
-
+    rings = [pos[ring_idx] for pos in frames]
+    coarse = greedy_distinct(rings, coarse_tol, kabsch_rmsd)
     if max_coarse <= 0 or len(coarse) <= max_coarse:
-        return coarse
+        return [frames[i] for i in coarse]
 
-    picked = [coarse[0]]
-    dist = [_kabsch_rmsd(p[ring_idx], coarse[0][ring_idx]) for p in coarse]
-    while len(picked) < max_coarse:
-        i = int(np.argmax(dist))
-        picked.append(coarse[i])
-        dist = [
-            min(d, _kabsch_rmsd(p[ring_idx], coarse[i][ring_idx])) for d, p in zip(dist, coarse)
-        ]
-    return picked
+    picked = farthest_point_select(
+        len(coarse),
+        max_coarse,
+        lambda a, b: kabsch_rmsd(rings[coarse[a]], rings[coarse[b]]),
+        picked=[0],
+    )
+    return [frames[coarse[i]] for i in picked]
 
 
 def harvest(

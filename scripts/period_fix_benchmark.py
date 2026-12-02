@@ -19,7 +19,8 @@ import numpy as np
 
 from bouquet import solver
 from bouquet.calc_rdkit import RDKitMMFFCalculator
-from bouquet.setup import detect_dihedrals, get_initial_structure
+from bouquet.structure import get_initial_structure
+from bouquet.topology import detect_dihedrals
 
 # Flexible H-bonding chains whose *folded* (gauche) conformer is well below the
 # extended start geometry -- so finding the minimum genuinely exercises the

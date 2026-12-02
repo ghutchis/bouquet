@@ -15,7 +15,7 @@ import argparse
 
 from rdkit import Chem
 
-from bouquet.setup import detect_dihedrals
+from bouquet.topology import detect_dihedrals
 
 # name -> (prefix cap, repeat unit, suffix cap)
 # Peptides use neutral Ac- / -NHMe caps; nylon-6 / PEG use H/OH caps.

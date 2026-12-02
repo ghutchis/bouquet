@@ -3,8 +3,8 @@
 import importlib
 from typing import TYPE_CHECKING
 
-# Defer the heavy scientific stack (torch, botorch, gpytorch, rdkit, ase,
-# networkx) pulled in transitively by these submodules: `import bouquet` stays
+# Defer the heavy scientific stack (torch, botorch, gpytorch, rdkit, ase)
+# pulled in transitively by these submodules: `import bouquet` stays
 # cheap and each submodule loads only when first accessed.
 #
 # On Python 3.15+ the interpreter honors ``__lazy_modules__`` natively for the
@@ -16,6 +16,7 @@ __lazy_modules__ = [
     "bouquet.calculator",
     "bouquet.config",
     "bouquet.ensemble",
+    "bouquet.geometry",
     "bouquet.gradients",
     "bouquet.io",
     "bouquet.priors",
@@ -23,7 +24,10 @@ __lazy_modules__ = [
     "bouquet.solver",
     "bouquet.solver_ensemble",
     "bouquet.solver_moves",
+    "bouquet.structure",
     "bouquet.surrogate",
+    "bouquet.topology",
+    "bouquet.torsion_types",
 ]
 
 _SUBMODULES = frozenset(name.split(".", 1)[1] for name in __lazy_modules__)
@@ -34,6 +38,7 @@ if TYPE_CHECKING:  # keep static analyzers / IDEs aware of the attributes
         calculator,
         config,
         ensemble,
+        geometry,
         gradients,
         io,
         priors,
@@ -41,7 +46,10 @@ if TYPE_CHECKING:  # keep static analyzers / IDEs aware of the attributes
         solver,
         solver_ensemble,
         solver_moves,
+        structure,
         surrogate,
+        topology,
+        torsion_types,
     )
 
 

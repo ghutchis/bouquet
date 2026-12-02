@@ -119,7 +119,7 @@ def _score_pool(candidates, crest_min, ring_idx, calc, charge, gfn2_cap):
     ``etkdg_ring_stress.py`` uses: floppy ring systems are too expensive to relax wholesale,
     and a candidate far away before relaxation does not fall into the CREST basin after it.
     """
-    from bouquet.setup import apply_charge_spin, default_multiplicity
+    from bouquet.structure import apply_charge_spin, default_multiplicity
 
     if not candidates:
         return float("inf"), float("inf"), -1
@@ -220,7 +220,7 @@ def bench(task: dict) -> dict:
 
     from rdkit import Chem
 
-    from bouquet.setup import get_initial_candidates
+    from bouquet.structure import get_initial_candidates
 
     mid = task["mol_id"]
     row = {"mol_id": mid, "d": task["d"]}

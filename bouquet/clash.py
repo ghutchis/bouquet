@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from ase import Atoms
     from rdkit import Chem
 
-    from bouquet.setup import DihedralInfo
+    from bouquet.topology import DihedralInfo
 
 # Pairs closer than this many bonds are excluded from the clash test (1-2, 1-3
 # and 1-4 contacts are bonded geometry / torsional strain, not clashes).

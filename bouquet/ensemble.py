@@ -1,22 +1,17 @@
-"""State-free building blocks for ensemble exploration and harvesting.
+"""State-free building blocks for ensemble exploration.
 
-These helpers do not touch :class:`bouquet.solver.OptimizationState`, so they live
-apart from the exploration/selection/harvest *orchestration* (which does, and stays
-in :mod:`bouquet.solver`):
-
-* the exploration acquisitions -- ``_LevelSetAcquisition`` / ``_BoundaryAcquisition``
-  on the minimization-sense selection GP -- plus the torsion-space diversity
-  penalization and per-step schedule (``_exploration_plan``, ``_resolve_ensemble_budget``);
-* the harvest primitives -- rotation/permutation-invariant ``_rmsd``, greedy
-  ``_dedup``, and ``_boltzmann_weights``.
+The exploration acquisitions -- ``_LevelSetAcquisition`` / ``_BoundaryAcquisition``
+on the minimization-sense selection GP -- plus the torsion-space diversity
+penalization and per-step schedule (``_exploration_plan``,
+``_resolve_ensemble_budget``). They do not touch
+:class:`bouquet.solver.OptimizationState`; the orchestration that does lives in
+:mod:`bouquet.solver_ensemble`. The torch-free harvest primitives (``rmsd``,
+``dedup_conformers``, ``boltzmann_weights``) live in :mod:`bouquet.geometry`.
 """
 
 from __future__ import annotations
 
-import numpy as np
 import torch
-from ase import Atoms
-from ase.build import minimize_rotation_and_translation
 from botorch.acquisition.analytic import AnalyticAcquisitionFunction
 from botorch.utils.transforms import t_batch_mode_transform
 
@@ -26,22 +21,8 @@ from bouquet.config import (
     ENSEMBLE_BOUNDARY_KAPPA,
     ENSEMBLE_BOUNDARY_LO_KCAL,
     ENSEMBLE_EXPLORE_MODES,
-    KB_EV_PER_K,
     KCAL_TO_EV,
 )
-
-# iRMSD (rotation- and permutation-invariant RMSD) is an optional dependency:
-# it ships binary wheels only for some platforms, so we use it when a real
-# install is present and otherwise fall back to a Kabsch-aligned RMSD. The
-# hasattr guard also rejects the empty PyPI placeholder package.
-try:
-    import irmsd as _irmsd
-
-    _HAVE_IRMSD = hasattr(_irmsd, "get_irmsd_ase")
-except ImportError:  # pragma: no cover - exercised only without irmsd installed
-    _irmsd = None
-    _HAVE_IRMSD = False
-
 
 # --------------------------------------------------------------------------- #
 # Exploration: torsion-space distance, diversity, and acquisitions
@@ -250,51 +231,3 @@ def _exploration_plan(mode: str, budget: int, delta_eV: float) -> list[tuple[str
         offset_eV = (lo + (step - start) / span * (hi - lo)) * KCAL_TO_EV
         plan.append(("boundary", offset_eV, ENSEMBLE_BOUNDARY_KAPPA))
     return plan
-
-
-# --------------------------------------------------------------------------- #
-# Harvest: structure comparison, deduplication, and populations
-# --------------------------------------------------------------------------- #
-
-
-def _rmsd(a: Atoms, b: Atoms) -> float:
-    """RMSD between two structures, in Angstrom.
-
-    When the iRMSD backend is available this is the rotation- and
-    permutation-invariant RMSD (atom ordering is canonicalized, so
-    symmetry-equivalent conformers are not counted as distinct). Otherwise it
-    falls back to a Kabsch-aligned all-atom RMSD that assumes identical atom
-    ordering.
-    """
-    if _HAVE_IRMSD:
-        return float(_irmsd.get_irmsd_ase(a, b)[0])
-
-    b = b.copy()
-    minimize_rotation_and_translation(a, b)  # mutates b in place toward a
-    d = a.get_positions() - b.get_positions()
-    return float(np.sqrt((d**2).sum(axis=1).mean()))
-
-
-def _dedup(
-    pairs: list[tuple[Atoms, float]], rmsd_thr: float, e_tol_eV: float
-) -> list[tuple[Atoms, float]]:
-    """Deduplicate (atoms, energy_eV) pairs, assumed sorted by energy ascending.
-
-    A structure is a duplicate iff it is BOTH energy-close AND geometry-close to
-    an already-kept structure.
-    """
-    unique: list[tuple[Atoms, float]] = []
-    for atoms, energy in pairs:
-        if any(abs(energy - ue) < e_tol_eV and _rmsd(ua, atoms) < rmsd_thr for ua, ue in unique):
-            continue
-        unique.append((atoms, energy))
-    return unique
-
-
-def _boltzmann_weights(energies_eV: np.ndarray, temperature: float) -> np.ndarray:
-    """Boltzmann populations from relative electronic energies (eV)."""
-    kT = KB_EV_PER_K * temperature
-    e = np.asarray(energies_eV, dtype=float)
-    e = e - e.min()
-    w = np.exp(-e / kT)
-    return w / w.sum()

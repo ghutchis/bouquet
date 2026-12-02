@@ -8,16 +8,14 @@ from pathlib import Path
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bouquet.setup import (
-    count_flexible_ring_atoms,
-    detect_dihedrals,
-    get_bonding_graph,
+from bouquet.structure import (
     get_conformers_from_file,
     get_initial_candidates,
     get_initial_structure,
     get_initial_structure_from_file,
     num_initial_embeddings,
 )
+from bouquet.topology import count_flexible_ring_atoms, detect_dihedrals
 
 
 def test_smiles_to_structure():
@@ -40,7 +38,7 @@ def test_smiles_to_structure():
         print(f"  {name:15} ({smiles:15}): {len(atoms):3} atoms, {len(dihedrals):2} dihedrals")
 
         # Verify atoms object has expected attributes
-        assert hasattr(atoms, "charge"), "atoms should have charge attribute"
+        assert atoms.info["charge"] == 0, "atoms should carry the total charge in info"
         assert len(atoms.get_positions()) == len(atoms), "positions should match atom count"
 
     print("  ✓ All SMILES tests passed\n")
@@ -73,9 +71,8 @@ H     0.509235     0.881823    -1.158568
         atoms, mol = get_initial_structure_from_file(xyz_path)
         print(f"  Loaded ethane from XYZ: {len(atoms)} atoms")
 
-        # Check bond detection worked
-        g = get_bonding_graph(mol)
-        print(f"  Bond graph: {g.number_of_nodes()} nodes, {g.number_of_edges()} edges")
+        # Check bond detection worked: ethane has 7 bonds (1 C-C + 6 C-H)
+        assert mol.GetNumBonds() == 7
 
         dihedrals = detect_dihedrals(mol)
         print(f"  Detected {len(dihedrals)} dihedrals")
@@ -188,31 +185,26 @@ def test_dihedral_detection():
     print("  ✓ Dihedral detection test passed\n")
 
 
-def test_bonding_graph():
-    """Test bonding graph generation"""
-    print("=" * 60)
-    print("Test 6: Bonding graph generation")
-    print("=" * 60)
+def test_rotating_group():
+    """The rotating group of a rotor is everything on the far side of its bond, and
+    ring bonds and bonds in multi-fragment molecules are not rotors."""
+    from rdkit import Chem
 
-    atoms, mol = get_initial_structure("c1ccccc1C")  # toluene
+    from bouquet.topology import get_dihedral_info
 
-    g = get_bonding_graph(mol)
+    mol = Chem.AddHs(Chem.MolFromSmiles("CCCC"))  # n-butane, atoms 0-3 carbons
+    heavy = {0, 1, 2, 3}
+    info = get_dihedral_info(mol, (1, 2), heavy)
+    assert info.chain == (0, 1, 2, 3)
+    # C2, C3 and their hydrogens rotate; C0, C1 and theirs stay.
+    far = {2, 3} | {n.GetIdx() for i in (2, 3) for n in mol.GetAtomWithIdx(i).GetNeighbors()}
+    assert info.group == far - {1}
 
-    print(f"  Toluene graph: {g.number_of_nodes()} nodes, {g.number_of_edges()} edges")
+    ring = Chem.AddHs(Chem.MolFromSmiles("C1CCCCC1"))
+    assert get_dihedral_info(ring, (0, 1), set(range(6))) is None
 
-    # Count carbons and hydrogens
-    carbons = sum(1 for _, d in g.nodes(data=True) if d["z"] == 6)
-    hydrogens = sum(1 for _, d in g.nodes(data=True) if d["z"] == 1)
-    print(f"  Atoms: {carbons} C, {hydrogens} H")
-
-    # Count ring vs non-ring bonds
-    ring_bonds = sum(1 for _, _, d in g.edges(data=True) if d["data"]["ring"])
-    rotor_bonds = sum(1 for _, _, d in g.edges(data=True) if d["data"]["rotor"])
-    print(f"  Bonds: {ring_bonds} in ring, {rotor_bonds} rotatable")
-
-    assert carbons == 7, "Toluene should have 7 carbons"
-    assert hydrogens == 8, "Toluene should have 8 hydrogens"
-    print("  ✓ Bonding graph test passed\n")
+    two = Chem.AddHs(Chem.MolFromSmiles("CCCC.C"))
+    assert get_dihedral_info(two, (1, 2), {0, 1, 2, 3, 4}) is None
 
 
 def test_charge_handling():
@@ -307,7 +299,7 @@ def main():
     test_sdf_file_reading()
     test_multi_conformer_xyz()
     test_dihedral_detection()
-    test_bonding_graph()
+    test_rotating_group()
     test_charge_handling()
     test_flexible_ring_atoms()
     test_initial_candidates()
@@ -328,12 +320,14 @@ def test_file_without_coordinates_embed_fallback(tmp_path, monkeypatch):
     from rdkit import Chem
     from rdkit.Chem import AllChem
 
-    import bouquet.setup as setup_mod
+    import bouquet.structure as structure_mod
 
     path = tmp_path / "ethanol.mol"
     path.write_text("placeholder")  # the reader is patched below
-    monkeypatch.setattr(
-        setup_mod.Chem, "MolFromMolFile", lambda *a, **k: Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    monkeypatch.setitem(
+        structure_mod._MOL_READERS,
+        ".mol",
+        (lambda *a, **k: Chem.AddHs(Chem.MolFromSmiles("CCO")), True),
     )
     real_embed = AllChem.EmbedMolecule
     calls = []
@@ -342,8 +336,8 @@ def test_file_without_coordinates_embed_fallback(tmp_path, monkeypatch):
         calls.append(params)
         return -1 if len(calls) == 1 else real_embed(mol, params)
 
-    monkeypatch.setattr(setup_mod.AllChem, "EmbedMolecule", embed)
-    atoms, mol = setup_mod.get_initial_structure_from_file(str(path))
+    monkeypatch.setattr(structure_mod.AllChem, "EmbedMolecule", embed)
+    atoms, mol = structure_mod.get_initial_structure_from_file(str(path))
     assert len(calls) == 2
     assert calls[1].useRandomCoords
     assert len(atoms) == mol.GetNumAtoms() == 9
