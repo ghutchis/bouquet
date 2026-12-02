@@ -210,7 +210,7 @@ def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tup
         writer.writeheader()
     # The structure logger appends each evaluated geometry to ens_path; start it
     # empty too, so a rerun into the same directory keeps the two files in step.
-    ens_path.open("w").close()
+    start_xyz_trail(ens_path)
 
     return log_path, ens_path
 

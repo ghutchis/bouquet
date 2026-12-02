@@ -17,7 +17,7 @@ from bouquet.solver import (
 )
 from bouquet.solver_moves import _propose_gc_crossover, build_graph_cuts
 from bouquet.structure import get_initial_structure
-from bouquet.topology import detect_dihedrals
+from bouquet.topology import detect_dihedrals, dihedral_periods
 
 
 def test_build_graph_cuts_linear_and_branched():
@@ -86,7 +86,7 @@ def test_propose_gc_crossover_novel_clash_free_and_deterministic():
 
     assert cand1 is not None
     assert np.allclose(cand1, cand2)
-    periods = np.array([d.period_deg for d in dihs], dtype=float)
+    periods = dihedral_periods(dihs)
     assert np.all(cand1 >= 0.0) and np.all(cand1 < periods + 1e-9)
     if state.clash_feasibility is not None:
         assert bool(state.clash_feasibility(cand1[None, :])[0])

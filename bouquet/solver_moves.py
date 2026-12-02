@@ -769,9 +769,7 @@ def _evaluate_ring_grafts(
             best_energy = float(energy)
             best_atoms = relaxed
             best_e_e0 = best_energy - state.start_energy
-            if state.add_entry is not None:
-                coords = dihedral_angles(relaxed, dihedrals)
-                state.add_entry(coords, relaxed, best_energy)
+            state.log_structure(relaxed, best_energy, dihedrals)
 
     if best_energy < initial_best - 1e-6:
         gain_kcal = (initial_best - best_energy) / KCAL_TO_EV

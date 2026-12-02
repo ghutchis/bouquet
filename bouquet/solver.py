@@ -64,7 +64,13 @@ from bouquet.io import (
     write_run_result,
 )
 from bouquet.priors import DihedralPriorModule
-from bouquet.topology import DihedralInfo, bonds_broken, dihedral_angles, geometry_bond_set
+from bouquet.topology import (
+    DihedralInfo,
+    bonds_broken,
+    dihedral_angles,
+    dihedral_periods,
+    geometry_bond_set,
+)
 
 if TYPE_CHECKING:
     from rdkit import Chem
@@ -93,6 +99,7 @@ from bouquet.solver_moves import (
 from bouquet.surrogate import (
     _FEASIBLE_MAX_CHUNKS,
     _select_next_points_botorch,
+    fold_periods,
     periods_deg_array,
 )
 
@@ -113,7 +120,7 @@ class OptimizationState:
     start_coords: np.ndarray
     start_energy: float
     # Observations live in pre-sized buffers grown once per phase (see reserve /
-    # append_observation) so accumulating N points is O(N) copy cost, not O(N^2).
+    # _append_observation) so accumulating N points is O(N) copy cost, not O(N^2).
     # They are exposed as index-aligned tensors via the observed_coords /
     # observed_energies / observed_gradients properties below; the constructor
     # takes the initial rows through these InitVar parameters (kwarg names differ
@@ -327,16 +334,28 @@ class OptimizationState:
     ) -> None:
         """Record an evaluation: append it as an observation (relative energy) and
         write it to the structure log (absolute energy ``energy``, eV)."""
-        self.append_observation(coords, energy - self.start_energy, atoms, gradient)
+        self._append_observation(coords, energy - self.start_energy, atoms, gradient)
         if self.add_entry is not None:
             self.add_entry(coords, atoms, energy)
+
+    def log_structure(self, atoms: Atoms, energy: float, dihedrals: list[DihedralInfo]) -> None:
+        """Write a structure (absolute energy, eV) to the structure log without
+        recording it as an observation (e.g. final relaxations, polish, grafts)."""
+        if self.add_entry is not None:
+            self.add_entry(dihedral_angles(atoms, dihedrals), atoms, energy)
+
+    def fold_periods(
+        self, dtype: torch.dtype, device: torch.device
+    ) -> tuple[torch.Tensor | float, np.ndarray | float]:
+        """:func:`bouquet.surrogate.fold_periods` for this run's dihedrals."""
+        return fold_periods(self.symmetry_orders, self.observed_coords.shape[1], dtype, device)
 
     def valid_indices(self, cutoff_eV: float = FAILURE_ENERGY_EV) -> torch.Tensor:
         """Indices of observations below the relative-energy failure cutoff (drops
         the ~1000 eV failure sentinels, which would wreck a GP fit)."""
         return torch.nonzero(self.observed_energies < cutoff_eV, as_tuple=False).flatten()
 
-    def append_observation(
+    def _append_observation(
         self,
         coords: np.ndarray,
         energy: float,
@@ -766,7 +785,7 @@ def _evaluate_initial_guesses(
     # only the source and a log label differ, so a single evaluation loop follows.
     # Conformer angles are used as reported by get_angle; peak/random guesses are
     # wrapped to [0, 360) so standardization later sees a consistent range.
-    periods_deg = periods_deg_array(len(dihedrals), state.symmetry_orders)
+    periods_deg = dihedral_periods(dihedrals)
     if initial_conformers is not None:
         guesses = [dihedral_angles(conformer, dihedrals) for conformer in initial_conformers]
         label = "provided conformer"
@@ -1175,6 +1194,53 @@ def _search_milestones(state: OptimizationState) -> dict[str, int | None]:
     }
 
 
+def _release_rejection_reason(
+    atoms: Atoms,
+    energy: float,
+    constrained_atoms: Atoms,
+    constrained_energy: float,
+    state: OptimizationState,
+) -> str | None:
+    """Why the released (unconstrained) final geometry must be rejected, or None.
+
+    In order: the calculator failed (SCF non-convergence -> sentinel energy); the
+    energy regressed above the constrained/observed geometry; the release FORMED or
+    BROKE a bond relative to the constrained geometry (a different species --
+    proton transfer, ring closure, H2 collapse -- which xTB can place hundreds of
+    kcal below the true conformers, so it would be recorded as a bogus global
+    minimum; unconditional, since a formed-bond species is never a valid conformer
+    answer); or, under --retain-bonds, it broke a bond of the START structure.
+    """
+    if is_failed(energy):
+        return (
+            "Final unconstrained relaxation failed (calculator error, e.g. SCF "
+            "non-convergence); reverting to the constrained/observed best."
+        )
+    if energy > constrained_energy + 1e-6:
+        return (
+            f"Final unconstrained relaxation regressed in energy "
+            f"({energy - constrained_energy:+.4f} eV vs constrained/observed best); "
+            f"reverting to the lower-energy geometry."
+        )
+    if is_failed(constrained_energy):
+        return None  # no trusted constrained geometry to compare bonds against
+    if geometry_bond_set(atoms) != geometry_bond_set(constrained_atoms):
+        return (
+            "Final unconstrained relaxation changed connectivity (formed/broke a "
+            "bond) vs the constrained geometry; reverting to the constrained best."
+        )
+    if (
+        state.check_bond_breaks
+        and state.required_bonds is not None
+        and bonds_broken(atoms, state.required_bonds)
+    ):
+        return (
+            "Final unconstrained relaxation broke a bond; "
+            "reverting to the constrained best (--retain-bonds)."
+        )
+    return None
+
+
 def _perform_final_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
@@ -1264,49 +1330,9 @@ def _perform_final_relaxation(
     # released one.
     best_energy, best_atoms = relax_structure(best_atoms, calc, relax_calc, None)
 
-    def release_problem(atoms: Atoms, energy: float) -> str | None:
-        """Why the released (unconstrained) geometry must be rejected, or None.
-
-        In order: the calculator failed (SCF non-convergence -> sentinel energy);
-        the energy regressed above the constrained/observed geometry; the release
-        FORMED or BROKE a bond relative to the constrained geometry (a different
-        species -- proton transfer, ring closure, H2 collapse -- which xTB can
-        place hundreds of kcal below the true conformers, so it would be recorded
-        as a bogus global minimum; unconditional, since a formed-bond species is
-        never a valid conformer answer); or, under --retain-bonds, it broke a bond
-        of the START structure.
-        """
-        if is_failed(energy):
-            return (
-                "Final unconstrained relaxation failed (calculator error, e.g. SCF "
-                "non-convergence); reverting to the constrained/observed best."
-            )
-        if energy > constrained_energy + 1e-6:
-            return (
-                f"Final unconstrained relaxation regressed in energy "
-                f"({energy - constrained_energy:+.4f} eV vs constrained/observed best); "
-                f"reverting to the lower-energy geometry."
-            )
-        if not is_failed(constrained_energy) and geometry_bond_set(atoms) != geometry_bond_set(
-            constrained_atoms
-        ):
-            return (
-                "Final unconstrained relaxation changed connectivity (formed/broke a "
-                "bond) vs the constrained geometry; reverting to the constrained best."
-            )
-        if (
-            state.check_bond_breaks
-            and state.required_bonds is not None
-            and not is_failed(constrained_energy)
-            and bonds_broken(atoms, state.required_bonds)
-        ):
-            return (
-                "Final unconstrained relaxation broke a bond; "
-                "reverting to the constrained best (--retain-bonds)."
-            )
-        return None
-
-    released_problem = release_problem(best_atoms, best_energy)
+    released_problem = _release_rejection_reason(
+        best_atoms, best_energy, constrained_atoms, constrained_energy, state
+    )
     released_rejected = released_problem is not None
     if released_rejected:
         logger.warning(released_problem)
@@ -1333,10 +1359,7 @@ def _perform_final_relaxation(
         f"E: {best_energy}. E-E0: {best_energy - state.start_energy}"
     )
 
-    best_coords = dihedral_angles(best_atoms, dihedrals)
-    if state.add_entry is not None:
-        state.add_entry(best_coords, best_atoms, best_energy)
-
+    state.log_structure(best_atoms, best_energy, dihedrals)
     return best_atoms, best_energy - state.start_energy
 
 
@@ -1412,9 +1435,7 @@ def _rotamer_polish(
                 n_accepted += 1
                 improved = True
                 done_rotor = k
-                if state.add_entry is not None:
-                    coords = dihedral_angles(best_atoms, dihedrals)
-                    state.add_entry(coords, best_atoms, best_energy)
+                state.log_structure(best_atoms, best_energy, dihedrals)
         if not improved:
             break
 

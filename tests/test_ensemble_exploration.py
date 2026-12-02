@@ -20,6 +20,7 @@ from bouquet.solver_ensemble import (
     _initial_basins,
     _max_posterior_sigma,
 )
+from bouquet.surrogate import unit_bounds
 from tests.helpers import h2, make_state
 
 
@@ -123,8 +124,7 @@ class TestLevelSetAcquisition:
 
         gp, e_min = _toy_selection_gp()
         acqf = LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
-        bounds = torch.zeros(2, 2, dtype=torch.float64)
-        bounds[1, :] = 1.0
+        bounds = unit_bounds(2, torch.float64, None)
         cand, _ = optimize_acqf(acqf, bounds=bounds, q=1, num_restarts=4, raw_samples=32)
         assert cand.shape == (1, 2)
         assert torch.all((cand >= 0) & (cand <= 1))

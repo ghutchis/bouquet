@@ -42,6 +42,8 @@ from collections.abc import Sequence
 import torch
 from gpytorch.kernels.periodic_kernel import PeriodicKernel
 
+from bouquet.topology import has_symmetric_rotor
+
 PI = math.pi
 
 
@@ -68,7 +70,7 @@ class PeriodicKernelGrad(PeriodicKernel):
 
     def __init__(self, symmetry_orders: Sequence[int] | None = None, **kwargs):
         super().__init__(**kwargs)
-        if symmetry_orders is not None and any(m > 1 for m in symmetry_orders):
+        if has_symmetric_rotor(symmetry_orders):
             sym_sq = torch.tensor(
                 [float(m * m) for m in symmetry_orders], dtype=torch.float64
             ).view(1, 1, -1)

@@ -8,7 +8,7 @@ from bouquet.clash import build_feasibility
 from bouquet.config import DEFAULT_INIT_METHOD, auto_init_steps, etkdg_seed_pool_size
 from bouquet.geometry import periodic_torsion_rms_deg
 from bouquet.structure import get_initial_structure, plan_etkdg_initial_points
-from bouquet.topology import detect_dihedrals, dihedral_angles
+from bouquet.topology import detect_dihedrals, dihedral_angles, dihedral_periods
 
 
 def test_etkdg_seed_pool_size_scales_and_clamps():
@@ -42,7 +42,7 @@ def test_plan_etkdg_initial_points_distinct_clash_free_and_deterministic():
     assert pts1.shape == (5, len(dihs))
     assert np.allclose(pts1, pts2)
 
-    periods = np.array([d.period_deg for d in dihs], dtype=float)
+    periods = dihedral_periods(dihs)
     assert np.all(pts1 >= 0.0)
     assert np.all(pts1 < periods[None, :] + 1e-9)
 

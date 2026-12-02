@@ -25,6 +25,7 @@ from botorch.optim import optimize_acqf  # noqa: E402
 from torch.func import jacrev  # noqa: E402
 
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP, _softplus_inv  # noqa: E402
+from bouquet.surrogate import unit_bounds  # noqa: E402
 
 torch.manual_seed(0)
 PI = math.pi
@@ -220,8 +221,7 @@ def test_botorch_acquisition_integration():
     model.fit(steps=30)
 
     acqf = LogExpectedImprovement(model, best_f=y.max(), maximize=True)
-    bounds = torch.zeros(2, d, dtype=torch.float64)
-    bounds[1] = 1.0
+    bounds = unit_bounds(d, torch.float64, None)
     candidate, value = optimize_acqf(acqf, bounds=bounds, q=1, num_restarts=4, raw_samples=16)
     assert candidate.shape == (1, d)
     assert torch.isfinite(value).all()

@@ -71,23 +71,15 @@ from bouquet.surrogate import (
     _fit_value_gp,
     _optimize_acqf_clash_free,
     _suppress_fit_warnings,
-    fold_periods,
     make_covar_module,
     unit_bounds,
 )
-from bouquet.topology import DihedralInfo, dihedral_angles, geometry_bond_set
+from bouquet.topology import DihedralInfo, dihedral_angles, geometry_bond_set, has_symmetric_rotor
 
 if TYPE_CHECKING:
     from bouquet.solver import OptimizationState
 
 logger = logging.getLogger(__name__)
-
-
-def _state_periods(
-    state: OptimizationState, dtype: torch.dtype, device: torch.device
-) -> tuple[torch.Tensor | float, np.ndarray | float]:
-    """:func:`bouquet.surrogate.fold_periods` for the run's dihedrals."""
-    return fold_periods(state.symmetry_orders, state.observed_coords.shape[1], dtype, device)
 
 
 def _build_selection_gp(
@@ -158,7 +150,7 @@ def _select_ensemble_candidates(
     x = coords[idx]
 
     # Fit selection GP and evaluate the posterior at the observed coordinates.
-    periods_t, _ = _state_periods(state, x.dtype, x.device)
+    periods_t, _ = state.fold_periods(x.dtype, x.device)
     if idx.numel() < 3:
         # Too few points for a meaningful posterior: fall back to a flat window.
         mu, sigma = e, torch.full_like(e, sigma_floor_eV)
@@ -441,8 +433,7 @@ def _expand_ensemble_with_rotamers(
                     continue
                 n_valid += 1
                 pool.append((rel_a, rel))
-                if state.add_entry is not None:
-                    state.add_entry(dihedral_angles(rel_a, dihedrals), rel_a, energy)
+                state.log_structure(rel_a, energy, dihedrals)
                 if rel < best_e - ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV and (
                     found_lower is None or rel < found_lower[1]
                 ):
@@ -482,7 +473,7 @@ def _expand_ensemble_with_rotamers(
 def _fit_selection_gp_on(state: OptimizationState, idx: torch.Tensor) -> SingleTaskGP:
     """Fit the selection GP on observations ``idx`` (in eval mode)."""
     x = state.observed_coords[idx]
-    periods_t, _ = _state_periods(state, x.dtype, x.device)
+    periods_t, _ = state.fold_periods(x.dtype, x.device)
     with _suppress_fit_warnings():
         gp = _build_selection_gp(
             x,
@@ -545,7 +536,7 @@ def _initial_basins(state: OptimizationState, delta_eV: float, basin_deg: float)
     # Greedy dedup into a preallocated buffer (at most one seed per in-window
     # observation), filling the first ``m`` rows -- avoids re-stacking the whole
     # growing seed list on every iteration.
-    periods_t, _ = _state_periods(state, coords.dtype, coords.device)
+    periods_t, _ = state.fold_periods(coords.dtype, coords.device)
     seeds = xw.new_zeros((xw.shape[0], d))
     m = 0
     for i in order.tolist():
@@ -582,8 +573,8 @@ def _select_exploration_point(
         return None, None
     d = state.observed_coords.shape[1]
     tx = state.observed_coords
-    periods_t, periods_np = _state_periods(state, tx.dtype, tx.device)
-    p_buf = periods_t if torch.is_tensor(periods_t) else None
+    periods_t, periods_np = state.fold_periods(tx.dtype, tx.device)
+    p_buf = periods_t if has_symmetric_rotor(state.symmetry_orders) else None
     if mode == "boundary":
         acqf = BoundaryAcquisition(
             gp,
@@ -654,7 +645,7 @@ def _perform_ensemble_exploration(
     dtype = state.observed_coords.dtype
     device = state.observed_coords.device
 
-    periods_t, _ = _state_periods(state, dtype, device)
+    periods_t, _ = state.fold_periods(dtype, device)
     minima_deg = _initial_basins(state, delta_eV, ENSEMBLE_BASIN_DEG)
     state.reserve(budget)  # loop appends at most one observation per step
 

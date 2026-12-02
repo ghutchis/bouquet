@@ -13,7 +13,7 @@ from bouquet.clash import (
     build_feasibility,
 )
 from bouquet.structure import get_initial_structure
-from bouquet.surrogate import _optimize_acqf_clash_free
+from bouquet.surrogate import _optimize_acqf_clash_free, unit_bounds
 from bouquet.topology import (
     bonds_broken,
     bonds_formed,
@@ -174,8 +174,7 @@ class TestClashConstrainedAcquisition:
         atoms, mol, dihedrals = flexible
         feas = build_feasibility(atoms, mol, dihedrals)
         d = len(dihedrals)
-        bounds = torch.zeros(2, d, dtype=torch.double)
-        bounds[1, :] = 1.0
+        bounds = unit_bounds(d, torch.double, None)
 
         candidate = _optimize_acqf_clash_free(self._acqf(d), bounds, 4, 32, feas)
         assert candidate.shape == (1, d)
@@ -185,8 +184,7 @@ class TestClashConstrainedAcquisition:
         """An impossible constraint must still yield a point, not hang or raise."""
         atoms, mol, dihedrals = flexible
         d = len(dihedrals)
-        bounds = torch.zeros(2, d, dtype=torch.double)
-        bounds[1, :] = 1.0
+        bounds = unit_bounds(d, torch.double, None)
 
         def never(angles):
             return np.zeros(len(np.atleast_2d(angles)), dtype=bool)

@@ -50,6 +50,7 @@ import numpy as np
 
 from bouquet.config import FAILURE_ENERGY_EV
 from bouquet.config import KCAL_TO_EV as _KCAL_TO_EV
+from bouquet.topology import has_symmetric_rotor
 
 
 def _wrap_to_pi(x: np.ndarray, period_rad: np.ndarray | float = 2.0 * np.pi) -> np.ndarray:
@@ -95,7 +96,7 @@ class LowEnergySubspace:
         self._tangent: np.ndarray | None = None  # wrapped Δθ about incumbent (m, d)
         self._period_rad: np.ndarray | float = (
             (2.0 * np.pi) / np.asarray(self.symmetry_orders, dtype=float)
-            if self.symmetry_orders is not None and any(m > 1 for m in self.symmetry_orders)
+            if has_symmetric_rotor(self.symmetry_orders)
             else 2.0 * np.pi
         )
 

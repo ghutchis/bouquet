@@ -62,6 +62,7 @@ from bouquet.config import (
     KERNEL_ARMS,
 )
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
+from bouquet.topology import has_symmetric_rotor
 
 if TYPE_CHECKING:
     from bouquet.priors import DihedralPriorModule
@@ -186,7 +187,7 @@ def make_covar_module(
     if ard:
         base_kwargs["ard_num_dims"] = num_dims
 
-    symmetric = symmetry_orders is not None and any(m > 1 for m in symmetry_orders)
+    symmetric = has_symmetric_rotor(symmetry_orders)
     if symmetric:
         # Folded inputs span exactly one irreducible period per dimension, so the
         # period is a structural constant (1.0), not a fitted hyperparameter --
@@ -340,7 +341,7 @@ def fold_periods(
     into the irreducible cell); otherwise the scalar 360.0 for both, under which
     :func:`_deg_to_unit` only rescales.
     """
-    if symmetry_orders is not None and any(m > 1 for m in symmetry_orders):
+    if has_symmetric_rotor(symmetry_orders):
         p_np = periods_deg_array(num_dims, symmetry_orders)
         return torch.as_tensor(p_np, dtype=dtype, device=device), p_np
     return 360.0, 360.0
@@ -824,7 +825,7 @@ def _select_next_points_botorch(
     # u_j = (theta_j mod period_j) / period_j has exact unit period 1.0 in the GP.
     num_dims = train_X.shape[1]
     periods_t, periods_deg = fold_periods(symmetry_orders, num_dims, train_X.dtype, train_X.device)
-    has_symmetry = torch.is_tensor(periods_t)
+    has_symmetry = has_symmetric_rotor(symmetry_orders)
     train_x = _deg_to_unit(train_X, periods_t)
 
     # Clip the energies if needed

@@ -85,6 +85,11 @@ class DihedralInfo:
         return atoms.get_dihedral(*self.chain)
 
 
+def has_symmetric_rotor(symmetry_orders: Sequence[int] | None) -> bool:
+    """True if any dihedral has a local rotational symmetry order above 1."""
+    return symmetry_orders is not None and any(m > 1 for m in symmetry_orders)
+
+
 def dihedral_periods(dihedrals: Sequence[DihedralInfo]) -> np.ndarray:
     """Irreducible period (degrees, ``360 / symmetry_order``) of every dihedral."""
     return np.array([d.period_deg for d in dihedrals], dtype=float)
