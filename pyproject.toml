@@ -70,6 +70,8 @@ requires = ["hatchling"]
 # The SMARTS torsion library and fitted priors under bouquet/data (see
 # bouquet/priors.py loaders) are packaged automatically as part of the package.
 packages = ["bouquet"]
+# Never ship working notes that happen to sit next to the code.
+exclude = ["bouquet/**/*.md"]
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]

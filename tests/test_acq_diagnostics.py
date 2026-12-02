@@ -1,5 +1,5 @@
 """Tests for the acquisition cost diagnostics, the single-posterior certificate, and
-the PiBO exponent floor (plans/acquisition_speedup_plan_v2.md, Phase 0/1)."""
+the PiBO exponent floor."""
 
 import csv
 import math
