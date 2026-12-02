@@ -4,18 +4,14 @@ These tests run actual optimizations with real calculators and verify
 that the results are chemically sensible.
 """
 
-import pytest
-from pathlib import Path
-
 import numpy as np
-from ase import Atoms
+import pytest
 
-from bouquet.config import Configuration
-from bouquet.setup import get_initial_structure, get_initial_structure_from_file, detect_dihedrals
 from bouquet.assess import evaluate_energy, relax_structure
-from bouquet.io import create_output_directory, save_structure, initialize_structure_log
 from bouquet.calculator import CalculatorFactory
-
+from bouquet.config import Configuration
+from bouquet.io import create_output_directory, save_structure
+from bouquet.setup import detect_dihedrals, get_initial_structure, get_initial_structure_from_file
 
 # Mark all tests in this module as slow (they involve actual calculations)
 pytestmark = pytest.mark.slow
@@ -96,7 +92,9 @@ class TestSmilesOptimization:
         initial_energy = atoms.get_potential_energy()
 
         # Relax structure
-        final_energy, relaxed_atoms = relax_structure(atoms.copy(), gfnff_calc, gfnff_calc, steps=50)
+        final_energy, relaxed_atoms = relax_structure(
+            atoms.copy(), gfnff_calc, gfnff_calc, steps=50
+        )
 
         # Energy should decrease or stay the same
         assert final_energy <= initial_energy + 0.01  # Small tolerance
@@ -310,7 +308,7 @@ class TestEndToEndOptimization:
 
         # Get initial energy
         atoms.calc = gfnff_calc
-        initial_energy = atoms.get_potential_energy()
+        atoms.get_potential_energy()
 
         # Evaluate a few conformations
         energies = []

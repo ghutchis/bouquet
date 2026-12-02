@@ -14,7 +14,14 @@ rdkit = pytest.importorskip("rdkit")
 from rdkit import Chem  # noqa: E402
 from rdkit.Chem import AllChem  # noqa: E402
 
+from bouquet.ensemble import _HAVE_IRMSD  # noqa: E402
 from bouquet.rings.systems import perceive_ring_systems, ring_state_distance  # noqa: E402
+
+# ring_state_distance falls back to proper-rotation Kabsch without iRMSD, which by
+# design cannot merge mirror images; these tests pin the iRMSD behavior.
+requires_irmsd = pytest.mark.skipif(
+    not _HAVE_IRMSD, reason="reflection invariance requires the iRMSD backend"
+)
 
 
 def _molh(smiles, seed=1):
@@ -47,6 +54,7 @@ def _distinct_ring_states(smiles, n_conf=50, tol=0.30, seed=7):
 
 
 # --- perception -----------------------------------------------------------------
+
 
 def test_cyclohexane_one_system_six_ring_atoms():
     mol = Chem.AddHs(Chem.MolFromSmiles("C1CCCCC1"))
@@ -91,6 +99,7 @@ def test_acyclic_returns_empty():
 
 # --- ring_state_distance --------------------------------------------------------
 
+
 def test_distance_self_and_rigid_motion_are_zero():
     mol = _molh("C1CCCCC1")
     sysm = perceive_ring_systems(mol)[0]
@@ -102,6 +111,7 @@ def test_distance_self_and_rigid_motion_are_zero():
     assert ring_state_distance(sysm, coords, moved) < 1e-3
 
 
+@requires_irmsd
 def test_mirror_image_embedding_merges():
     """A conformer and its mirror image are the same ring state (reflection invariance).
 
@@ -111,20 +121,24 @@ def test_mirror_image_embedding_merges():
     mol = _molh("C1CCCCC1")
     sysm = perceive_ring_systems(mol)[0]
     coords = _coords(mol)
-    mirror = coords.copy(); mirror[:, 0] *= -1
+    mirror = coords.copy()
+    mirror[:, 0] *= -1
     assert ring_state_distance(sysm, coords, mirror) < 1e-3
 
 
+@requires_irmsd
 def test_locked_ring_gives_single_state():
     """trans-decalin is conformationally locked: its ground-state embeddings must NOT
     over-split. (With proper-rotation RMSD they split into ~7; iRMSD merges them to 1.)"""
     mol = Chem.AddHs(Chem.MolFromSmiles("C1CC[C@H]2CCCC[C@H]2C1"))
-    p = AllChem.ETKDGv3(); p.randomSeed = 7
+    p = AllChem.ETKDGv3()
+    p.randomSeed = 7
     cids = AllChem.EmbedMultipleConfs(mol, numConfs=30, params=p)
     energies = [e for _, e in AllChem.MMFFOptimizeMoleculeConfs(mol)]
     emin = min(energies)
-    ground = [mol.GetConformer(c).GetPositions()
-              for i, c in enumerate(cids) if energies[i] - emin < 0.5]
+    ground = [
+        mol.GetConformer(c).GetPositions() for i, c in enumerate(cids) if energies[i] - emin < 0.5
+    ]
     sysm = perceive_ring_systems(mol)[0]
     reps = []
     for cf in ground:
@@ -142,14 +156,16 @@ def test_first_shell_detects_substituent_placement():
     sysm = perceive_ring_systems(mol)[0]
     coords = _coords(mol)
     ringset = {int(i) for i in sysm.ring_idx}
-    methyl_c = next(a.GetIdx() for a in mol.GetAtoms()
-                    if a.GetAtomicNum() == 6 and a.GetIdx() not in ringset)
-    group = [methyl_c] + [nb.GetIdx() for nb in mol.GetAtomWithIdx(methyl_c).GetNeighbors()
-                          if nb.GetAtomicNum() == 1]
+    methyl_c = next(
+        a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 6 and a.GetIdx() not in ringset
+    )
+    group = [methyl_c] + [
+        nb.GetIdx() for nb in mol.GetAtomWithIdx(methyl_c).GetNeighbors() if nb.GetAtomicNum() == 1
+    ]
     ring = coords[sysm.ring_idx]
     _, _, vt = np.linalg.svd(ring - ring.mean(axis=0))
     moved = coords.copy()
-    moved[group] += 2.0 * vt[-1]   # shove the methyl off the ring plane
+    moved[group] += 2.0 * vt[-1]  # shove the methyl off the ring plane
     assert ring_state_distance(sysm, coords, moved) > 0.30
 
 

@@ -14,21 +14,28 @@ from rdkit import Chem  # noqa: E402
 
 from bouquet.rings.harvest import HarvestResult  # noqa: E402
 from bouquet.rings.mtd import (  # noqa: E402
-    RingMTDConfig, _adapt_k_hill, _better, _verdict, run_ring_mtd, seed_walkers, should_run,
+    RingMTDConfig,
+    _adapt_k_hill,
+    _better,
+    _verdict,
+    run_ring_mtd,
+    seed_walkers,
+    should_run,
 )
 from bouquet.rings.systems import perceive_ring_systems  # noqa: E402
 
-
 # --- gate ------------------------------------------------------------------------
 
+
 def test_should_run_gate():
-    assert should_run(Chem.MolFromSmiles("C1CCCCC1"))          # cyclohexane
+    assert should_run(Chem.MolFromSmiles("C1CCCCC1"))  # cyclohexane
     assert should_run(Chem.MolFromSmiles("C1CC2(CC1)CCCCC2"))  # spiro
-    assert not should_run(Chem.MolFromSmiles("c1ccccc1"))      # aromatic only
-    assert not should_run(Chem.MolFromSmiles("CCCCO"))         # acyclic
+    assert not should_run(Chem.MolFromSmiles("c1ccccc1"))  # aromatic only
+    assert not should_run(Chem.MolFromSmiles("CCCCO"))  # acyclic
 
 
 # --- walker seeding (ETKDG + MMFF only, no QM) ------------------------------------
+
 
 def test_seed_walkers_count_and_stamp():
     smi = "CC1CCCCC1"
@@ -36,21 +43,24 @@ def test_seed_walkers_count_and_stamp():
     systems = perceive_ring_systems(molh)
     cfg = RingMTDConfig(n_walkers=4, max_embeddings=20, seed=1)
     starts, mult = seed_walkers(molh, systems, cfg, charge=0)
-    assert len(starts) == 4                       # cyclically padded to n_walkers
+    assert len(starts) == 4  # cyclically padded to n_walkers
     assert all(len(s) == molh.GetNumAtoms() for s in starts)
     assert isinstance(mult, int) and mult >= 1
     # charge/spin stamped so xtb reads the state per-eval
     assert all(s.get_initial_charges().sum() == pytest.approx(0.0) for s in starts)
 
 
-@pytest.mark.parametrize("smi", [
-    # m077_d04, m095_d04, m109_d05, m120_d05 -- every one permutes through a SMILES
-    # round-trip, and every one showed a k-independent stereo-reject rate because of it.
-    "O=C1N2c3c(C(=O)[C@@]2(O)CCN(c2c1cccc2)C(=O)OC)cccc3",
-    "C[C@@H]1CCCC(=O)CCC/C=C\\c2cc3c(c(c2C(=O)O1)O)[C@H](CC(=O)O3)c1cccc(c1)O",
-    "COc1ccc(cc1O[C@H]2C[C@@H]3CC[C@H]2C3)C4CNC(=O)NC4",
-    "C1CC2(C1)NCC[C@@H]2N[C@@H]1CCC2(C1)OCCO2",
-])
+@pytest.mark.parametrize(
+    "smi",
+    [
+        # m077_d04, m095_d04, m109_d05, m120_d05 -- every one permutes through a SMILES
+        # round-trip, and every one showed a k-independent stereo-reject rate because of it.
+        "O=C1N2c3c(C(=O)[C@@]2(O)CCN(c2c1cccc2)C(=O)OC)cccc3",
+        "C[C@@H]1CCCC(=O)CCC/C=C\\c2cc3c(c(c2C(=O)O1)O)[C@H](CC(=O)O3)c1cccc(c1)O",
+        "COc1ccc(cc1O[C@H]2C[C@@H]3CC[C@H]2C3)C4CNC(=O)NC4",
+        "C1CC2(C1)NCC[C@@H]2N[C@@H]1CCC2(C1)OCCO2",
+    ],
+)
 def test_seed_walkers_preserves_caller_atom_order(smi):
     """Walker starts must be indexed like the caller's molh -- no SMILES round-trip.
 
@@ -85,10 +95,11 @@ def test_run_ring_mtd_acyclic_is_empty():
 
 # --- adaptive bias controller (no QM: pure decision logic) ------------------------
 
+
 def test_verdict_classifies_both_failure_modes():
     cfg = RingMTDConfig()
-    strong = {"stereo_reject_rate": 1.0, "n_clusters": 0}      # m077/m095's Stage-0 signature
-    weak = {"stereo_reject_rate": 0.0, "n_clusters": 1}        # m009/m146/m147's
+    strong = {"stereo_reject_rate": 1.0, "n_clusters": 0}  # m077/m095's Stage-0 signature
+    weak = {"stereo_reject_rate": 0.0, "n_clusters": 1}  # m009/m146/m147's
     ok = {"stereo_reject_rate": 0.0, "n_clusters": 12}
     assert _verdict(strong, cfg) == "too_strong"
     assert _verdict(weak, cfg) == "too_weak"
@@ -103,19 +114,19 @@ def test_adapt_k_hill_brackets_and_converges():
     lo, hi = cfg.k_hill_bounds[0], float("inf")
 
     k1, lo, hi = _adapt_k_hill(0.5, "too_strong", lo, hi, cfg)
-    assert k1 < 0.5 and hi == 0.5           # capped from above
+    assert k1 < 0.5 and hi == 0.5  # capped from above
     k2, lo, hi = _adapt_k_hill(k1, "too_weak", lo, hi, cfg)
-    assert lo == k1 and k1 < k2 < 0.5       # floored from below, next probe inside the bracket
+    assert lo == k1 and k1 < k2 < 0.5  # floored from below, next probe inside the bracket
     k3, lo, hi = _adapt_k_hill(k2, "too_strong", lo, hi, cfg)
-    assert k1 < k3 < k2                     # bracket keeps shrinking, no return to 0.5
+    assert k1 < k3 < k2  # bracket keeps shrinking, no return to 0.5
 
 
 def test_adapt_k_hill_respects_bounds():
     cfg = RingMTDConfig(k_hill_bounds=(0.1, 1.0))
     k, _lo, _hi = _adapt_k_hill(1.0, "too_weak", 1.0, float("inf"), cfg)
-    assert k == 1.0                          # escalation clamped at the ceiling
+    assert k == 1.0  # escalation clamped at the ceiling
     k, _lo, _hi = _adapt_k_hill(0.1, "too_strong", 0.0, 0.1, cfg)
-    assert k == 0.1                          # back-off clamped at the floor
+    assert k == 0.1  # back-off clamped at the floor
 
 
 def test_better_prefers_healthy_then_more_states():
@@ -131,11 +142,18 @@ def test_better_prefers_healthy_then_more_states():
 
 # --- end-to-end (slow: real GFN-FF MD) -------------------------------------------
 
+
 @pytest.mark.slow
 def test_run_ring_mtd_cyclohexane_end_to_end():
-    cfg = RingMTDConfig(n_walkers=2, t_equil_ps=0.5, t_run_ps=2.0,
-                        deposit_interval_ps=0.5, snapshot_interval_ps=0.5,
-                        n_processes=1, seed=1)
+    cfg = RingMTDConfig(
+        n_walkers=2,
+        t_equil_ps=0.5,
+        t_run_ps=2.0,
+        deposit_interval_ps=0.5,
+        snapshot_interval_ps=0.5,
+        n_processes=1,
+        seed=1,
+    )
     res = run_ring_mtd("C1CCCCC1", cfg)
     assert res.seeds, "expected at least one ring-state seed"
     # every seed carries a per-system state label and a normalised weight
@@ -159,11 +177,16 @@ def test_permuting_molecule_harvests_without_stereo_rejects():
     (see ``test_seed_walkers_preserves_caller_atom_order``); end-to-end it must now harvest
     seeds with essentially no rejects.
     """
-    smi = ("C[C@@H]1CCCC(=O)CCC/C=C\\c2cc3c(c(c2C(=O)O1)O)[C@H](CC(=O)O3)"
-           "c1cccc(c1)O")
-    cfg = RingMTDConfig(n_walkers=2, t_equil_ps=0.5, t_run_ps=3.0,
-                        deposit_interval_ps=0.5, snapshot_interval_ps=0.5,
-                        n_processes=1, seed=0)
+    smi = "C[C@@H]1CCCC(=O)CCC/C=C\\c2cc3c(c(c2C(=O)O1)O)[C@H](CC(=O)O3)c1cccc(c1)O"
+    cfg = RingMTDConfig(
+        n_walkers=2,
+        t_equil_ps=0.5,
+        t_run_ps=3.0,
+        deposit_interval_ps=0.5,
+        snapshot_interval_ps=0.5,
+        n_processes=1,
+        seed=0,
+    )
     res = run_ring_mtd(smi, cfg)
     assert res.seeds, "correct atom order must yield seeds (was 0 -> RingMTDError)"
     assert res.diagnostics["stereo_reject_rate"] < 0.25, res.diagnostics
@@ -187,8 +210,15 @@ _EV_TO_KCAL = 23.0605
 
 def _gate_cfg(seed: int = 1) -> RingMTDConfig:
     """Lean config that reliably crosses the chair-flip barrier (~18 s/molecule)."""
-    return RingMTDConfig(n_walkers=2, n_processes=1, t_equil_ps=0.5, t_run_ps=6.0,
-                         deposit_interval_ps=1.0, snapshot_interval_ps=0.25, seed=seed)
+    return RingMTDConfig(
+        n_walkers=2,
+        n_processes=1,
+        t_equil_ps=0.5,
+        t_run_ps=6.0,
+        deposit_interval_ps=1.0,
+        snapshot_interval_ps=0.25,
+        seed=seed,
+    )
 
 
 @pytest.mark.slow

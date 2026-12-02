@@ -14,11 +14,12 @@ import json
 import logging
 import re
 import sys
+from collections.abc import Callable
 from csv import DictWriter
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ase import Atoms
 from ase.io.xyz import simple_write_xyz
@@ -47,9 +48,7 @@ def setup_logging(out_dir: Path, logger_name: str = "bouquet") -> logging.Logger
         logger.removeHandler(handler)
         handler.close()
 
-    formatter = logging.Formatter(
-        "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-    )
+    formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
     file_handler = logging.FileHandler(out_dir / "runtime.log", encoding="utf-8")
     file_handler.setFormatter(formatter)
     stream_handler = logging.StreamHandler(sys.stdout)
@@ -160,9 +159,7 @@ def atoms_to_xyz_string(atoms: Atoms) -> str:
     return xyz.getvalue()
 
 
-def initialize_structure_log(
-    out_dir: Path, log_path: Path | None = None
-) -> tuple[Path, Path]:
+def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tuple[Path, Path]:
     """Initialize the structure logging files.
 
     Creates the CSV log file with headers and returns paths for logging.
@@ -230,19 +227,19 @@ def create_structure_logger(
 # ``lb_b<beta>`` column per calibration beta is appended at logger-creation time
 # (see certificate_lb_column / create_certificate_logger).
 CERTIFICATE_BASE_FIELDNAMES = [
-    "step",       # 0-based BO step index
-    "e_eval",     # relative energy evaluated this step (eV)
-    "e_best",     # running best (min) relative energy after this step (eV)
-    "mu_min",     # GP posterior global-min estimate min_x mu_t(x) (eV)
+    "step",  # 0-based BO step index
+    "e_eval",  # relative energy evaluated this step (eV)
+    "e_best",  # running best (min) relative energy after this step (eV)
+    "mu_min",  # GP posterior global-min estimate min_x mu_t(x) (eV)
     "alpha_max",  # max expected improvement over the pool (eV, plain not log)
-    "n_calls",    # cumulative energy evaluations (start + init + BO so far)
-    "wall_s",     # seconds elapsed in the BO loop up to this step
-    "t_select",   # seconds this step in GP fit/condition + acquisition (+certificate)
-    "t_eval",     # seconds this step in the xTB energy evaluation + relaxation
-    "t_gp_fit",   # subset of t_select: GP construction + fit/condition
-    "t_acq",      # subset of t_select: acquisition build + optimize_acqf
+    "n_calls",  # cumulative energy evaluations (start + init + BO so far)
+    "wall_s",  # seconds elapsed in the BO loop up to this step
+    "t_select",  # seconds this step in GP fit/condition + acquisition (+certificate)
+    "t_eval",  # seconds this step in the xTB energy evaluation + relaxation
+    "t_gp_fit",  # subset of t_select: GP construction + fit/condition
+    "t_acq",  # subset of t_select: acquisition build + optimize_acqf
     "t_collective",  # collective (low-mode/category) step: kick + unconstrained relax
-                     # (GFN2). 0 on standard BO steps; t_select/t_eval are 0 on these.
+    # (GFN2). 0 on standard BO steps; t_select/t_eval are 0 on these.
     # ... then one lb_b<beta> column per beta (the certificate lower bound),
     # ... then CERTIFICATE_DIAG_FIELDNAMES.
 ]
@@ -251,11 +248,11 @@ CERTIFICATE_BASE_FIELDNAMES = [
 # positional readers of older layouts are unaffected. Blank on rows with no GP step
 # (collective / graph-crossover). See surrogate._select_next_points_botorch.
 CERTIFICATE_DIAG_FIELDNAMES = [
-    "t_cert",        # subset of t_select: the certificate computation itself
-    "t_prior",       # subset of t_acq: PiBO prior forward time (0 when inactive)
-    "acq_calls",     # acquisition forward calls in the L-BFGS refinement (~ evals
-                     # of the slowest restart, + 1 final scoring call)
-    "acq_points",    # sum of active restarts over those calls
+    "t_cert",  # subset of t_select: the certificate computation itself
+    "t_prior",  # subset of t_acq: PiBO prior forward time (0 when inactive)
+    "acq_calls",  # acquisition forward calls in the L-BFGS refinement (~ evals
+    # of the slowest restart, + 1 final scoring call)
+    "acq_points",  # sum of active restarts over those calls
     "acq_restarts",  # restarts run; acq_points / acq_restarts = mean evals/restart
 ]
 
@@ -265,9 +262,7 @@ def certificate_lb_column(beta: float) -> str:
     return f"lb_b{beta:g}"
 
 
-def create_certificate_logger(
-    log_path: Path, betas: tuple[float, ...]
-) -> Callable[..., None]:
+def create_certificate_logger(log_path: Path, betas: tuple[float, ...]) -> Callable[..., None]:
     """Create a per-BO-step logger for the stopping-rule certificate.
 
     Writes the header to ``log_path`` (base columns + one ``lb_b<beta>`` column
@@ -322,9 +317,7 @@ def create_certificate_logger(
     return add_cert
 
 
-def save_ensemble(
-    out_dir: Path, ensemble: list[tuple[Atoms, float, float]]
-) -> None:
+def save_ensemble(out_dir: Path, ensemble: list[tuple[Atoms, float, float]]) -> None:
     """Write the final Boltzmann ensemble to disk.
 
     Produces two files in ``out_dir``:
@@ -345,10 +338,7 @@ def save_ensemble(
 
     # Re-reference energies to the lowest member and convert eV -> kcal/mol once.
     e_min = min(e for _, e, _ in ensemble)
-    rows = [
-        (atoms, (energy - e_min) / KCAL_TO_EV, weight)
-        for atoms, energy, weight in ensemble
-    ]
+    rows = [(atoms, (energy - e_min) / KCAL_TO_EV, weight) for atoms, energy, weight in ensemble]
 
     with (out_dir / "ensemble_final.xyz").open("w") as fp:
         for atoms, rel_kcal, weight in rows:
@@ -359,7 +349,5 @@ def save_ensemble(
     with (out_dir / "ensemble.csv").open("w", newline="") as fp:
         writer = DictWriter(fp, ["index", "rel_energy_kcal", "weight"])
         writer.writeheader()
-        for i, (atoms, rel_kcal, weight) in enumerate(rows):
-            writer.writerow(
-                {"index": i, "rel_energy_kcal": rel_kcal, "weight": weight}
-            )
+        for i, (_atoms, rel_kcal, weight) in enumerate(rows):
+            writer.writerow({"index": i, "rel_energy_kcal": rel_kcal, "weight": weight})

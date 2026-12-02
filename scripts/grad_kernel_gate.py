@@ -31,8 +31,8 @@ Run:  KMP_DUPLICATE_LIB_OK=TRUE pixi run python scripts/grad_kernel_gate.py
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Tuple
 
 import torch
 from torch.func import jacrev, vmap
@@ -57,12 +57,7 @@ def f_2d(x: torch.Tensor) -> torch.Tensor:
 
 def f_3d(x: torch.Tensor) -> torch.Tensor:
     t1, t2, t3 = x[0], x[1], x[2]
-    return (
-        torch.cos(t1)
-        + 0.7 * torch.cos(2 * t2)
-        + torch.cos(t3)
-        + 0.4 * torch.cos(t1 - t3)
-    )
+    return torch.cos(t1) + 0.7 * torch.cos(2 * t2) + torch.cos(t3) + 0.4 * torch.cos(t1 - t3)
 
 
 @dataclass
@@ -129,7 +124,10 @@ class GradGP:
         Returns (kv, dB, dA, h) with shapes (p,q), (p,q,d), (p,q,d), (p,q,d,d).
         dB = d k / d B  (grad wrt 2nd arg),  dA = d k / d A,  h = d^2k / dA dB.
         """
-        k = lambda a, b: self.kernel(a, b, os, ell)
+
+        def k(a, b):
+            return self.kernel(a, b, os, ell)
+
         p, q, d = A.shape[0], B.shape[0], A.shape[1]
         Af = A[:, None, :].expand(p, q, d).reshape(-1, d)
         Bf = B[None, :, :].expand(p, q, d).reshape(-1, d)
@@ -148,9 +146,9 @@ class GradGP:
             return kv
         d = dB.shape[-1]
         M = torch.empty(p, 1 + d, q, 1 + d)
-        M[:, 0, :, 0] = kv          # cov(f_i, f_j)
-        M[:, 0, :, 1:] = dB         # cov(f_i, g_j)
-        M[:, 1:, :, 0] = dA.permute(0, 2, 1)   # cov(g_i, f_j)
+        M[:, 0, :, 0] = kv  # cov(f_i, f_j)
+        M[:, 0, :, 1:] = dB  # cov(f_i, g_j)
+        M[:, 1:, :, 0] = dA.permute(0, 2, 1)  # cov(g_i, f_j)
         M[:, 1:, :, 1:] = h.permute(0, 2, 1, 3)  # cov(g_i, g_j)
         return M.reshape(p * (1 + d), q * (1 + d))
 
@@ -219,9 +217,12 @@ class GradGP:
                 gmean = (cg.reshape(m, d, n * (1 + d)) @ self._alpha).reshape(m, d)
             else:
                 mean = (kv @ self._alpha).reshape(m)
+
                 # value-only GP: still differentiate the cross-cov wrt x* for
                 # the posterior-mean gradient (dA = d k(x*, X_j) / d x*).
-                k = lambda a, b: self.kernel(a, b, self.os, self.ell)
+                def k(a, b):
+                    return self.kernel(a, b, self.os, self.ell)
+
                 Af = Xstar[:, None, :].expand(m, n, d).reshape(-1, d)
                 Bf = self._X[None, :, :].expand(m, n, d).reshape(-1, d)
                 dA = vmap(jacrev(k, argnums=0))(Af, Bf).reshape(m, n, d)
@@ -258,8 +259,7 @@ def run_problem(problem: TestProblem, n_values: list[int], seeds: list[int]):
     Xtest = dense_grid(problem.d, per_dim=16 if problem.d <= 2 else 8)
     ytest, gtest = eval_with_grad(problem.fn, Xtest)
     results: dict[str, dict[int, dict[str, list[float]]]] = {
-        name: {n: {"mean": [], "grad": [], "cond": []} for n in n_values}
-        for name in KERNELS
+        name: {n: {"mean": [], "grad": [], "cond": []} for n in n_values} for name in KERNELS
     }
     for n in n_values:
         for seed in seeds:
@@ -294,8 +294,10 @@ def kernel_identity_check():
     print("=" * 78)
     print("Kernel identity  (a) embedding-RBF  vs  (b) native periodic")
     print("=" * 78)
-    print(f"  max |k_a(d) - k_b(d)| over [-pi, pi] at equal lengthscale: "
-          f"{(a - b).abs().max().item():.2e}")
+    print(
+        f"  max |k_a(d) - k_b(d)| over [-pi, pi] at equal lengthscale: "
+        f"{(a - b).abs().max().item():.2e}"
+    )
     print("  => same function; the gate's matching rows below are exact, not a bug.\n")
 
 
@@ -330,14 +332,12 @@ def main():
         res = run_problem(problem, n_values, seeds)
         for metric, label in [("mean", "posterior-mean RMSE"), ("grad", "gradient RMSE")]:
             print(f"\n  {label}:")
-            header = "    {:<24}".format("kernel") + "".join(
-                f"n={n:<14}" for n in n_values
-            )
+            header = "    {:<24}".format("kernel") + "".join(f"n={n:<14}" for n in n_values)
             print(header)
             for name in KERNELS:
-                row = "    {:<24}".format(name)
+                row = f"    {name:<24}"
                 for n in n_values:
-                    row += "{:<16}".format(fmt(res[name][n][metric]))
+                    row += f"{fmt(res[name][n][metric]):<16}"
                 print(row)
         print("\n  covariance condition number (median over seeds, largest n):")
         for name in KERNELS:

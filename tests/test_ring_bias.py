@@ -46,10 +46,14 @@ def test_fd_gradient_single_group(rng):
     pos = atoms.get_positions()
     for i in range(n):
         for d in range(3):
-            p = pos.copy(); p[i, d] += h
-            atoms.set_positions(p); e_plus = atoms.get_potential_energy()
-            p = pos.copy(); p[i, d] -= h
-            atoms.set_positions(p); e_minus = atoms.get_potential_energy()
+            p = pos.copy()
+            p[i, d] += h
+            atoms.set_positions(p)
+            e_plus = atoms.get_potential_energy()
+            p = pos.copy()
+            p[i, d] -= h
+            atoms.set_positions(p)
+            e_minus = atoms.get_potential_energy()
             F_fd[i, d] = -(e_plus - e_minus) / (2 * h)
         atoms.set_positions(pos)
     assert np.max(np.abs(F - F_fd)) < 1e-6
@@ -71,10 +75,14 @@ def test_fd_gradient_two_groups(rng):
     base = atoms.get_positions()
     for i in range(len(pos)):
         for d in range(3):
-            p = base.copy(); p[i, d] += h
-            atoms.set_positions(p); ep = atoms.get_potential_energy()
-            p = base.copy(); p[i, d] -= h
-            atoms.set_positions(p); em = atoms.get_potential_energy()
+            p = base.copy()
+            p[i, d] += h
+            atoms.set_positions(p)
+            ep = atoms.get_potential_energy()
+            p = base.copy()
+            p[i, d] -= h
+            atoms.set_positions(p)
+            em = atoms.get_potential_energy()
             assert abs(F[i, d] - (-(ep - em) / (2 * h))) < 1e-6
         atoms.set_positions(base)
 
@@ -90,6 +98,7 @@ def test_translational_invariance(rng):
 
 def test_rotational_invariance(rng):
     from scipy.spatial.transform import Rotation
+
     X = rng.standard_normal((7, 3))
     refs = [X + 0.3 * rng.standard_normal((7, 3)) for _ in range(2)]
     atoms, _ = _biased(X, [np.arange(7)], refs)
@@ -128,7 +137,8 @@ def test_reflection_is_not_zero_rmsd(rng):
     rotation and make a structure look identical to its own mirror image.
     """
     X = rng.standard_normal((8, 3))
-    mirror = X.copy(); mirror[:, 0] *= -1.0  # reflect through the yz-plane
+    mirror = X.copy()
+    mirror[:, 0] *= -1.0  # reflect through the yz-plane
     rmsd2, _ = rmsd_sq_and_grad(X, mirror)
     assert np.sqrt(rmsd2) > 0.1
 
@@ -139,7 +149,8 @@ def test_multiple_hills_accumulate(rng):
     k = 0.5 * KCAL_TO_EV
     atoms, bias = _biased(X, [np.arange(6)], [X.copy()], k=k)
     e1 = atoms.get_potential_energy()
-    bias.deposit(_atoms(X)); atoms.calc.results.clear()
+    bias.deposit(_atoms(X))
+    atoms.calc.results.clear()
     e2 = atoms.get_potential_energy()
     assert abs(e1 - k) < 1e-12
     assert abs(e2 - 2 * k) < 1e-12
@@ -147,8 +158,9 @@ def test_multiple_hills_accumulate(rng):
 
 def test_ring_buffer_caps_references(rng):
     X = rng.standard_normal((5, 3))
-    _, bias = _biased(X, [np.arange(5)], [X + 0.1 * rng.standard_normal((5, 3))
-                                          for _ in range(40)], max_refs=25)
+    _, bias = _biased(
+        X, [np.arange(5)], [X + 0.1 * rng.standard_normal((5, 3)) for _ in range(40)], max_refs=25
+    )
     assert bias.n_refs() == [25]
 
 

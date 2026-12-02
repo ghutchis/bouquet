@@ -32,17 +32,24 @@ from pathlib import Path
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--inputs", nargs="+", required=True,
-                    help="SMILES files (SMILES<TAB>name); earlier files win on a tie")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--inputs",
+        nargs="+",
+        required=True,
+        help="SMILES files (SMILES<TAB>name); earlier files win on a tie",
+    )
     ap.add_argument("--out", type=Path, required=True, help="output stem (.smi and .csv)")
-    ap.add_argument("--max-d", type=int, default=0, help="drop molecules above this d (0 = keep all)")
+    ap.add_argument(
+        "--max-d", type=int, default=0, help="drop molecules above this d (0 = keep all)"
+    )
     args = ap.parse_args()
 
     from rdkit import Chem
 
-    seen: dict[str, tuple[str, str, str]] = {}     # canonical smiles -> (name, raw, source)
+    seen: dict[str, tuple[str, str, str]] = {}  # canonical smiles -> (name, raw, source)
     n_dup = n_bad = 0
     for path in args.inputs:
         src = Path(path).stem
@@ -64,7 +71,7 @@ def main() -> None:
             seen[key] = (name, raw, src)
 
     rows = []
-    for key, (name, raw, src) in seen.items():
+    for name, raw, src in seen.values():
         m = re.search(r"_d(\d+)", name)
         d = int(m.group(1)) if m else None
         if args.max_d and d is not None and d > args.max_d:
@@ -80,15 +87,18 @@ def main() -> None:
     csvp = args.out.with_suffix(".csv")
     with open(csvp, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["mol_id", "raw_smiles", "d", "source"])
-        w.writeheader(); w.writerows(rows)
+        w.writeheader()
+        w.writerows(rows)
 
     import collections
+
     byd = collections.Counter(r["d"] for r in rows)
     bysrc = collections.Counter(r["source"] for r in rows)
-    print(f"{len(rows)} unique molecules ({n_dup} cross-file duplicates dropped, "
-          f"{n_bad} unparseable)")
+    print(
+        f"{len(rows)} unique molecules ({n_dup} cross-file duplicates dropped, {n_bad} unparseable)"
+    )
     print(f"  by source: {dict(bysrc)}")
-    print(f"  by d: " + " ".join(f"d{k}={v}" for k, v in sorted(byd.items()) if k is not None))
+    print("  by d: " + " ".join(f"d{k}={v}" for k, v in sorted(byd.items()) if k is not None))
     hi = sum(v for k, v in byd.items() if k is not None and k >= 7)
     print(f"  d>=7: {hi} molecules  (the band GFN2 could not reach)")
     print(f"\nwrote {smi} and {csvp}")

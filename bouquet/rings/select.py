@@ -45,6 +45,7 @@ def _population(seed) -> int:
 
 def _ring_coords(seed, ring_idx):
     import numpy as np
+
     c = seed["coords"] if isinstance(seed, dict) else seed.atoms.get_positions()
     return np.asarray(c, dtype=float)[list(ring_idx)]
 
@@ -91,6 +92,7 @@ def select_seeds(seeds, k: int, rule: str = "coverage", ring_idx=None) -> list[i
         return sorted(range(n), key=lambda i: (-_population(seeds[i]), _energy(seeds[i])))[:k]
     if rule in ("geometry", "hybrid"):
         from bouquet.rings.systems import _kabsch_rmsd
+
         pts = [_ring_coords(seeds[i], ring_idx) for i in range(n)]
         # `hybrid` spends the first half of the budget on the energy ranking and the rest on
         # geometric spread. Pure `geometry` starts from the single lowest-energy seed and
@@ -101,8 +103,10 @@ def select_seeds(seeds, k: int, rule: str = "coverage", ring_idx=None) -> list[i
         picked = list(by_energy[:n_energy])
         dist = [min(_kabsch_rmsd(pts[i], pts[p]) for p in picked) for i in range(n)]
         while len(picked) < k:
-            i = max((j for j in range(n) if j not in picked),
-                    key=lambda j: (dist[j], -_energy(seeds[j])))
+            i = max(
+                (j for j in range(n) if j not in picked),
+                key=lambda j: (dist[j], -_energy(seeds[j])),
+            )
             picked.append(i)
             dist = [min(dist[j], _kabsch_rmsd(pts[j], pts[i])) for j in range(n)]
         return picked
@@ -120,8 +124,10 @@ def select_seeds(seeds, k: int, rule: str = "coverage", ring_idx=None) -> list[i
         dist = [hamming(keys[i], keys[picked[0]]) for i in range(n)]
         while len(picked) < k:
             # Farthest from everything picked so far; ties to lower energy.
-            i = max((i for i in range(n) if i not in picked),
-                    key=lambda i: (dist[i], -_energy(seeds[i])))
+            i = max(
+                (i for i in range(n) if i not in picked),
+                key=lambda i: (dist[i], -_energy(seeds[i])),
+            )
             picked.append(i)
             dist = [min(dist[j], hamming(keys[j], keys[i])) for j in range(n)]
         return picked
@@ -129,14 +135,14 @@ def select_seeds(seeds, k: int, rule: str = "coverage", ring_idx=None) -> list[i
     picked: list[int] = []
     if rule == "novelty":
         seen: dict[int, set] = {sid: set() for sid in system_ids}
-        for i in by_energy:                      # one pass, lowest energy first
+        for i in by_energy:  # one pass, lowest energy first
             if len(picked) >= k:
                 break
             if any(states[i].get(sid) not in seen[sid] for sid in system_ids):
                 picked.append(i)
                 for sid in system_ids:
                     seen[sid].add(states[i].get(sid))
-    else:                                        # coverage: per-system round-robin
+    else:  # coverage: per-system round-robin
         seen = {sid: set() for sid in system_ids}
         progress = True
         while len(picked) < k and progress:
@@ -144,12 +150,18 @@ def select_seeds(seeds, k: int, rule: str = "coverage", ring_idx=None) -> list[i
             for sid in system_ids:
                 if len(picked) >= k:
                     break
-                nxt = next((i for i in by_energy
-                            if i not in picked and states[i].get(sid) not in seen[sid]), None)
+                nxt = next(
+                    (
+                        i
+                        for i in by_energy
+                        if i not in picked and states[i].get(sid) not in seen[sid]
+                    ),
+                    None,
+                )
                 if nxt is None:
                     continue
                 picked.append(nxt)
-                for s2 in system_ids:            # a seed covers a state in EVERY system
+                for s2 in system_ids:  # a seed covers a state in EVERY system
                     seen[s2].add(states[nxt].get(s2))
                 progress = True
 

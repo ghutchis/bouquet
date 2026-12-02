@@ -14,9 +14,12 @@ from bouquet.rings.select import RULES, select_seeds
 
 
 def _seed(state, energy, cluster=1, coords=None):
-    return {"ring_state": {str(k): v for k, v in state.items()},
-            "rel_energy_kcal": energy, "cluster_size": cluster,
-            "coords": coords if coords is not None else np.zeros((4, 3)).tolist()}
+    return {
+        "ring_state": {str(k): v for k, v in state.items()},
+        "rel_energy_kcal": energy,
+        "cluster_size": cluster,
+        "coords": coords if coords is not None else np.zeros((4, 3)).tolist(),
+    }
 
 
 def _spread_seeds():
@@ -56,8 +59,12 @@ def test_energy_rule_is_the_energy_ranking():
 
 def test_coverage_prefers_an_uncovered_system_state_over_a_lower_energy_duplicate():
     # System 1 stays in state 0 for the three cheapest seeds; only seed 3 moves it.
-    seeds = [_seed({0: 0, 1: 0}, 0.0), _seed({0: 1, 1: 0}, 1.0),
-             _seed({0: 2, 1: 0}, 2.0), _seed({0: 0, 1: 1}, 8.0)]
+    seeds = [
+        _seed({0: 0, 1: 0}, 0.0),
+        _seed({0: 1, 1: 0}, 1.0),
+        _seed({0: 2, 1: 0}, 2.0),
+        _seed({0: 0, 1: 1}, 8.0),
+    ]
     got = select_seeds(seeds, 2, "coverage")
     assert 3 in got, "coverage ignored the only seed covering system 1's second state"
     assert got != select_seeds(seeds, 2, "energy")

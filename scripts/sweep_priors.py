@@ -54,13 +54,19 @@ import sweep_common as sc  # noqa: E402
 # before it can trap the search at its mode -- helps, on the harder stopbench-hard
 # set (d=6..12, where the headroom is). All previous runs used the 0.9 default.
 # ---------------------------------------------------------------------------
-_BASE = ["--prior-max-concentration", "50", "--prior-background-weight", "0",
-         "--prior-exponent", "0.5"]
+_BASE = [
+    "--prior-max-concentration",
+    "50",
+    "--prior-background-weight",
+    "0",
+    "--prior-exponent",
+    "0.5",
+]
 CONFIGURATIONS = {
     "noprior": [],
-    "exp0.5_decay0.9": _BASE + ["--prior-decay", "0.9"],   # default decay, reference
-    "exp0.5_decay0.7": _BASE + ["--prior-decay", "0.7"],   # faster fade
-    "exp0.5_decay0.5": _BASE + ["--prior-decay", "0.5"],   # much faster fade
+    "exp0.5_decay0.9": _BASE + ["--prior-decay", "0.9"],  # default decay, reference
+    "exp0.5_decay0.7": _BASE + ["--prior-decay", "0.7"],  # faster fade
+    "exp0.5_decay0.5": _BASE + ["--prior-decay", "0.5"],  # much faster fade
 }
 
 BASELINE_LABEL = "noprior"
@@ -77,8 +83,9 @@ def build_configurations(priors_file: str) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the sweep")

@@ -55,9 +55,9 @@ PRIORS = "bouquet/data/gfn2_priors.json"  # bundled fitted 1D prior library; run
 # common to all four), so the only thing that differs is which collective moves fire.
 _PROD = ["--use-gradients", "--priors"]
 PROD_ARMS = {
-    "prod": list(_PROD),                                        # cat + PCA low-mode on auto
-    "prod_nocat": _PROD + ["--category-prob", "0"],             # low-mode only
-    "prod_nolm": _PROD + ["--lowmode-prob", "0"],               # category only
+    "prod": list(_PROD),  # cat + PCA low-mode on auto
+    "prod_nocat": _PROD + ["--category-prob", "0"],  # low-mode only
+    "prod_nolm": _PROD + ["--lowmode-prob", "0"],  # category only
     "prod_nocoll": _PROD + ["--category-prob", "0", "--lowmode-prob", "0"],  # plain BO
 }
 CONFIG_NAMES = ["base", "lm_pca", "lm_enm", "lmonly_enm", "cat", "cat_pca", *PROD_ARMS]
@@ -76,14 +76,19 @@ def build_configurations() -> dict:
         "lmonly_enm": PHASE_A + ["--lowmode-prob", "1.0"] + _WARMUP + ["--lowmode-kick-dir", "enm"],
         # Category-tied move in place of the PCA kick; prior loaded for grouping only
         # (--prior-exponent 0 turns off PiBO acquisition steering).
-        "cat": PHASE_A + ["--category-prob", "0.5", "--lowmode-prob", "0"] + _CAT_WARMUP
+        "cat": PHASE_A
+        + ["--category-prob", "0.5", "--lowmode-prob", "0"]
+        + _CAT_WARMUP
         + ["--priors", PRIORS, "--prior-exponent", "0"],
         # Both collective moves enabled: the dispatch tries the category move first, then
         # the PCA low-mode on steps it didn't fire -- so P(cat)=0.5, P(pca)=0.25,
         # P(standard)=0.25. Tests whether cat + PCA together beats either alone (the
         # category move exploits repeats; PCA covers the rest).
-        "cat_pca": PHASE_A + ["--category-prob", "0.5", "--lowmode-prob", "0.5"]
-        + _CAT_WARMUP + _WARMUP + ["--lowmode-kick-dir", "pca"]
+        "cat_pca": PHASE_A
+        + ["--category-prob", "0.5", "--lowmode-prob", "0.5"]
+        + _CAT_WARMUP
+        + _WARMUP
+        + ["--lowmode-kick-dir", "pca"]
         + ["--priors", PRIORS, "--prior-exponent", "0"],
         **{name: list(args) for name, args in PROD_ARMS.items()},
     }
@@ -91,5 +96,6 @@ def build_configurations() -> dict:
 
 if __name__ == "__main__":
     # Gradient Phase A needs energy == optimizer under --relax (single_surface).
-    sc.run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL,
-                     description=__doc__, single_surface=True)
+    sc.run_sweep_cli(
+        CONFIG_NAMES, build_configurations, BASELINE_LABEL, description=__doc__, single_surface=True
+    )

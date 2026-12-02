@@ -82,8 +82,7 @@ class TestClashPreScreen:
                 return np.ones(len(positions))
 
         det = _Detector()
-        state = _State(clash_feasibility=TorsionFeasibility(
-            TorsionGeometry(atoms, dihedrals), det))
+        state = _State(clash_feasibility=TorsionFeasibility(TorsionGeometry(atoms, dihedrals), det))
         anchor = atoms.copy()
         anchor.positions += 10.0  # distinguishable from the start structure
         assert not _collective_clash_reject(state, np.array([60.0]), anchor, dihedrals)
@@ -105,8 +104,7 @@ class TestClashPreScreen:
 class TestSpeciesGuardOnCollectiveResult:
     def test_rejects_a_collapsed_geometry_by_default(self, chain):
         _atoms, dihedrals, reference = chain
-        collapsed = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [0.8, 0.7, 0],
-                                             [1.4, 1.0, 0]])
+        collapsed = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [0.8, 0.7, 0], [1.4, 1.0, 0]])
         state = _State(required_bonds=reference)
         assert _collective_result(state, collapsed, -5.0, dihedrals) is None
         assert state.n_bond_forms == 1
@@ -133,10 +131,11 @@ class TestSpeciesGuardOnCollectiveResult:
     def test_bond_breaking_stays_opt_in(self, chain):
         """Matches the BO path: formation is default-on, breaking needs --retain-bonds."""
         atoms, dihedrals, reference = chain
-        broken = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [2.2, 1.3, 0],
-                                          [9.0, 9.0, 9.0]])
-        assert _collective_result(_State(required_bonds=reference), broken, -5.0,
-                                  dihedrals) is not None
+        broken = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [2.2, 1.3, 0], [9.0, 9.0, 9.0]])
+        assert (
+            _collective_result(_State(required_bonds=reference), broken, -5.0, dihedrals)
+            is not None
+        )
         state = _State(required_bonds=reference, check_bond_breaks=True)
         assert _collective_result(state, broken, -5.0, dihedrals) is None
         assert state.n_bond_breaks == 1
@@ -145,18 +144,19 @@ class TestSpeciesGuardOnCollectiveResult:
 class TestCalculatorResetOnCollectiveRejection:
     def test_resets_when_the_geometry_is_rejected(self, chain):
         _atoms, dihedrals, reference = chain
-        collapsed = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [0.8, 0.7, 0],
-                                             [1.4, 1.0, 0]])
+        collapsed = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [0.8, 0.7, 0], [1.4, 1.0, 0]])
         calc, relax = _SpyCalc(), _SpyCalc()
-        _collective_result(_State(required_bonds=reference), collapsed, -5.0,
-                           dihedrals, calc, relax)
+        _collective_result(
+            _State(required_bonds=reference), collapsed, -5.0, dihedrals, calc, relax
+        )
         assert calc.resets == 1 and relax.resets == 1
 
     def test_resets_on_a_failed_evaluation(self, chain):
         atoms, dihedrals, reference = chain
         calc = _SpyCalc()
-        _collective_result(_State(required_bonds=reference), atoms,
-                           RELAX_FAILURE_ENERGY_EV, dihedrals, calc)
+        _collective_result(
+            _State(required_bonds=reference), atoms, RELAX_FAILURE_ENERGY_EV, dihedrals, calc
+        )
         assert calc.resets == 1
 
     def test_does_not_reset_on_a_good_move(self, chain):
@@ -185,12 +185,11 @@ class TestEveryCollectiveMoveIsGuarded:
             assert "_collective_clash_reject" in src, f"{name} skips the clash screen"
             assert "_collective_result" in src, f"{name} skips the species guard"
 
-    def test_category_move_does_not_record_collapsed_energy_in_reduced_gp(
-        self, chain, monkeypatch
-    ):
+    def test_category_move_does_not_record_collapsed_energy_in_reduced_gp(self, chain, monkeypatch):
         """A species-guard-rejected collapse must record the failure sentinel in _cat_Y,
         not its bogus huge negative energy."""
         import torch
+
         from bouquet import solver_moves
 
         atoms, dihedrals, reference = chain

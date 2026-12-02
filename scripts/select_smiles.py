@@ -46,11 +46,23 @@ from pathlib import Path
 # stems sort after these (alphabetically). Order matters only for the recorded
 # `source`; dedup is by structure regardless.
 SOURCE_PRIORITY = [
-    "platinum-diverse", "platinum-500", "platinum-50", "platinum-10",
-    "zinc-leads", "zinc_random", "zinc-50", "zinc",
-    "cod-50", "cod-59k", "cod",
-    "ligand-expo", "wiki",
-    "foldamers", "huc-foldamer", "oligo-scan", "polyyne",
+    "platinum-diverse",
+    "platinum-500",
+    "platinum-50",
+    "platinum-10",
+    "zinc-leads",
+    "zinc_random",
+    "zinc-50",
+    "zinc",
+    "cod-50",
+    "cod-59k",
+    "cod",
+    "ligand-expo",
+    "wiki",
+    "foldamers",
+    "huc-foldamer",
+    "oligo-scan",
+    "polyyne",
 ]
 
 # Elements GFN2-xTB / GFN-FF handle well and that we want in the benchmark; a
@@ -58,10 +70,25 @@ SOURCE_PRIORITY = [
 DEFAULT_ELEMENTS = "H,B,C,N,O,F,Si,P,S,Cl,Se,Br,I"
 
 DESCRIPTOR_FIELDS = [
-    "raw_smiles", "name", "source", "inchikey", "parse_ok",
-    "d", "d_rdkit", "n_heavy", "n_atoms", "mw", "charge",
-    "n_hbd", "n_hba", "frac_aromatic", "n_rings", "max_ring_size",
-    "n_frags", "n_sym_classes", "elements",
+    "raw_smiles",
+    "name",
+    "source",
+    "inchikey",
+    "parse_ok",
+    "d",
+    "d_rdkit",
+    "n_heavy",
+    "n_atoms",
+    "mw",
+    "charge",
+    "n_hbd",
+    "n_hba",
+    "frac_aromatic",
+    "n_rings",
+    "max_ring_size",
+    "n_frags",
+    "n_sym_classes",
+    "elements",
 ]
 
 
@@ -134,26 +161,28 @@ def compute_descriptors(arg):
             inchikey = Chem.MolToInchiKey(mol)
         except Exception:
             inchikey = ""
-        row.update({
-            "inchikey": inchikey,
-            "parse_ok": 1,
-            "d": len(detect_dihedrals(molh)),          # Bouquet's definition
-            "d_rdkit": rdMolDescriptors.CalcNumRotatableBonds(mol),
-            "n_heavy": n_heavy,
-            "n_atoms": molh.GetNumAtoms(),
-            "mw": round(Descriptors.MolWt(mol), 2),
-            "charge": Chem.GetFormalCharge(mol),
-            "n_hbd": rdMolDescriptors.CalcNumHBD(mol),
-            "n_hba": rdMolDescriptors.CalcNumHBA(mol),
-            "frac_aromatic": round(
-                sum(a.GetIsAromatic() for a in heavy) / n_heavy, 3
-            ) if n_heavy else 0.0,
-            "n_rings": len(rings),
-            "max_ring_size": max((len(r) for r in rings), default=0),
-            "n_frags": len(Chem.GetMolFrags(mol)),
-            "n_sym_classes": len(set(ranks)),
-            "elements": "/".join(elements),
-        })
+        row.update(
+            {
+                "inchikey": inchikey,
+                "parse_ok": 1,
+                "d": len(detect_dihedrals(molh)),  # Bouquet's definition
+                "d_rdkit": rdMolDescriptors.CalcNumRotatableBonds(mol),
+                "n_heavy": n_heavy,
+                "n_atoms": molh.GetNumAtoms(),
+                "mw": round(Descriptors.MolWt(mol), 2),
+                "charge": Chem.GetFormalCharge(mol),
+                "n_hbd": rdMolDescriptors.CalcNumHBD(mol),
+                "n_hba": rdMolDescriptors.CalcNumHBA(mol),
+                "frac_aromatic": round(sum(a.GetIsAromatic() for a in heavy) / n_heavy, 3)
+                if n_heavy
+                else 0.0,
+                "n_rings": len(rings),
+                "max_ring_size": max((len(r) for r in rings), default=0),
+                "n_frags": len(Chem.GetMolFrags(mol)),
+                "n_sym_classes": len(set(ranks)),
+                "elements": "/".join(elements),
+            }
+        )
     except Exception:
         return row
     return row
@@ -183,9 +212,7 @@ def ingest(args):
         w = csv.DictWriter(out, fieldnames=DESCRIPTOR_FIELDS)
         if write_header:
             w.writeheader()
-        with ProcessPoolExecutor(
-            max_workers=args.workers, initializer=_init_worker
-        ) as ex:
+        with ProcessPoolExecutor(max_workers=args.workers, initializer=_init_worker) as ex:
             for row in ex.map(compute_descriptors, pairs, chunksize=200):
                 w.writerow(row)
                 n += 1
@@ -208,8 +235,17 @@ def select(args):
     df = pd.read_csv(args.descriptors)
     n0 = len(df)
     df = df[df.parse_ok == 1].copy()
-    for c in ["d", "d_rdkit", "n_heavy", "n_atoms", "charge", "n_rings",
-              "max_ring_size", "n_frags", "n_sym_classes"]:
+    for c in [
+        "d",
+        "d_rdkit",
+        "n_heavy",
+        "n_atoms",
+        "charge",
+        "n_rings",
+        "max_ring_size",
+        "n_frags",
+        "n_sym_classes",
+    ]:
         df[c] = pd.to_numeric(df[c], errors="coerce")
 
     # Dedup by structure (InChIKey); rows are already in source-priority order from
@@ -222,14 +258,16 @@ def select(args):
     n_before = len(df)
     df["n_sources"] = df.groupby("dedup_key")["source"].transform("nunique")
     df = df.drop_duplicates("dedup_key", keep="first")
-    print(f"Loaded {n0} rows; {n_before} parsed; {len(df)} unique structures "
-          f"({(df.n_sources > 1).sum()} appear in >1 source).")
+    print(
+        f"Loaded {n0} rows; {n_before} parsed; {len(df)} unique structures "
+        f"({(df.n_sources > 1).sum()} appear in >1 source)."
+    )
 
     # Exclude structures already chosen for a prior manifest (e.g. the calibration
     # set), so a held-out validation set is strictly disjoint by structure. Match on
     # dedup_key, falling back to inchikey/raw_smiles if an older manifest lacks it.
     excluded = set()
-    for ex in (args.exclude or []):
+    for ex in args.exclude or []:
         edf = pd.read_csv(ex)
         if "dedup_key" in edf.columns:
             keys = edf.dedup_key.astype(str)
@@ -242,8 +280,10 @@ def select(args):
     if excluded:
         n = len(df)
         df = df[~df.dedup_key.isin(excluded)]
-        print(f"Excluded {n - len(df)} structures present in "
-              f"{len(args.exclude)} prior manifest(s) ({len(excluded)} keys).")
+        print(
+            f"Excluded {n - len(df)} structures present in "
+            f"{len(args.exclude)} prior manifest(s) ({len(excluded)} keys)."
+        )
 
     allowed = set(args.allowed_elements.split(","))
 
@@ -252,9 +292,12 @@ def select(args):
 
     # Filters (each reported so the funnel is auditable).
     funnel = [("unique", len(df))]
-    df = df[df.n_frags <= 1]; funnel.append(("single-fragment", len(df)))
-    df = df[df.elements.map(elements_ok)]; funnel.append(("allowed-elements", len(df)))
-    df = df[df.n_heavy <= args.max_heavy]; funnel.append((f"<= {args.max_heavy} heavy", len(df)))
+    df = df[df.n_frags <= 1]
+    funnel.append(("single-fragment", len(df)))
+    df = df[df.elements.map(elements_ok)]
+    funnel.append(("allowed-elements", len(df)))
+    df = df[df.n_heavy <= args.max_heavy]
+    funnel.append((f"<= {args.max_heavy} heavy", len(df)))
     df = df[(df.d >= args.d_min) & (df.d <= args.d_max)]
     funnel.append((f"d in [{args.d_min},{args.d_max}]", len(df)))
     print("\nselection funnel:")
@@ -264,8 +307,9 @@ def select(args):
     # d-bin (right-closed width-`bin_width` bins on d).
     bw = args.bin_width
     df["d_bin"] = ((df.d - args.d_min) // bw) * bw + args.d_min
-    df["d_bin_label"] = df.d_bin.map(lambda b: f"{int(b)}-{int(b + bw - 1)}"
-                                     if bw > 1 else f"{int(b)}")
+    df["d_bin_label"] = df.d_bin.map(
+        lambda b: f"{int(b)}-{int(b + bw - 1)}" if bw > 1 else f"{int(b)}"
+    )
 
     if args.hist:
         _plot_d_hist_by_source(df, args.out_prefix)
@@ -275,7 +319,7 @@ def select(args):
     rng = np.random.default_rng(args.seed)
     picked = []
     print(f"\nstratified sample ({args.per_bin}/bin, width {bw}):")
-    for b, g in df.sort_values("d").groupby("d_bin"):
+    for _b, g in df.sort_values("d").groupby("d_bin"):
         take = _sample_bin(g, args.per_bin, rng)
         picked.append(take)
         flag = "" if len(take) == args.per_bin else "  (under-target)"
@@ -287,9 +331,9 @@ def select(args):
     # (argparse would read it as a flag after --name). mol_id encodes d for
     # readability; the original name + InChIKey stay in the CSV for provenance.
     manifest = manifest.rename(columns={"name": "orig_name"})
-    manifest.insert(0, "mol_id", [
-        f"{args.id_prefix}{i:03d}_d{int(d):02d}" for i, d in enumerate(manifest.d)
-    ])
+    manifest.insert(
+        0, "mol_id", [f"{args.id_prefix}{i:03d}_d{int(d):02d}" for i, d in enumerate(manifest.d)]
+    )
 
     smi_path = Path(f"{args.out_prefix}.smi")
     csv_path = Path(f"{args.out_prefix}.csv")
@@ -300,8 +344,10 @@ def select(args):
     print(f"\nWrote {len(manifest)} molecules -> {smi_path} and {csv_path}")
     under = [b for b, g in manifest.groupby("d_bin") if len(g) < args.per_bin]
     if under:
-        print(f"Under-target d-bins (top up with oligomers/foldamers): "
-              f"{', '.join(str(int(b)) for b in under)}")
+        print(
+            f"Under-target d-bins (top up with oligomers/foldamers): "
+            f"{', '.join(str(int(b)) for b in under)}"
+        )
 
 
 def _sample_bin(g, k, rng):
@@ -309,8 +355,10 @@ def _sample_bin(g, k, rng):
     single dominant source can't fill the bin."""
     if len(g) <= k:
         return g
-    by_source = {s: sub.sample(frac=1, random_state=int(rng.integers(1 << 31)))
-                 for s, sub in g.groupby("source")}
+    by_source = {
+        s: sub.sample(frac=1, random_state=int(rng.integers(1 << 31)))
+        for s, sub in g.groupby("source")
+    }
     order = sorted(by_source, key=lambda s: -len(by_source[s]))
     chosen, i = [], 0
     while len(chosen) < k and any(len(by_source[s]) > 0 for s in order):
@@ -320,11 +368,13 @@ def _sample_bin(g, k, rng):
             by_source[s] = by_source[s].iloc[1:]
         i += 1
     import pandas as pd
+
     return pd.DataFrame(chosen)
 
 
 def _plot_d_hist_by_source(df, out_prefix):
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
@@ -336,8 +386,13 @@ def _plot_d_hist_by_source(df, out_prefix):
     bottom = np.zeros(len(bins) - 1)
     for s in sources:
         counts, _ = np.histogram(df[df.source == s].d, bins=bins)
-        ax.bar(np.arange(0, dmax + 1), counts, bottom=bottom, width=0.9,
-               label=f"{s} ({len(df[df.source == s])})")
+        ax.bar(
+            np.arange(0, dmax + 1),
+            counts,
+            bottom=bottom,
+            width=0.9,
+            label=f"{s} ({len(df[df.source == s])})",
+        )
         bottom += counts
     ax.set_xlabel("d (Bouquet rotatable dihedrals)")
     ax.set_ylabel("unique molecules")
@@ -359,35 +414,56 @@ def main():
     sub = p.add_subparsers(dest="command", required=True)
 
     i = sub.add_parser("ingest", help="Parse sources + compute descriptors -> CSV")
-    i.add_argument("--inputs", nargs="*", default=None,
-                   help="Input .smi files (default: smiles/*.smi from the repo root)")
+    i.add_argument(
+        "--inputs",
+        nargs="*",
+        default=None,
+        help="Input .smi files (default: smiles/*.smi from the repo root)",
+    )
     i.add_argument("--output", default="descriptors.csv", help="Descriptor CSV path")
     i.add_argument("--workers", "-w", type=int, default=8)
-    i.add_argument("--resume", action="store_true",
-                   help="Skip raw SMILES already present in --output")
+    i.add_argument(
+        "--resume", action="store_true", help="Skip raw SMILES already present in --output"
+    )
     i.set_defaults(func=ingest)
 
     s = sub.add_parser("select", help="Dedup + filter + stratified sample -> manifest")
     s.add_argument("descriptors", help="Descriptor CSV from 'ingest'")
-    s.add_argument("--out-prefix", default="manifest",
-                   help="Output prefix: <prefix>.smi, <prefix>.csv, histogram PDF")
+    s.add_argument(
+        "--out-prefix",
+        default="manifest",
+        help="Output prefix: <prefix>.smi, <prefix>.csv, histogram PDF",
+    )
     s.add_argument("--per-bin", type=int, default=30, help="Target molecules per d-bin")
     s.add_argument("--bin-width", type=int, default=1, help="d-bin width (default 1)")
     s.add_argument("--d-min", type=int, default=1, help="Minimum d to include (default 1)")
     s.add_argument("--d-max", type=int, default=20, help="Maximum d to include (default 20)")
-    s.add_argument("--max-heavy", type=int, default=80,
-                   help="Drop molecules with more heavy atoms (xTB cost; default 80)")
-    s.add_argument("--allowed-elements", default=DEFAULT_ELEMENTS,
-                   help="Comma-separated element whitelist")
+    s.add_argument(
+        "--max-heavy",
+        type=int,
+        default=80,
+        help="Drop molecules with more heavy atoms (xTB cost; default 80)",
+    )
+    s.add_argument(
+        "--allowed-elements", default=DEFAULT_ELEMENTS, help="Comma-separated element whitelist"
+    )
     s.add_argument("--seed", type=int, default=42, help="Sampling RNG seed")
-    s.add_argument("--id-prefix", default="m",
-                   help="Prefix for generated mol_id (use a distinct one per set, "
-                   "e.g. 'v' for the validation set, so ids never collide if merged).")
-    s.add_argument("--exclude", nargs="*", default=None,
-                   help="Prior manifest CSV(s) whose molecules to exclude, so a "
-                   "held-out set is disjoint by structure (e.g. the calibration set).")
-    s.add_argument("--no-hist", dest="hist", action="store_false",
-                   help="Skip the per-source d-histogram PDF")
+    s.add_argument(
+        "--id-prefix",
+        default="m",
+        help="Prefix for generated mol_id (use a distinct one per set, "
+        "e.g. 'v' for the validation set, so ids never collide if merged).",
+    )
+    s.add_argument(
+        "--exclude",
+        nargs="*",
+        default=None,
+        help="Prior manifest CSV(s) whose molecules to exclude, so a "
+        "held-out set is disjoint by structure (e.g. the calibration set).",
+    )
+    s.add_argument(
+        "--no-hist", dest="hist", action="store_false", help="Skip the per-source d-histogram PDF"
+    )
     s.set_defaults(func=select)
 
     args = p.parse_args()

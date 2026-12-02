@@ -17,9 +17,10 @@ __lazy_modules__ = [
 import itertools
 import logging
 import time
-from dataclasses import dataclass, field, InitVar
+from collections.abc import Callable
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
-from typing import Callable, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -32,17 +33,18 @@ from bouquet.assess import (
     evaluate_energy_with_gradient,
     relax_structure,
 )
+from bouquet.clash import build_feasibility
 from bouquet.config import (
     ACQ_NUM_RESTARTS,
-    GRADIENT_MATRIX_CAP,
-    GRADIENT_WINDOW_MIN,
     ACQ_RAW_SAMPLES,
     DEFAULT_CERTIFICATE_BETAS,
     DEFAULT_GC_WARMUP,
-    DEFAULT_RELAXATION_STEPS,
     DEFAULT_PRIOR_DECAY,
     DEFAULT_PRIOR_EXPONENT,
     DEFAULT_PRIOR_EXPONENT_FLOOR,
+    DEFAULT_RELAXATION_STEPS,
+    GRADIENT_MATRIX_CAP,
+    GRADIENT_WINDOW_MIN,
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
@@ -56,10 +58,11 @@ from bouquet.io import (
     initialize_structure_log,
     save_structure,
 )
-from bouquet.clash import build_feasibility
 from bouquet.priors import DihedralPriorModule
 from bouquet.setup import (
-    DihedralInfo, bonds_broken, geometry_bond_set,
+    DihedralInfo,
+    bonds_broken,
+    geometry_bond_set,
 )
 
 if TYPE_CHECKING:
@@ -67,13 +70,28 @@ if TYPE_CHECKING:
 
 # The GP/acquisition, collective-move, and ensemble machinery split out of this
 # file. Imported here because the loop/orchestrator below call into them (plus a
-# minimal set of historical re-exports still imported via ``solver.*`` by tests).
-from bouquet.surrogate import (
-    _FEASIBLE_MAX_CHUNKS,
-    _fit_gradient_gp,
-    _periodic_covar_module,
-    _periods_deg_array,
-    _select_next_points_botorch,
+# minimal set of historical re-exports, marked `x as x`, still imported via
+# ``solver.*`` by tests).
+from bouquet.solver_ensemble import (
+    _build_selection_gp as _build_selection_gp,
+)
+from bouquet.solver_ensemble import (
+    _expand_ensemble_with_rotamers,
+    _perform_ensemble_exploration,
+    _perform_ensemble_relaxation,
+    tight_optimize_and_weight,
+)
+from bouquet.solver_ensemble import (
+    _fit_selection_gp_valid as _fit_selection_gp_valid,
+)
+from bouquet.solver_ensemble import (
+    _initial_basins as _initial_basins,
+)
+from bouquet.solver_ensemble import (
+    _max_posterior_sigma as _max_posterior_sigma,
+)
+from bouquet.solver_ensemble import (
+    _select_ensemble_candidates as _select_ensemble_candidates,
 )
 from bouquet.solver_moves import (
     _build_category_groups,
@@ -88,16 +106,16 @@ from bouquet.solver_moves import (
     rotamer_flip_moves,
     rotamer_flip_start,
 )
-from bouquet.solver_ensemble import (
-    _expand_ensemble_with_rotamers,
-    _build_selection_gp,
-    _fit_selection_gp_valid,
-    _initial_basins,
-    _max_posterior_sigma,
-    _perform_ensemble_exploration,
-    _perform_ensemble_relaxation,
-    _select_ensemble_candidates,
-    tight_optimize_and_weight,
+from bouquet.surrogate import (
+    _FEASIBLE_MAX_CHUNKS,
+    _periods_deg_array,
+    _select_next_points_botorch,
+)
+from bouquet.surrogate import (
+    _fit_gradient_gp as _fit_gradient_gp,
+)
+from bouquet.surrogate import (
+    _periodic_covar_module as _periodic_covar_module,
 )
 
 logger = logging.getLogger(__name__)
@@ -286,9 +304,7 @@ class OptimizationState:
         self._n = int(initial_coords.shape[0])
         self._coords_buf = initial_coords.clone()
         self._energies_buf = initial_energies.clone()
-        self._grads_buf = (
-            None if initial_gradients is None else initial_gradients.clone()
-        )
+        self._grads_buf = None if initial_gradients is None else initial_gradients.clone()
 
     @property
     def observed_coords(self) -> torch.Tensor:
@@ -352,9 +368,7 @@ class OptimizationState:
         """
         self.reserve(1)  # no-op after a phase-level reserve; safety net otherwise
         i = self._n
-        self._coords_buf[i] = torch.as_tensor(
-            coords, dtype=torch.float64, device=self.device
-        )
+        self._coords_buf[i] = torch.as_tensor(coords, dtype=torch.float64, device=self.device)
         self._energies_buf[i] = energy
         if self._grads_buf is not None:
             if gradient is None:
@@ -447,9 +461,7 @@ def _setup_initial_state(
     """
     if relax:
         logger.info("Initial relaxation")
-        _, init_atoms = relax_structure(
-            atoms, calc, relaxCalc, DEFAULT_RELAXATION_STEPS
-        )
+        _, init_atoms = relax_structure(atoms, calc, relaxCalc, DEFAULT_RELAXATION_STEPS)
         if out_dir is not None:
             save_structure(out_dir, init_atoms, "relaxed.xyz")
     else:
@@ -486,9 +498,7 @@ def _setup_initial_state(
         start_coords=start_coords,
         start_energy=start_energy,
         init_steps=0,
-        initial_coords=torch.tensor(
-            np.asarray([start_coords]), dtype=torch.float64, device=device
-        ),
+        initial_coords=torch.tensor(np.asarray([start_coords]), dtype=torch.float64, device=device),
         initial_energies=torch.tensor([0.0], dtype=torch.float64, device=device),
         # Start-point gradient (real dE/dtheta when use_gradients, else NaN),
         # index-aligned with the energy/coord tensors.
@@ -589,8 +599,7 @@ def plan_initial_points(
     # Weighted sampling from the peaks. With no peaked axes at all this degrades
     # to uniform-random guesses, so "peaks" still yields a spread of points.
     axis_weights = [
-        np.array([w for _v, w in candidates], dtype=float)
-        for _dims, candidates in axes
+        np.array([w for _v, w in candidates], dtype=float) for _dims, candidates in axes
     ]
     axis_weights = [w / w.sum() for w in axis_weights]
 
@@ -701,10 +710,14 @@ def _screen_initial_guesses(
         if len(kept) >= n_wanted:
             break
         shortfall = n_wanted - len(kept)
-        draw = rng.normal(
-            state.start_coords, width,
-            size=(shortfall * _INIT_RESAMPLE_OVERSAMPLE, guess_array.shape[1]),
-        ) % 360.0
+        draw = (
+            rng.normal(
+                state.start_coords,
+                width,
+                size=(shortfall * _INIT_RESAMPLE_OVERSAMPLE, guess_array.shape[1]),
+            )
+            % 360.0
+        )
         accepted = draw[feasible(draw)]
         if len(accepted):
             kept.extend(accepted[:shortfall])
@@ -713,8 +726,9 @@ def _screen_initial_guesses(
     n_rejected = n_wanted - int(keep.sum())
     kept = kept[:n_wanted]
     if n_rejected:
-        detail = (f" (resampled at {'/'.join(f'{w:g}' for w in widths_used)} deg)"
-                  if widths_used else "")
+        detail = (
+            f" (resampled at {'/'.join(f'{w:g}' for w in widths_used)} deg)" if widths_used else ""
+        )
         logger.info(
             f"Clash constraint: {n_rejected} of {n_wanted} initial guesses "
             f"({label}) were sterically infeasible; {len(kept) - int(keep.sum())} "
@@ -778,9 +792,7 @@ def _evaluate_initial_guesses(
         rng = np.random.default_rng(seed)
         guess_std = np.minimum(INITIAL_GUESS_STD, periods_deg / 2.0)
         guesses = list(
-            rng.normal(
-                state.start_coords, guess_std, size=(init_steps, len(dihedrals))
-            )
+            rng.normal(state.start_coords, guess_std, size=(init_steps, len(dihedrals)))
             % periods_deg
         )
         label = "random initial guess"
@@ -815,8 +827,7 @@ def _evaluate_initial_guesses(
         )
         rel_energy = energy - state.start_energy
         logger.info(
-            f"Evaluated {label} {i+1: >3}/{state.init_steps}. "
-            f"Energy-E0: {rel_energy:12.6f}"
+            f"Evaluated {label} {i + 1: >3}/{state.init_steps}. Energy-E0: {rel_energy:12.6f}"
         )
         state.append_observation(guess, rel_energy, cur_atoms, gradient)
         if state.add_entry is not None:
@@ -926,8 +937,11 @@ def _run_optimization_loop(
     if state.geom_log_path is not None and len(state.observed_energies):
         best_idx = state.observed_energies.argmin().item()
         _log_improvement_geometry(
-            state, state.observed_atoms[best_idx], "init_best",
-            n_calls=best_idx + 1, e_e0_eV=state.observed_energies[best_idx].item(),
+            state,
+            state.observed_atoms[best_idx],
+            "init_best",
+            n_calls=best_idx + 1,
+            e_e0_eV=state.observed_energies[best_idx].item(),
         )
 
     # The loop appends exactly one observation per step, so size the buffers once.
@@ -935,9 +949,7 @@ def _run_optimization_loop(
 
     loop_start = time.perf_counter()
     for step in range(n_steps):
-        step_uses_gradients = state.use_gradients and (
-            switch_at is None or step < switch_at
-        )
+        step_uses_gradients = state.use_gradients and (switch_at is None or step < switch_at)
         if switch_at is not None and state.use_gradients and step == switch_at:
             logger.info(
                 f"Switching to value-only GP after {switch_at} gradient-enhanced "
@@ -948,7 +960,11 @@ def _run_optimization_loop(
         # reuses the frozen hyperparameters and runs no Adam (see the schedule notes
         # above and _grad_gp_refit_decision).
         frozen_hypers, hyper_out = _grad_gp_refit_decision(
-            step, step_uses_gradients, schedule_active, dense_until, refit_every,
+            step,
+            step_uses_gradients,
+            schedule_active,
+            dense_until,
+            refit_every,
             state.grad_gp_hypers,
         )
 
@@ -984,9 +1000,7 @@ def _run_optimization_loop(
             and state.lowmode_rng.random() < state.lowmode_prob
         ):
             _t0 = time.perf_counter()
-            collective_result = _low_mode_move(
-                state, dihedrals, calc, relaxCalc, state.lowmode_rng
-            )
+            collective_result = _low_mode_move(state, dihedrals, calc, relaxCalc, state.lowmode_rng)
             t_collective += time.perf_counter() - _t0
             if collective_result is not None:
                 state.lowmode_count += 1
@@ -1000,18 +1014,17 @@ def _run_optimization_loop(
             # whole cost is the committed kick + UNCONSTRAINED relax (GFN2); record it
             # in its own t_collective bucket so the row is still logged. Previously
             # cert_out was None here, which dropped the row and hid this time entirely.
-            cert_out = ({"t_select": 0.0, "t_eval": 0.0, "t_collective": t_collective}
-                        if state.cert_log is not None else None)
+            cert_out = (
+                {"t_select": 0.0, "t_eval": 0.0, "t_collective": t_collective}
+                if state.cert_log is not None
+                else None
+            )
         else:
             # ---- standard BO step (or scheduled graph-subtree crossover) ----
             next_coords = None
             cert_out = {} if state.cert_log is not None else None
             _t0 = time.perf_counter()
-            if (
-                state.gc_every > 0
-                and step >= state.gc_warmup
-                and (step % state.gc_every == 0)
-            ):
+            if state.gc_every > 0 and step >= state.gc_warmup and (step % state.gc_every == 0):
                 next_coords = _propose_gc_crossover(state, dihedrals)
                 if next_coords is not None:
                     # No GP fit ran on a GC step, so cert_out keeps no posterior
@@ -1022,7 +1035,8 @@ def _run_optimization_loop(
                 # Time the two cost centers separately: GP fit/condition + acquisition
                 # optimization (t_select) vs the xTB energy evaluation + relaxation (t_eval).
                 next_coords = _select_next_points_botorch(
-                    state.observed_coords, state.observed_energies,
+                    state.observed_coords,
+                    state.observed_energies,
                     prior_module=state.prior_module,
                     prior_exponent=state.prior_exponent,
                     prior_exponent_floor=state.prior_exponent_floor,
@@ -1055,14 +1069,14 @@ def _run_optimization_loop(
             t_eval = time.perf_counter() - _t0
             if cert_out is not None:
                 cert_out["t_select"] = t_select  # GP + acquisition (or GC proposal)
-                cert_out["t_eval"] = t_eval      # xTB energy + relaxation
+                cert_out["t_eval"] = t_eval  # xTB energy + relaxation
                 # Any collective attempt(s) this step returned None (failed), so we fell
                 # through to the standard BO step. Their attempt time still elapsed, so
                 # record it (0.0 when no collective move was tried) to reconcile wall_s.
                 cert_out["t_collective"] = t_collective
         rel_energy = energy - state.start_energy
         logger.info(
-            f"Evaluated energy in step {step+1: >3}/{n_steps}. Energy-E0: {rel_energy:12.6f}"
+            f"Evaluated energy in step {step + 1: >3}/{n_steps}. Energy-E0: {rel_energy:12.6f}"
         )
 
         if rel_energy < state.observed_energies.min().item():
@@ -1074,8 +1088,11 @@ def _run_optimization_loop(
             # Geometry trail: this BO point is a new best-so-far. n_calls matches the
             # certificate row about to be logged (post-append observation count).
             _log_improvement_geometry(
-                state, cur_atoms, "improvement",
-                n_calls=len(state.observed_energies) + 1, e_e0_eV=rel_energy,
+                state,
+                cur_atoms,
+                "improvement",
+                n_calls=len(state.observed_energies) + 1,
+                e_e0_eV=rel_energy,
             )
 
         if state.add_entry is not None:
@@ -1153,9 +1170,7 @@ def _perform_final_relaxation(
     if near.numel():
         logger.info(f"Found low energy on step {near[0].item() - state.init_steps}")
     if good.numel():
-        logger.info(
-            f"Found first good energy on step {good[0].item() - state.init_steps}"
-        )
+        logger.info(f"Found first good energy on step {good[0].item() - state.init_steps}")
 
     # Seed from the actual best observation (aligned with best_idx/best_coords),
     # which may come from the initial point, a seeded conformer, a random guess,
@@ -1362,8 +1377,7 @@ def _rotamer_polish(
                 n_rejected += 1
                 _reset_calculators(calc, relaxCalc)
                 logger.info(
-                    f"Rotamer polish: rotor {k} {offset:+.0f} deg changed "
-                    f"connectivity; discarding."
+                    f"Rotamer polish: rotor {k} {offset:+.0f} deg changed connectivity; discarding."
                 )
                 continue
             if energy < best_energy - min_gain:
@@ -1483,7 +1497,9 @@ def run_optimization(
         if return_ensemble and ensemble_seed_geometries:
             ensemble = tight_optimize_and_weight(
                 [best_atoms] + list(ensemble_seed_geometries),
-                calc, relaxCalc, start_energy=energy,
+                calc,
+                relaxCalc,
+                start_energy=energy,
             )
             if ensemble:
                 # ensemble[0] is the lowest-energy pucker; adopt it as the best.
@@ -1509,9 +1525,7 @@ def run_optimization(
             geom_log_path = Path(opts.geom_log_path)
             geom_log_path.parent.mkdir(parents=True, exist_ok=True)
             geom_log_path.open("w").close()
-            append_xyz_frame(
-                geom_log_path, best_atoms, "n_calls=1 e_e0_eV=0.000000 kind=final"
-            )
+            append_xyz_frame(geom_log_path, best_atoms, "n_calls=1 e_e0_eV=0.000000 kind=final")
         if return_ensemble:
             # Singleton fallback when no seeds were supplied (or all seeds failed).
             return best_atoms, ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
@@ -1529,11 +1543,10 @@ def run_optimization(
         category_assignments = getattr(prior_module, "univariate_assignments", None)
     category_groups = (
         _build_category_groups(category_assignments, n_dihedrals)
-        if category_assignments is not None else None
+        if category_assignments is not None
+        else None
     )
-    category_prob = opts.resolve_category_prob(
-        n_dihedrals, category_groups, relax=relax
-    )
+    category_prob = opts.resolve_category_prob(n_dihedrals, category_groups, relax=relax)
 
     # A low-mode move is a kick followed by a constrained + UNCONSTRAINED relaxation
     # (see _low_mode_move); it is meaningless without relaxation and would silently
@@ -1569,7 +1582,12 @@ def run_optimization(
 
     # Setup initial state (relaxation, starting point, logging)
     state = _setup_initial_state(
-        atoms, dihedrals, calc, relaxCalc, relax, out_dir,
+        atoms,
+        dihedrals,
+        calc,
+        relaxCalc,
+        relax,
+        out_dir,
         use_gradients=opts.use_gradients,
         structure_log_path=opts.structure_log_path,
     )
@@ -1604,7 +1622,9 @@ def run_optimization(
     # that don't supply one simply search the unconstrained box.
     if opts.clash_constraint and mol is not None:
         state.clash_feasibility = build_feasibility(
-            state.start_atoms, mol, dihedrals,
+            state.start_atoms,
+            mol,
+            dihedrals,
             threshold=opts.clash_threshold,
             exclude_hbonds=opts.clash_exclude_hbonds,
         )
@@ -1659,14 +1679,19 @@ def run_optimization(
 
     # Evaluate initial guesses (conformers, prior peaks, or random)
     _evaluate_initial_guesses(
-        state, dihedrals, calc, relaxCalc, relax, init_steps, seed,
-        initial_conformers, initial_dihedrals,
+        state,
+        dihedrals,
+        calc,
+        relaxCalc,
+        relax,
+        init_steps,
+        seed,
+        initial_conformers,
+        initial_dihedrals,
     )
 
     # Run Bayesian optimization loop
-    _run_optimization_loop(
-        state, n_steps, dihedrals, calc, relaxCalc, relax, out_dir, seed=seed
-    )
+    _run_optimization_loop(state, n_steps, dihedrals, calc, relaxCalc, relax, out_dir, seed=seed)
 
     if state.n_bond_forms:
         logger.info(
@@ -1675,8 +1700,7 @@ def run_optimization(
         )
     if state.n_bond_breaks:
         logger.info(
-            f"--retain-bonds: rejected {state.n_bond_breaks} evaluation(s) that "
-            f"broke a bond."
+            f"--retain-bonds: rejected {state.n_bond_breaks} evaluation(s) that broke a bond."
         )
     if state.n_collective_clash_rejects:
         logger.info(
@@ -1712,27 +1736,24 @@ def run_optimization(
         # keeps the historical passive-harvest behavior). Enriches `state` with
         # newly discovered basins before the harvest reads it.
         if opts.ensemble_steps != 0:
-            _perform_ensemble_exploration(
-                state, dihedrals, calc, relaxCalc, relax, opts, seed=seed
-            )
+            _perform_ensemble_exploration(state, dihedrals, calc, relaxCalc, relax, opts, seed=seed)
         # Select and tightly optimize the low-energy ensemble. The best member
         # is the lowest-energy conformer; fall back to single-best relaxation if
         # the ensemble comes back empty (e.g. all evaluations failed).
         ensemble = _perform_ensemble_relaxation(
-            state, dihedrals, calc, relaxCalc,
+            state,
+            dihedrals,
+            calc,
+            relaxCalc,
             extra_candidates=ensemble_seed_geometries,
             graft_candidates=ring_grafts or None,
             # Same guard as _evaluate_ring_grafts on the single-best path.
-            graft_validator=(
-                make_graft_validator(mol, state.start_atoms) if ring_grafts else None
-            ),
+            graft_validator=(make_graft_validator(mol, state.start_atoms) if ring_grafts else None),
         )
         # Rotamer polish, ensemble flavour: rotor-flip minima of the lowest members
         # join the ensemble (and can replace its minimum).
         if ensemble and opts.rotamer_polish:
-            ensemble = _expand_ensemble_with_rotamers(
-                ensemble, state, dihedrals, calc, relaxCalc
-            )
+            ensemble = _expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, relaxCalc)
         if ensemble:
             best_atoms, best_e_e0, _weight = ensemble[0]
         else:

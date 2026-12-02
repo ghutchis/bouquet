@@ -74,7 +74,8 @@ from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crest_wins_diagnosis as C  # noqa: E402  (ring_rmsd, flexible_ring_atoms, _read_reference_min)
-import reference as ref           # noqa: E402  (_gfnff_calc, _optimize)
+import reference as ref  # noqa: E402  (_gfnff_calc, _optimize)
+
 from bouquet.rings.select import RULES, select_seeds  # noqa: E402
 
 # Both thresholds are reported; see the module docstring.
@@ -95,7 +96,7 @@ def ring_class(mol) -> str:
     if not flex:
         return "NO_FLEX_RING"
     maxsize = max(len(r) for r in flex)
-    pairs = [(a, b) for i, a in enumerate(rings) for b in rings[i + 1:]]
+    pairs = [(a, b) for i, a in enumerate(rings) for b in rings[i + 1 :]]
     if maxsize >= 10:
         return "MACROCYCLE"
     if any(len(a & b) > 2 for a, b in pairs):
@@ -122,8 +123,10 @@ def _score_pool(candidates, crest_min, ring_idx, calc, charge, gfn2_cap):
 
     if not candidates:
         return float("inf"), float("inf"), -1
-    screened = sorted(((C.ring_rmsd(c, crest_min, ring_idx), i) for i, c in enumerate(candidates)),
-                      key=lambda t: t[0])
+    screened = sorted(
+        ((C.ring_rmsd(c, crest_min, ring_idx), i) for i, c in enumerate(candidates)),
+        key=lambda t: t[0],
+    )
     mult = default_multiplicity(candidates[0], charge)
     best_gfn2, best_idx = float("inf"), -1
     for _r, i in screened[:gfn2_cap]:
@@ -145,6 +148,7 @@ def _mtd_seeds(task):
     the metadynamics again -- the sweep's expensive half.
     """
     from rdkit import Chem
+
     from bouquet.rings.mtd import RingMTDConfig, run_ring_mtd
     from bouquet.rings.seeds import read_seeds, write_seeds
 
@@ -152,17 +156,26 @@ def _mtd_seeds(task):
     if cache is not None and cache.exists():
         s = read_seeds(cache)
         d = s.data["diagnostics"]
-        meta = {"n_seeds": len(s.seeds), "wall_s": s.data["method"].get("wall_seconds"),
-                "select": lambda k, rule, _s=s: select_seeds(_s.seeds, k, rule, _s.ring_idx),
-                "cached": True, "stereo_reject_rate": d.get("stereo_reject_rate"),
-                "k_hill_final": d.get("k_hill_final"),
-                "bias_rounds": len(d.get("bias_rounds") or []),
-                "n_ring_systems": len(s.data["ring_systems"])}
+        meta = {
+            "n_seeds": len(s.seeds),
+            "wall_s": s.data["method"].get("wall_seconds"),
+            "select": lambda k, rule, _s=s: select_seeds(_s.seeds, k, rule, _s.ring_idx),
+            "cached": True,
+            "stereo_reject_rate": d.get("stereo_reject_rate"),
+            "k_hill_final": d.get("k_hill_final"),
+            "bias_rounds": len(d.get("bias_rounds") or []),
+            "n_ring_systems": len(s.data["ring_systems"]),
+        }
         return s.conformers(), meta
 
     mol = Chem.MolFromSmiles(task["smiles"])
-    cfg = RingMTDConfig(engine=task["mtd_engine"], t_run_ps=task["t_run_ps"],
-                        n_walkers=task["walkers"], n_processes=1, seed=task["seed"])
+    cfg = RingMTDConfig(
+        engine=task["mtd_engine"],
+        t_run_ps=task["t_run_ps"],
+        n_walkers=task["walkers"],
+        n_processes=1,
+        seed=task["seed"],
+    )
     t0 = time.time()
     result = run_ring_mtd(mol, cfg)
     wall = time.time() - t0
@@ -170,17 +183,30 @@ def _mtd_seeds(task):
         cache.parent.mkdir(parents=True, exist_ok=True)
         write_seeds(cache, mol, result.systems, result, cfg, wall_seconds=wall)
     ring_idx = sorted({int(i) for sysm in result.systems for i in sysm.ring_idx})
-    meta = {"n_seeds": len(result.seeds), "wall_s": round(wall, 1), "cached": False,
-            "select": lambda k, rule, _r=result, _ri=ring_idx: select_seeds(
-                [{"ring_state": s.ring_state, "rel_energy_kcal": s.rel_energy_kcal,
-                  "cluster_size": s.cluster_size,
-                  "coords": s.atoms.get_positions().tolist()} for s in _r.seeds],
-                k, rule, _ri),
-            "stereo_reject_rate": result.diagnostics.get("stereo_reject_rate"),
-            "n_ring_systems": result.diagnostics.get("n_ring_systems"),
-            "k_hill_final": result.diagnostics.get("k_hill_final"),
-            "bias_rounds": len(result.diagnostics.get("bias_rounds") or []),
-            "skipped": result.diagnostics.get("skipped")}
+    meta = {
+        "n_seeds": len(result.seeds),
+        "wall_s": round(wall, 1),
+        "cached": False,
+        "select": lambda k, rule, _r=result, _ri=ring_idx: select_seeds(
+            [
+                {
+                    "ring_state": s.ring_state,
+                    "rel_energy_kcal": s.rel_energy_kcal,
+                    "cluster_size": s.cluster_size,
+                    "coords": s.atoms.get_positions().tolist(),
+                }
+                for s in _r.seeds
+            ],
+            k,
+            rule,
+            _ri,
+        ),
+        "stereo_reject_rate": result.diagnostics.get("stereo_reject_rate"),
+        "n_ring_systems": result.diagnostics.get("n_ring_systems"),
+        "k_hill_final": result.diagnostics.get("k_hill_final"),
+        "bias_rounds": len(result.diagnostics.get("bias_rounds") or []),
+        "skipped": result.diagnostics.get("skipped"),
+    }
     # Seeds come out ranked by energy already (harvest.rank_and_window), so list position
     # IS the energy rank the --seed-budget truncation would apply.
     return [s.atoms for s in result.seeds], meta
@@ -193,6 +219,7 @@ def bench(task: dict) -> dict:
         os.environ[var] = "1"
 
     from rdkit import Chem
+
     from bouquet.setup import get_initial_candidates
 
     mid = task["mol_id"]
@@ -203,8 +230,12 @@ def bench(task: dict) -> dict:
         charge = Chem.GetFormalCharge(mol)
         ring_idx = C.flexible_ring_atoms(molh)
         crest_min = C._read_reference_min(task["ref_xyz"])
-        row.update(ring_class=ring_class(mol), n_flex_ring_atoms=len(ring_idx),
-                   crest_wins=task["crest_wins"], gap_kcal=task["gap_kcal"])
+        row.update(
+            ring_class=ring_class(mol),
+            n_flex_ring_atoms=len(ring_idx),
+            crest_wins=task["crest_wins"],
+            gap_kcal=task["gap_kcal"],
+        )
         if not ring_idx or crest_min is None:
             row["note"] = "no flexible ring / no reference min"
             return row
@@ -214,33 +245,41 @@ def bench(task: dict) -> dict:
         # -- arm 1: production ETKDG pool (what bouquet starts from today) ----------
         etkdg = []
         for s in range(1, task["run_seeds"] + 1):
-            cands, _m = get_initial_candidates(task["smiles"], seed=s,
-                                               max_confs=task["cap_confs"])
+            cands, _m = get_initial_candidates(task["smiles"], seed=s, max_confs=task["cap_confs"])
             etkdg += list(cands)
-        e_raw, e_gfn2, _ = _score_pool(etkdg, crest_min, ring_idx, calc, charge,
-                                       task["gfn2_cap"])
-        row.update(etkdg_n=len(etkdg), etkdg_min_ring_irmsd_raw=round(e_raw, 4),
-                   etkdg_min_ring_irmsd_gfn2=round(e_gfn2, 4),
-                   etkdg_hit_125=bool(e_gfn2 < TOL_STRICT),
-                   etkdg_hit_250=bool(e_gfn2 < TOL_LOOSE))
+        e_raw, e_gfn2, _ = _score_pool(etkdg, crest_min, ring_idx, calc, charge, task["gfn2_cap"])
+        row.update(
+            etkdg_n=len(etkdg),
+            etkdg_min_ring_irmsd_raw=round(e_raw, 4),
+            etkdg_min_ring_irmsd_gfn2=round(e_gfn2, 4),
+            etkdg_hit_125=bool(e_gfn2 < TOL_STRICT),
+            etkdg_hit_250=bool(e_gfn2 < TOL_LOOSE),
+        )
 
         # -- arm 2: ring-MTD seeds --------------------------------------------------
         seeds, meta = _mtd_seeds(task)
-        row.update(mtd_n_seeds=meta["n_seeds"], mtd_wall_s=meta["wall_s"],
-                   mtd_cached=meta["cached"], mtd_n_ring_systems=meta.get("n_ring_systems"),
-                   mtd_stereo_reject_rate=meta.get("stereo_reject_rate"),
-                   mtd_k_hill_final=meta.get("k_hill_final"),
-                   mtd_bias_rounds=meta.get("bias_rounds"))
+        row.update(
+            mtd_n_seeds=meta["n_seeds"],
+            mtd_wall_s=meta["wall_s"],
+            mtd_cached=meta["cached"],
+            mtd_n_ring_systems=meta.get("n_ring_systems"),
+            mtd_stereo_reject_rate=meta.get("stereo_reject_rate"),
+            mtd_k_hill_final=meta.get("k_hill_final"),
+            mtd_bias_rounds=meta.get("bias_rounds"),
+        )
         if not seeds:
             row["note"] = f"no MTD seeds ({meta.get('skipped') or 'empty harvest'})"
             return row
-        m_raw, m_gfn2, m_idx = _score_pool(seeds, crest_min, ring_idx, calc, charge,
-                                           task["gfn2_cap"])
-        row.update(mtd_min_ring_irmsd_raw=round(m_raw, 4),
-                   mtd_min_ring_irmsd_gfn2=round(m_gfn2, 4),
-                   mtd_hit_125=bool(m_gfn2 < TOL_STRICT),
-                   mtd_hit_250=bool(m_gfn2 < TOL_LOOSE),
-                   mtd_hit_rank=m_idx)
+        m_raw, m_gfn2, m_idx = _score_pool(
+            seeds, crest_min, ring_idx, calc, charge, task["gfn2_cap"]
+        )
+        row.update(
+            mtd_min_ring_irmsd_raw=round(m_raw, 4),
+            mtd_min_ring_irmsd_gfn2=round(m_gfn2, 4),
+            mtd_hit_125=bool(m_gfn2 < TOL_STRICT),
+            mtd_hit_250=bool(m_gfn2 < TOL_LOOSE),
+            mtd_hit_rank=m_idx,
+        )
 
         # -- arm 3: the same seeds under a deliverable budget -----------------------
         # What bouquet would actually start from: the first k under the selection rule. A
@@ -250,28 +289,53 @@ def bench(task: dict) -> dict:
         k, rule = task["seed_budget"], task["select_rule"]
         kept = set(meta["select"](k, rule)) if meta.get("select") else set(range(k))
         in_budget = m_idx in kept
-        row.update(mtd_budget_k=k, mtd_select_rule=rule,
-                   mtd_budget_hit_125=bool(in_budget and m_gfn2 < TOL_STRICT),
-                   mtd_budget_hit_250=bool(in_budget and m_gfn2 < TOL_LOOSE))
+        row.update(
+            mtd_budget_k=k,
+            mtd_select_rule=rule,
+            mtd_budget_hit_125=bool(in_budget and m_gfn2 < TOL_STRICT),
+            mtd_budget_hit_250=bool(in_budget and m_gfn2 < TOL_LOOSE),
+        )
     except Exception as e:  # one bad molecule must not sink the sweep
         row["note"] = f"error: {e!r}"
     return row
 
 
-COLS = ["mol_id", "d", "ring_class", "n_flex_ring_atoms", "crest_wins", "gap_kcal",
-        "etkdg_n", "etkdg_min_ring_irmsd_raw", "etkdg_min_ring_irmsd_gfn2",
-        "etkdg_hit_125", "etkdg_hit_250",
-        "mtd_n_seeds", "mtd_n_ring_systems", "mtd_wall_s", "mtd_cached",
-        "mtd_stereo_reject_rate", "mtd_k_hill_final", "mtd_bias_rounds",
-        "mtd_min_ring_irmsd_raw", "mtd_min_ring_irmsd_gfn2",
-        "mtd_hit_125", "mtd_hit_250", "mtd_hit_rank",
-        "mtd_budget_k", "mtd_select_rule", "mtd_budget_hit_125", "mtd_budget_hit_250",
-        "note"]
+COLS = [
+    "mol_id",
+    "d",
+    "ring_class",
+    "n_flex_ring_atoms",
+    "crest_wins",
+    "gap_kcal",
+    "etkdg_n",
+    "etkdg_min_ring_irmsd_raw",
+    "etkdg_min_ring_irmsd_gfn2",
+    "etkdg_hit_125",
+    "etkdg_hit_250",
+    "mtd_n_seeds",
+    "mtd_n_ring_systems",
+    "mtd_wall_s",
+    "mtd_cached",
+    "mtd_stereo_reject_rate",
+    "mtd_k_hill_final",
+    "mtd_bias_rounds",
+    "mtd_min_ring_irmsd_raw",
+    "mtd_min_ring_irmsd_gfn2",
+    "mtd_hit_125",
+    "mtd_hit_250",
+    "mtd_hit_rank",
+    "mtd_budget_k",
+    "mtd_select_rule",
+    "mtd_budget_hit_125",
+    "mtd_budget_hit_250",
+    "note",
+]
 
 
 def summarize(rows) -> None:
     """Per-class recall table: the MTD only earns its cost where it beats ETKDG."""
     import collections
+
     agg = collections.defaultdict(lambda: collections.Counter())
     for r in rows:
         cls = r.get("ring_class")
@@ -279,64 +343,119 @@ def summarize(rows) -> None:
             continue
         a = agg[cls]
         a["n"] += 1
-        for key in ("etkdg_hit_125", "etkdg_hit_250", "mtd_hit_125", "mtd_hit_250",
-                    "mtd_budget_hit_125", "mtd_budget_hit_250"):
+        for key in (
+            "etkdg_hit_125",
+            "etkdg_hit_250",
+            "mtd_hit_125",
+            "mtd_hit_250",
+            "mtd_budget_hit_125",
+            "mtd_budget_hit_250",
+        ):
             a[key] += bool(r.get(key))
         a["wall"] += r.get("mtd_wall_s") or 0
         a["seeds"] += r.get("mtd_n_seeds") or 0
-    print(f"\n{'class':<14} {'n':>3} {'etkdg@.125':>11} {'mtd@.125':>9} {'mtd@.25':>8} "
-          f"{'budget@.125':>12} {'med_seeds':>10} {'mean_wall_s':>12}")
+    print(
+        f"\n{'class':<14} {'n':>3} {'etkdg@.125':>11} {'mtd@.125':>9} {'mtd@.25':>8} "
+        f"{'budget@.125':>12} {'med_seeds':>10} {'mean_wall_s':>12}"
+    )
     for cls, a in sorted(agg.items(), key=lambda kv: -kv[1]["n"]):
         n = a["n"]
-        print(f"{cls:<14} {n:>3} {a['etkdg_hit_125']:>6}/{n:<4} {a['mtd_hit_125']:>4}/{n:<4} "
-              f"{a['mtd_hit_250']:>3}/{n:<4} {a['mtd_budget_hit_125']:>7}/{n:<4} "
-              f"{a['seeds']/n:>10.1f} {a['wall']/n:>12.0f}")
+        print(
+            f"{cls:<14} {n:>3} {a['etkdg_hit_125']:>6}/{n:<4} {a['mtd_hit_125']:>4}/{n:<4} "
+            f"{a['mtd_hit_250']:>3}/{n:<4} {a['mtd_budget_hit_125']:>7}/{n:<4} "
+            f"{a['seeds'] / n:>10.1f} {a['wall'] / n:>12.0f}"
+        )
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--reference-dir", type=Path, required=True)
     ap.add_argument("--manifest", type=Path, required=True)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--mols", help="comma-separated mol_id list")
-    g.add_argument("--all-flexible", action="store_true",
-                   help="every manifest molecule with a flexible ring and a CREST reference")
-    ap.add_argument("--crest-wins", type=Path, default=None,
-                    help="crest_wins.csv; annotates rows with gap_kcal / crest_wins")
-    ap.add_argument("--wins-only", action="store_true",
-                    help="restrict --all-flexible to the CREST-wins subset")
+    g.add_argument(
+        "--all-flexible",
+        action="store_true",
+        help="every manifest molecule with a flexible ring and a CREST reference",
+    )
+    ap.add_argument(
+        "--crest-wins",
+        type=Path,
+        default=None,
+        help="crest_wins.csv; annotates rows with gap_kcal / crest_wins",
+    )
+    ap.add_argument(
+        "--wins-only", action="store_true", help="restrict --all-flexible to the CREST-wins subset"
+    )
     ap.add_argument("--method", default="gfn2", help="scoring/relaxation surface (default gfn2)")
     ap.add_argument("--mtd-engine", default="gfnff", help="MTD walker engine (default gfnff)")
     ap.add_argument("--t-run-ps", type=float, default=20.0)
     ap.add_argument("--walkers", type=int, default=4)
-    ap.add_argument("--seed-budget", type=int, default=8,
-                    help="seeds bouquet would actually start from (default 8)")
-    ap.add_argument("--select-rule", default="energy", choices=list(RULES),
-                    help="rule choosing which seeds fall inside --seed-budget (default "
-                         "hybrid). mtd_hit_rank stays the ENERGY rank, so the other rules "
-                         "remain scorable offline via scripts/ring_seed_selection.py")
+    ap.add_argument(
+        "--seed-budget",
+        type=int,
+        default=8,
+        help="seeds bouquet would actually start from (default 8)",
+    )
+    ap.add_argument(
+        "--select-rule",
+        default="energy",
+        choices=list(RULES),
+        help="rule choosing which seeds fall inside --seed-budget (default "
+        "hybrid). mtd_hit_rank stays the ENERGY rank, so the other rules "
+        "remain scorable offline via scripts/ring_seed_selection.py",
+    )
     ap.add_argument("--run-seeds", type=int, default=3, help="ETKDG arm: bouquet run seeds")
-    ap.add_argument("--cap-confs", type=int, default=16,
-                    help="ETKDG arm: embeddings per seed (default 16 = production cap)")
-    ap.add_argument("--gfn2-cap", type=int, default=12,
-                    help="GFN2-relax this many ring-closest candidates per arm")
-    ap.add_argument("--seeds-dir", type=Path, default=None,
-                    help="cache dir for ring-seed JSON (reused instead of re-running the MTD)")
+    ap.add_argument(
+        "--cap-confs",
+        type=int,
+        default=16,
+        help="ETKDG arm: embeddings per seed (default 16 = production cap)",
+    )
+    ap.add_argument(
+        "--gfn2-cap",
+        type=int,
+        default=12,
+        help="GFN2-relax this many ring-closest candidates per arm",
+    )
+    ap.add_argument(
+        "--seeds-dir",
+        type=Path,
+        default=None,
+        help="cache dir for ring-seed JSON (reused instead of re-running the MTD)",
+    )
     ap.add_argument("--seed", type=int, default=0xC0FFEE)
-    ap.add_argument("--workers", type=int, default=2,
-                    help="molecule-level parallelism. Each worker runs xtb pinned to one "
-                         "thread; on a laptop stay well under the core count (default 2)")
-    ap.add_argument("--shard", type=int, default=0,
-                    help="run only molecules with (index %% --nshards) == --shard")
-    ap.add_argument("--nshards", type=int, default=1,
-                    help="split the selection into N interleaved shards (SLURM array axis)")
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=2,
+        help="molecule-level parallelism. Each worker runs xtb pinned to one "
+        "thread; on a laptop stay well under the core count (default 2)",
+    )
+    ap.add_argument(
+        "--shard",
+        type=int,
+        default=0,
+        help="run only molecules with (index %% --nshards) == --shard",
+    )
+    ap.add_argument(
+        "--nshards",
+        type=int,
+        default=1,
+        help="split the selection into N interleaved shards (SLURM array axis)",
+    )
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if not 0 <= args.shard < args.nshards:
         ap.error(f"--shard must be in [0, {args.nshards}), got {args.shard}")
-    for name, val in (("--walkers", args.walkers), ("--gfn2-cap", args.gfn2_cap),
-                      ("--workers", args.workers), ("--seed-budget", args.seed_budget)):
+    for name, val in (
+        ("--walkers", args.walkers),
+        ("--gfn2-cap", args.gfn2_cap),
+        ("--workers", args.workers),
+        ("--seed-budget", args.seed_budget),
+    ):
         if val <= 0:
             ap.error(f"{name} must be positive, got {val}")
 
@@ -353,7 +472,8 @@ def main() -> None:
     tasks = []
     for mid in ids:
         if mid not in man.index:
-            print(f"  {mid}: not in manifest, skipping"); continue
+            print(f"  {mid}: not in manifest, skipping")
+            continue
         ref_xyz = args.reference_dir / f"{mid}.xyz"
         if not ref_xyz.exists():
             continue  # no CREST reference -> nothing to score against
@@ -364,17 +484,27 @@ def main() -> None:
         if args.wins_only and mid not in wins:
             continue
         w = wins.get(mid)
-        tasks.append({"mol_id": mid, "smiles": smiles,
-                      "d": int(man.loc[mid, "d"]) if "d" in man.columns else None,
-                      "ref_xyz": str(ref_xyz), "method": args.method,
-                      "mtd_engine": args.mtd_engine, "t_run_ps": args.t_run_ps,
-                      "walkers": args.walkers, "seed_budget": args.seed_budget,
-                      "run_seeds": args.run_seeds, "cap_confs": args.cap_confs,
-                      "gfn2_cap": args.gfn2_cap, "seed": args.seed,
-                      "select_rule": args.select_rule,
-                      "seeds_dir": str(args.seeds_dir) if args.seeds_dir else None,
-                      "crest_wins": bool(w),
-                      "gap_kcal": float(w["gap_kcal"]) if w else None})
+        tasks.append(
+            {
+                "mol_id": mid,
+                "smiles": smiles,
+                "d": int(man.loc[mid, "d"]) if "d" in man.columns else None,
+                "ref_xyz": str(ref_xyz),
+                "method": args.method,
+                "mtd_engine": args.mtd_engine,
+                "t_run_ps": args.t_run_ps,
+                "walkers": args.walkers,
+                "seed_budget": args.seed_budget,
+                "run_seeds": args.run_seeds,
+                "cap_confs": args.cap_confs,
+                "gfn2_cap": args.gfn2_cap,
+                "seed": args.seed,
+                "select_rule": args.select_rule,
+                "seeds_dir": str(args.seeds_dir) if args.seeds_dir else None,
+                "crest_wins": bool(w),
+                "gap_kcal": float(w["gap_kcal"]) if w else None,
+            }
+        )
 
     # Interleaved sharding (molecule i -> shard i mod N) keeps every shard's ring-class and
     # size mix representative, so no array task is systematically the expensive one.
@@ -382,24 +512,29 @@ def main() -> None:
         tasks = [t for i, t in enumerate(tasks) if i % args.nshards == args.shard]
         print(f"shard {args.shard}/{args.nshards}: {len(tasks)} molecule(s)")
 
-    print(f"Ring-MTD bench on {len(tasks)} molecule(s): ETKDG({args.run_seeds}x{args.cap_confs}) "
-          f"vs MTD({args.walkers} walkers x {args.t_run_ps} ps, {args.mtd_engine}), "
-          f"scored on {args.method}")
+    print(
+        f"Ring-MTD bench on {len(tasks)} molecule(s): ETKDG({args.run_seeds}x{args.cap_confs}) "
+        f"vs MTD({args.walkers} walkers x {args.t_run_ps} ps, {args.mtd_engine}), "
+        f"scored on {args.method}"
+    )
 
     rows = []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         for r in ex.map(bench, tasks):
             rows.append(r)
-            print(f"  {r['mol_id']:12} {r.get('ring_class','-'):<13} "
-                  f"etkdg={r.get('etkdg_min_ring_irmsd_gfn2','-'):>7} "
-                  f"mtd={r.get('mtd_min_ring_irmsd_gfn2','-'):>7} "
-                  f"seeds={r.get('mtd_n_seeds','-'):>3} rank={r.get('mtd_hit_rank','-'):>3} "
-                  f"{r.get('mtd_wall_s','-'):>7}s  {r.get('note','')}")
+            print(
+                f"  {r['mol_id']:12} {r.get('ring_class', '-'):<13} "
+                f"etkdg={r.get('etkdg_min_ring_irmsd_gfn2', '-'):>7} "
+                f"mtd={r.get('mtd_min_ring_irmsd_gfn2', '-'):>7} "
+                f"seeds={r.get('mtd_n_seeds', '-'):>3} rank={r.get('mtd_hit_rank', '-'):>3} "
+                f"{r.get('mtd_wall_s', '-'):>7}s  {r.get('note', '')}"
+            )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
-        w.writeheader(); w.writerows(rows)
+        w.writeheader()
+        w.writerows(rows)
     print(f"\nWrote {len(rows)} rows to {args.out}")
     summarize(rows)
 

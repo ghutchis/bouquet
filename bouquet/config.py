@@ -3,7 +3,6 @@
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 # Method names are registry-driven in calculator.py; MethodType is just the str
 # alias used for the energy/optimizer config field hints. The selectable set is
@@ -48,10 +47,10 @@ KERNEL_ARMS = ("product", "ard")
 # flexible-ring sampling take over from torsion-space BO. Ring-conformer blind spots are
 # excluded from the fit -- they are a sampling problem, not a budget one. See
 # scripts/nstar_merged.sh and the nstar_strip_clean_floor analysis for the derivation.
-AUTO_STEPS_FLOOR = 7        # d<=1 budget (fixed overhead)
-AUTO_STEPS_COEF = 1.95      # n* ~ coef * d**power
+AUTO_STEPS_FLOOR = 7  # d<=1 budget (fixed overhead)
+AUTO_STEPS_COEF = 1.95  # n* ~ coef * d**power
 AUTO_STEPS_POWER = 3.0
-AUTO_STEPS_CAP = 2000       # high-d ceiling (binds ~d>=10)
+AUTO_STEPS_CAP = 2000  # high-d ceiling (binds ~d>=10)
 
 
 def auto_total_budget(num_dihedrals: int) -> int:
@@ -59,8 +58,10 @@ def auto_total_budget(num_dihedrals: int) -> int:
     with ``num_dihedrals`` rotatable dihedrals: the calibrated n*_95 power law with a
     d=1 floor and a high-d cap."""
     d = max(0, num_dihedrals)
-    return int(min(AUTO_STEPS_CAP,
-                   max(AUTO_STEPS_FLOOR, round(AUTO_STEPS_COEF * d ** AUTO_STEPS_POWER))))
+    return int(
+        min(AUTO_STEPS_CAP, max(AUTO_STEPS_FLOOR, round(AUTO_STEPS_COEF * d**AUTO_STEPS_POWER)))
+    )
+
 
 # Default confidence-multiplier grid for the stopping-rule certificate lower bound
 # (mu - beta*sigma). Logged per step (one lb_b<beta> column each) so the offline
@@ -76,7 +77,6 @@ def format_certificate_betas(betas: tuple) -> str:
 def parse_certificate_betas(s: str) -> tuple:
     """Parse the comma-separated CLI form of a certificate beta grid."""
     return tuple(float(b) for b in s.split(",") if b.strip())
-
 
 
 # Under --auto, reserve at least this many BO refinement steps when seeding many
@@ -104,8 +104,8 @@ HIGH_D_DIHEDRAL_THRESHOLD = 12
 # CONTROL (d>=20 & max_spec<=4, large-but-irregular) has median gain -0.11: cat mildly
 # HURTS with no repeat to exploit. So max_spec>4 is the necessary gate; d>14 is inclusive
 # (bump toward 20 for wins clearly above noise). Needs a prior_module for the categories.
-CAT_D_THRESHOLD = 14        # auto-enable only when n_dihedrals > this
-CAT_MAXSPEC_THRESHOLD = 4   # ...AND the largest tied category > this (real repeat)
+CAT_D_THRESHOLD = 14  # auto-enable only when n_dihedrals > this
+CAT_MAXSPEC_THRESHOLD = 4  # ...AND the largest tied category > this (real repeat)
 
 # Graph-aware genetic subtree crossover (Phase 3) defaults. Auto-enables at
 # d >= GC_D_THRESHOLD when an RDKit mol is available (validated on d=6..9:
@@ -217,6 +217,8 @@ def etkdg_seed_pool_size(num_dihedrals: int) -> int:
     medium/high-``d`` molecules get dense rotamer coverage.
     """
     return min(128, max(12, 12 * max(1, int(num_dihedrals))))
+
+
 # Upper bound on the number of ETKDG embeddings generated and scored (with the
 # energy calculator) when picking the initial 3D structure from SMILES. The
 # actual count scales with ring flexibility (see setup.num_initial_embeddings);
@@ -380,7 +382,7 @@ class RunOptions:
     lengthscale_prior: str = "auto"
 
     # Phase 2.5 low-mode / basin-hopping move (None = auto by dihedral count)
-    lowmode_prob: Optional[float] = None
+    lowmode_prob: float | None = None
     lowmode_warmup: int = 100
     lowmode_kick_deg: float = 60.0
     lowmode_modes: int = 4
@@ -388,13 +390,13 @@ class RunOptions:
 
     # Phase 3 category-tied collective move (None = auto; uses torlib SMARTS categories,
     # independent of the fitted priors)
-    category_prob: Optional[float] = None
+    category_prob: float | None = None
     category_warmup: int = 20
     category_min_moves: int = 6
 
     # Graph-aware genetic subtree crossover (None = auto -> DEFAULT_GC_EVERY at
     # d >= GC_D_THRESHOLD when an RDKit mol is available; 0 = off; >0 = every N BO steps)
-    gc_every: Optional[int] = None
+    gc_every: int | None = None
     gc_warmup: int = DEFAULT_GC_WARMUP
 
     # Post-BO alternate-ring x best-exocyclic grafting on flexible-ring molecules
@@ -405,12 +407,12 @@ class RunOptions:
     rotamer_polish: bool = DEFAULT_ROTAMER_POLISH
 
     # Benchmark-only logging (hidden from the normal CLI happy path)
-    cert_log_path: Optional[Path] = None
+    cert_log_path: Path | None = None
     cert_betas: tuple = DEFAULT_CERTIFICATE_BETAS
-    geom_log_path: Optional[Path] = None
+    geom_log_path: Path | None = None
     # Per-evaluation (coords, energy) trail; overrides out_dir/structures.csv so a
     # benchmark can collect every trial's trail into one directory.
-    structure_log_path: Optional[Path] = None
+    structure_log_path: Path | None = None
 
     # Reject evaluations whose relaxation BROKE a bond (dissociation). Off by
     # default: dissociation is sometimes legitimate on these surfaces (zwitterion
@@ -453,8 +455,7 @@ class RunOptions:
         # out-of-range value would otherwise change the surrogate without warning.
         if self.gradient_keep not in ("recent", "best", "both"):
             raise ValueError(
-                "gradient_keep must be one of 'recent', 'best', 'both', got "
-                f"{self.gradient_keep!r}"
+                f"gradient_keep must be one of 'recent', 'best', 'both', got {self.gradient_keep!r}"
             )
         if self.gradient_window < 0:
             raise ValueError(
@@ -468,8 +469,7 @@ class RunOptions:
             )
         if self.gradient_window_min < 1:
             raise ValueError(
-                "gradient_window_min must be a positive integer, got "
-                f"{self.gradient_window_min}"
+                f"gradient_window_min must be a positive integer, got {self.gradient_window_min}"
             )
 
         # Acquisition-optimizer effort must be positive: 0 or negative would reach
@@ -486,8 +486,7 @@ class RunOptions:
         # value would otherwise change the move source without warning.
         if self.lowmode_kick_dir not in ("pca", "enm"):
             raise ValueError(
-                "lowmode_kick_dir must be one of 'pca', 'enm', got "
-                f"{self.lowmode_kick_dir!r}"
+                f"lowmode_kick_dir must be one of 'pca', 'enm', got {self.lowmode_kick_dir!r}"
             )
 
         # Ensemble exploration budget: -1 (auto) and 0 (off) are sentinels;
@@ -499,8 +498,7 @@ class RunOptions:
             )
         if self.ensemble_diversity < 0:
             raise ValueError(
-                "ensemble_diversity must be non-negative (0 = off), got "
-                f"{self.ensemble_diversity}."
+                f"ensemble_diversity must be non-negative (0 = off), got {self.ensemble_diversity}."
             )
         if self.ensemble_explore_mode not in ENSEMBLE_EXPLORE_MODES:
             raise ValueError(
@@ -508,44 +506,31 @@ class RunOptions:
                 f"got {self.ensemble_explore_mode!r}."
             )
         if self.prior_exponent_floor < 0:
-            raise ValueError(
-                f"prior_exponent_floor must be >= 0, got {self.prior_exponent_floor}."
-            )
+            raise ValueError(f"prior_exponent_floor must be >= 0, got {self.prior_exponent_floor}.")
         if self.kernel_arm not in KERNEL_ARMS:
-            raise ValueError(
-                f"kernel_arm must be one of {KERNEL_ARMS}, got {self.kernel_arm!r}."
-            )
+            raise ValueError(f"kernel_arm must be one of {KERNEL_ARMS}, got {self.kernel_arm!r}.")
         if self.lengthscale_prior not in ("auto", "none", "dim_scaled"):
             raise ValueError(
                 "lengthscale_prior must be one of 'auto', 'none', 'dim_scaled', "
                 f"got {self.lengthscale_prior!r}."
             )
         if self.lowmode_prob is not None and not (0.0 <= self.lowmode_prob <= 1.0):
-            raise ValueError(
-                f"lowmode_prob must be in [0, 1] or None, got {self.lowmode_prob}."
-            )
+            raise ValueError(f"lowmode_prob must be in [0, 1] or None, got {self.lowmode_prob}.")
         if self.category_prob is not None and not (0.0 <= self.category_prob <= 1.0):
-            raise ValueError(
-                f"category_prob must be in [0, 1] or None, got {self.category_prob}."
-            )
+            raise ValueError(f"category_prob must be in [0, 1] or None, got {self.category_prob}.")
         if self.gc_every is not None and self.gc_every < 0:
             raise ValueError(
                 f"gc_every must be a non-negative integer (0 = off) or None (auto), "
                 f"got {self.gc_every}."
             )
         if self.gc_warmup < 0:
-            raise ValueError(
-                f"gc_warmup must be a non-negative integer, got {self.gc_warmup}."
-            )
+            raise ValueError(f"gc_warmup must be a non-negative integer, got {self.gc_warmup}.")
         if self.ring_grafts < 0:
             raise ValueError(
-                f"ring_grafts must be a non-negative integer (0 = off), "
-                f"got {self.ring_grafts}."
+                f"ring_grafts must be a non-negative integer (0 = off), got {self.ring_grafts}."
             )
         if self.clash_threshold <= 0:
-            raise ValueError(
-                f"clash_threshold must be positive, got {self.clash_threshold}."
-            )
+            raise ValueError(f"clash_threshold must be positive, got {self.clash_threshold}.")
 
     # ---- auto-default resolution (the "auto"/None sentinels -> concrete values) ----
     # Kept next to the fields and thresholds they read; run_optimization calls these
@@ -578,7 +563,7 @@ class RunOptions:
     def resolve_category_prob(
         self,
         n_dihedrals: int,
-        category_groups: Optional[list] = None,
+        category_groups: list | None = None,
         relax: bool = True,
     ) -> float:
         """Resolve the ``None`` (auto) category-tied move probability.
@@ -593,13 +578,8 @@ class RunOptions:
             return self.category_prob
         if not relax:
             return 0.0
-        max_spec = (
-            max((len(g) for g in category_groups), default=0)
-            if category_groups else 0
-        )
-        return 0.5 if (
-            n_dihedrals > CAT_D_THRESHOLD and max_spec > CAT_MAXSPEC_THRESHOLD
-        ) else 0.0
+        max_spec = max((len(g) for g in category_groups), default=0) if category_groups else 0
+        return 0.5 if (n_dihedrals > CAT_D_THRESHOLD and max_spec > CAT_MAXSPEC_THRESHOLD) else 0.0
 
     def resolve_gc_every(self, n_dihedrals: int, has_mol: bool = True) -> int:
         """Resolve ``gc_every`` (``None`` = auto) to a concrete step cadence.
@@ -621,9 +601,9 @@ class Configuration:
     """Configuration for a Bouquet optimization run."""
 
     # Input specification (one of these must be provided)
-    smiles: Optional[str] = None
-    input_file: Optional[Path] = None
-    conformer_file: Optional[Path] = None
+    smiles: str | None = None
+    input_file: Path | None = None
+    conformer_file: Path | None = None
     # One BO runs per conformer taken from conformer_file, so this cap IS the search budget
     # (0 = take them all). A ring-seed .json is cut with max_conformer_rule; other formats,
     # having no ranking to select on, are truncated.
@@ -631,7 +611,7 @@ class Configuration:
     max_conformer_rule: str = "energy"
 
     # Output name
-    name: Optional[str] = None
+    name: str | None = None
 
     # Calculation methods
     energy_method: MethodType = DEFAULT_ENERGY_METHOD
@@ -639,7 +619,7 @@ class Configuration:
 
     # Optimization parameters
     num_steps: int = DEFAULT_NUM_STEPS
-    init_steps: Optional[int] = None
+    init_steps: int | None = None
     init_method: str = DEFAULT_INIT_METHOD
     init_grid_budget: int = DEFAULT_INIT_GRID_BUDGET
     init_conformer_cap: int = DEFAULT_INIT_CONFORMER_CAP
@@ -657,12 +637,12 @@ class Configuration:
     # Prior settings. priors_file / concentration / background build the PiBO
     # prior_module in the CLI; the exponent/decay that weight it at search time
     # live on ``run`` (initial_prior_exponent / prior_exponent_decay).
-    priors_file: Optional[Path] = None
+    priors_file: Path | None = None
     # Correlated (2D) priors, matched by SMARTS + topology and applied to a pair
     # of dihedrals jointly. Independent of priors_file: either may be given
     # alone, and a dihedral claimed by a bivariate pair is skipped by the 1D
     # factors so the pair is not counted twice.
-    bivariate_priors_file: Optional[Path] = None
+    bivariate_priors_file: Path | None = None
     prior_max_concentration: float = DEFAULT_PRIOR_MAX_CONCENTRATION
     prior_background_weight: float = DEFAULT_PRIOR_BACKGROUND_WEIGHT
 
@@ -670,7 +650,7 @@ class Configuration:
     ensemble: bool = False
 
     # Output
-    out_dir: Optional[Path] = None
+    out_dir: Path | None = None
 
     # Psi4 settings (for DFT methods)
     num_threads: int = NUM_THREADS
@@ -682,7 +662,7 @@ class Configuration:
     # continuum solvation (see calculator._psi4_calculator). None = gas phase.
     # Not supported by gfn0 (no fitted GBSA parameters) or by ml/forcefield
     # methods (ani, aimnet2, mmff, uff).
-    solvent: Optional[str] = None
+    solvent: str | None = None
 
     def __post_init__(self):
         """Validate configuration after initialization."""

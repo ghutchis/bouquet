@@ -19,7 +19,6 @@ from rdkit.Chem import AllChem
 
 from bouquet.config import KCAL_TO_EV
 
-
 # The force field is built ONCE (on the molecule's embedded conformer) and reused for
 # every geometry. RDKit decides which nonbonded pairs to include from distances in the
 # BUILD geometry (MMFF ``nonBondedThresh``, in A; UFF ``vdwThresh``, a multiple of the vdW
@@ -67,9 +66,7 @@ class RDKitCalculator(Calculator, ABC):
         self._setup_force_field()
         self._ff = self._create_force_field(conf_id=self._conf_id)
         if self._ff is None:
-            raise ValueError(
-                f"Could not create {self.__class__.__name__} force field for molecule"
-            )
+            raise ValueError(f"Could not create {self.__class__.__name__} force field for molecule")
 
     @abstractmethod
     def _setup_force_field(self) -> None:
@@ -135,9 +132,7 @@ class RDKitMMFFCalculator(RDKitCalculator):
 
     def _setup_force_field(self) -> None:
         """Set up MMFF properties (atom types, etc.)."""
-        self.mmff_props = AllChem.MMFFGetMoleculeProperties(
-            self.mol, mmffVariant=self.mmff_variant
-        )
+        self.mmff_props = AllChem.MMFFGetMoleculeProperties(self.mol, mmffVariant=self.mmff_variant)
         if self.mmff_props is None:
             raise ValueError(
                 f"Could not get {self.mmff_variant} properties for molecule. "

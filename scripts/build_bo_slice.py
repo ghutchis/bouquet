@@ -53,6 +53,7 @@ def _load(xyz: str, smiles: str, method: str):
         return _STATE["v"]
     import ase.io
     from rdkit import Chem
+
     from bouquet.calculator import CalculatorFactory
     from bouquet.setup import (
         apply_charge_spin,
@@ -89,15 +90,27 @@ def _evaluate(task):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("xyz", help="reference conformer (.xyz); a sibling .json supplies smiles/mol_id")
-    ap.add_argument("--rotors", type=int, nargs="+", required=True,
-                    help="1 or 2 rotor indices (detect_dihedrals order)")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "xyz", help="reference conformer (.xyz); a sibling .json supplies smiles/mol_id"
+    )
+    ap.add_argument(
+        "--rotors",
+        type=int,
+        nargs="+",
+        required=True,
+        help="1 or 2 rotor indices (detect_dihedrals order)",
+    )
     ap.add_argument("--n-grid", type=int, default=72, help="grid points per axis")
     ap.add_argument("--method", default="gfn2")
-    ap.add_argument("--steps", type=int, default=None,
-                    help="relaxation steps (default: bouquet's DEFAULT_RELAXATION_STEPS)")
+    ap.add_argument(
+        "--steps",
+        type=int,
+        default=None,
+        help="relaxation steps (default: bouquet's DEFAULT_RELAXATION_STEPS)",
+    )
     ap.add_argument("--nproc", type=int, default=8)
     ap.add_argument("--out", default=None, help="output .npz (default: next to the xyz)")
     args = ap.parse_args()
@@ -137,8 +150,11 @@ def main():
         grad[failed] = 0.0
     e_min = float(energy.min())
 
-    out = Path(args.out) if args.out else xyz.with_name(
-        f"{mol_id}_slice_{'_'.join(map(str, rotors))}.npz")
+    out = (
+        Path(args.out)
+        if args.out
+        else xyz.with_name(f"{mol_id}_slice_{'_'.join(map(str, rotors))}.npz")
+    )
     np.savez(
         out,
         grid_deg=grid,
@@ -155,10 +171,12 @@ def main():
     )
     rel = (energy - e_min) * EV2KCAL
     imin = np.unravel_index(int(energy.argmin()), shape)
-    print(f"{mol_id} rotors {rotors}: {len(points)} points in {time.time() - t0:.0f} s; "
-          f"slice min at {[float(grid[i]) for i in imin]} deg, "
-          f"anchor at {np.round(anchor[list(rotors)] % 360.0, 1).tolist()} deg, "
-          f"max {rel.max():.1f} kcal/mol -> {out}")
+    print(
+        f"{mol_id} rotors {rotors}: {len(points)} points in {time.time() - t0:.0f} s; "
+        f"slice min at {[float(grid[i]) for i in imin]} deg, "
+        f"anchor at {np.round(anchor[list(rotors)] % 360.0, 1).tolist()} deg, "
+        f"max {rel.max():.1f} kcal/mol -> {out}"
+    )
 
 
 if __name__ == "__main__":

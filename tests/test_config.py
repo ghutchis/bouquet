@@ -1,15 +1,16 @@
 """Unit tests for bouquet.config module."""
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import (
-    Configuration,
-    DEFAULT_NUM_STEPS,
-    DEFAULT_INIT_STEPS,
-    AUTO_STEPS_FLOOR,
     AUTO_STEPS_CAP,
+    AUTO_STEPS_FLOOR,
+    DEFAULT_INIT_STEPS,
+    DEFAULT_NUM_STEPS,
+    Configuration,
     auto_total_budget,
 )
 
@@ -155,12 +156,12 @@ class TestConstants:
     def test_auto_steps_budget_monotonic_floor_cap(self):
         """The budget is non-decreasing in d, floored at d=1 and capped at high d."""
         vals = [auto_total_budget(d) for d in range(0, 16)]
-        assert vals == sorted(vals)                      # non-decreasing
-        assert auto_total_budget(0) == AUTO_STEPS_FLOOR   # floor
+        assert vals == sorted(vals)  # non-decreasing
+        assert auto_total_budget(0) == AUTO_STEPS_FLOOR  # floor
         assert auto_total_budget(1) == AUTO_STEPS_FLOOR
-        assert auto_total_budget(4) == 125                # round(1.95*64)
+        assert auto_total_budget(4) == 125  # round(1.95*64)
         assert max(vals) <= AUTO_STEPS_CAP
-        assert auto_total_budget(20) == AUTO_STEPS_CAP    # saturates
+        assert auto_total_budget(20) == AUTO_STEPS_CAP  # saturates
 
     def test_default_values(self):
         """Test default constants are reasonable."""

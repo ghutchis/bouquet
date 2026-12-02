@@ -35,7 +35,6 @@ import argparse
 import csv
 import sys
 from pathlib import Path
-from typing import List, Tuple
 
 # Reuse the canonical column definitions (same directory).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -45,12 +44,10 @@ from sweep_common import FIELDNAMES, TRAJ_FIELDNAMES  # noqa: E402
 def traj_sibling(summary_path: Path) -> Path:
     """The ``<stem>_traj<suffix>`` path for a summary CSV (matches run_sweep's
     default trajectory naming in sweep_common.run_sweep)."""
-    return summary_path.with_name(
-        f"{summary_path.stem}_traj{summary_path.suffix or '.csv'}"
-    )
+    return summary_path.with_name(f"{summary_path.stem}_traj{summary_path.suffix or '.csv'}")
 
 
-def discover_inputs(args_inputs: List[str]) -> List[Path]:
+def discover_inputs(args_inputs: list[str]) -> list[Path]:
     """Expand the positional inputs into a sorted list of summary CSV paths.
 
     A directory is scanned for ``*.csv`` that are neither ``_traj`` nor ``_cert``
@@ -58,6 +55,7 @@ def discover_inputs(args_inputs: List[str]) -> List[Path]:
     Sorting keeps the merge order deterministic, so the surviving row on an
     --allow-overlap duplicate is stable run-to-run.
     """
+
     def is_sibling(path: Path) -> bool:
         # _traj/_cert files are siblings/aggregates, not summaries. The summary
         # merge re-derives each summary's _traj sibling itself, so these must be
@@ -65,7 +63,7 @@ def discover_inputs(args_inputs: List[str]) -> List[Path]:
         # ``init_seed*.csv`` expands to include ``init_seed1_traj.csv``.
         return path.stem.endswith("_traj") or path.stem.endswith("_cert")
 
-    paths: List[Path] = []
+    paths: list[Path] = []
     for raw in args_inputs:
         p = Path(raw)
         if p.is_dir():
@@ -85,7 +83,7 @@ def discover_inputs(args_inputs: List[str]) -> List[Path]:
     return unique
 
 
-def read_checked(path: Path, expected_fields: List[str]) -> List[dict]:
+def read_checked(path: Path, expected_fields: list[str]) -> list[dict]:
     """Read a CSV, asserting its header is exactly ``expected_fields``."""
     with open(path, newline="") as f:
         reader = csv.DictReader(f)
@@ -100,8 +98,8 @@ def read_checked(path: Path, expected_fields: List[str]) -> List[dict]:
 
 
 def merge_summary(
-    summary_paths: List[Path], out_path: Path, allow_overlap: bool
-) -> Tuple[int, dict]:
+    summary_paths: list[Path], out_path: Path, allow_overlap: bool
+) -> tuple[int, dict]:
     """Concatenate summary CSVs into ``out_path``; return (n_rows, key_map).
 
     ``key_map`` is (config, name, seed) -> the path that won that cell, so
@@ -113,8 +111,8 @@ def merge_summary(
     ran the same cell -- fatal unless ``allow_overlap`` (then the first wins).
     """
     seen_keys: dict = {}  # key -> source path of the first occurrence
-    merged: List[dict] = []
-    dupes: List[Tuple[tuple, Path, Path]] = []
+    merged: list[dict] = []
+    dupes: list[tuple[tuple, Path, Path]] = []
     for path in summary_paths:
         for row in read_checked(path, FIELDNAMES):
             key = (row["config"], row["name"], str(row["seed"]))
@@ -144,9 +142,7 @@ def merge_summary(
     return len(merged), seen_keys
 
 
-def merge_traj(
-    summary_paths: List[Path], out_path: Path, keep_keys: dict
-) -> int:
+def merge_traj(summary_paths: list[Path], out_path: Path, keep_keys: dict) -> int:
     """Concatenate the ``_traj`` siblings of each summary file into ``out_path``.
 
     Only rows whose (config, name, seed) survived the summary merge, AND whose
@@ -154,7 +150,7 @@ def merge_traj(
     can't leak a duplicate's trajectory rows in. A missing sibling is fatal
     (the pair must stay consistent for paired analysis).
     """
-    merged: List[dict] = []
+    merged: list[dict] = []
     for path in summary_paths:
         sib = traj_sibling(path)
         if not sib.exists():

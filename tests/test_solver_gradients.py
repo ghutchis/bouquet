@@ -31,9 +31,7 @@ def test_select_next_points_gradient_path(butane_calc):
     y = torch.rand(n, dtype=torch.float64)  # relative energies (eV)
     g = 0.01 * torch.randn(n, d, dtype=torch.float64)
 
-    out = solver._select_next_points_botorch(
-        X, y, observed_gradients=g, use_gradients=True
-    )
+    out = solver._select_next_points_botorch(X, y, observed_gradients=g, use_gradients=True)
     assert out.shape == (d,)
     assert np.all(out >= 0) and np.all(out <= 360)
 
@@ -47,9 +45,7 @@ def test_gradient_path_handles_nan_rows(butane_calc):
     g = 0.01 * torch.randn(n, d, dtype=torch.float64)
     g[0] = float("nan")  # e.g. the start point / a failed evaluation
 
-    out = solver._select_next_points_botorch(
-        X, y, observed_gradients=g, use_gradients=True
-    )
+    out = solver._select_next_points_botorch(X, y, observed_gradients=g, use_gradients=True)
     assert out.shape == (d,)
     assert np.all(np.isfinite(out))
 
@@ -60,9 +56,7 @@ def test_run_optimization_records_aligned_gradients(butane_calc):
     state = solver._setup_initial_state(
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
-    solver._evaluate_initial_guesses(
-        state, dihedrals, calc, calc, False, 4, 0, None, None
-    )
+    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 4, 0, None, None)
     solver._run_optimization_loop(state, 4, dihedrals, calc, calc, False, None)
 
     n = state.observed_energies.shape[0]
@@ -81,9 +75,7 @@ def test_gradient_steps_switches_to_value_only(butane_calc, monkeypatch):
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
     state.gradient_steps = 2
-    solver._evaluate_initial_guesses(
-        state, dihedrals, calc, calc, False, 3, 0, None, None
-    )
+    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     # Spy on the per-step use_gradients flag without paying for the real GP fit.
     seen = []
@@ -105,9 +97,7 @@ def test_gradient_steps_zero_keeps_gradients_whole_run(butane_calc, monkeypatch)
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
     assert state.gradient_steps == 0  # dataclass default
-    solver._evaluate_initial_guesses(
-        state, dihedrals, calc, calc, False, 3, 0, None, None
-    )
+    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     seen = []
 
@@ -147,9 +137,7 @@ def test_grad_refit_freeze_schedule(butane_calc, monkeypatch):
     )
     state.grad_refit_dense_until = 3
     state.grad_refit_every = 0  # freeze after the dense phase
-    solver._evaluate_initial_guesses(
-        state, dihedrals, calc, calc, False, 3, 0, None, None
-    )
+    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     frozen = _record_frozen(monkeypatch, dihedrals)
     solver._run_optimization_loop(state, 6, dihedrals, calc, calc, False, None)
@@ -168,9 +156,7 @@ def test_grad_refit_periodic_cold_refresh(butane_calc, monkeypatch):
     )
     state.grad_refit_dense_until = 3
     state.grad_refit_every = 2
-    solver._evaluate_initial_guesses(
-        state, dihedrals, calc, calc, False, 3, 0, None, None
-    )
+    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     frozen = _record_frozen(monkeypatch, dihedrals)
     solver._run_optimization_loop(state, 8, dihedrals, calc, calc, False, None)
@@ -189,9 +175,7 @@ def test_grad_refit_dense_zero_fits_every_step(butane_calc, monkeypatch):
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
     state.grad_refit_dense_until = 0  # opt out of the default (20-step) freeze
-    solver._evaluate_initial_guesses(
-        state, dihedrals, calc, calc, False, 3, 0, None, None
-    )
+    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     frozen = _record_frozen(monkeypatch, dihedrals)
     solver._run_optimization_loop(state, 4, dihedrals, calc, calc, False, None)
@@ -204,7 +188,5 @@ def test_value_only_path_leaves_gradients_nan(butane_calc):
     atoms, _, dihedrals, calc = butane_calc
     state = solver._setup_initial_state(atoms, dihedrals, calc, calc, False, None)
     state.use_gradients = False
-    solver._evaluate_initial_guesses(
-        state, dihedrals, calc, calc, False, 3, 0, None, None
-    )
+    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
     assert torch.isnan(state.observed_gradients).all()

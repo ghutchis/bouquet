@@ -27,7 +27,11 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from bouquet.rings.harvest import (
-    HarvestResult, harvest, quench, stereo_retained, stereo_signature,
+    HarvestResult,
+    harvest,
+    quench,
+    stereo_retained,
+    stereo_signature,
 )
 from bouquet.rings.systems import (
     _kabsch_rmsd,
@@ -45,10 +49,10 @@ class RingMTDConfig:
     timestep_fs: float = 2.0
     h_mass: float = 4.0
     friction_inv_fs: float = 0.01
-    t_equil_ps: float = 2.0            # unbiased run that calibrates alpha
-    t_run_ps: float = 20.0            # biased run, per walker
+    t_equil_ps: float = 2.0  # unbiased run that calibrates alpha
+    t_run_ps: float = 20.0  # biased run, per walker
     n_walkers: int = 4
-    n_processes: int = 1              # 1 = sequential; >1 uses a process pool
+    n_processes: int = 1  # 1 = sequential; >1 uses a process pool
     deposit_interval_ps: float = 1.0
     snapshot_interval_ps: float = 0.2
     k_hill_kcal: float = 0.5
@@ -70,15 +74,15 @@ class RingMTDConfig:
     harvest_temperature_K: float = 298.15
     quench_fmax: float = 0.02
     quench_maxsteps: int = 300
-    topology_check: bool = False      # set True for bond-breaking engines (gfn2, aimnet2)
+    topology_check: bool = False  # set True for bond-breaking engines (gfn2, aimnet2)
     seed: int = 0
 
     # -- adaptive bias controller (see `_adapt_k_hill`) -----------------------------------
     adaptive_bias: bool = True
-    max_bias_rounds: int = 3          # 1 disables retries (== the old single-shot behaviour)
-    stereo_reject_ceiling: float = 0.25   # ACTION threshold; harvest's 0.05 alarm only warns
-    min_states_target: int = 2        # fewer distinct ring states than this == the bias stalled
-    k_hill_bounds: tuple[float, float] = (0.05, 4.0)   # kcal/mol, per hill
+    max_bias_rounds: int = 3  # 1 disables retries (== the old single-shot behaviour)
+    stereo_reject_ceiling: float = 0.25  # ACTION threshold; harvest's 0.05 alarm only warns
+    min_states_target: int = 2  # fewer distinct ring states than this == the bias stalled
+    k_hill_bounds: tuple[float, float] = (0.05, 4.0)  # kcal/mol, per hill
 
 
 def should_run(mol) -> bool:
@@ -115,26 +119,30 @@ def calibrate_alpha(atoms, calc, systems, cfg: RingMTDConfig, rng=None) -> np.nd
     """
     from ase import units
     from ase.md.langevin import Langevin
-    from ase.md.velocitydistribution import (MaxwellBoltzmannDistribution, Stationary,
-                                             ZeroRotation)
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary, ZeroRotation
+
     if rng is None:
         rng = np.random.default_rng(cfg.seed)
     a = atoms.copy()
     a.calc = calc
     _inflate_h(a, cfg.h_mass)
     MaxwellBoltzmannDistribution(a, temperature_K=cfg.temperature_K, rng=rng)
-    Stationary(a); ZeroRotation(a)
-    dyn = Langevin(a, timestep=cfg.timestep_fs * units.fs, temperature_K=cfg.temperature_K,
-                   friction=cfg.friction_inv_fs / units.fs, rng=rng)
+    Stationary(a)
+    ZeroRotation(a)
+    dyn = Langevin(
+        a,
+        timestep=cfg.timestep_fs * units.fs,
+        temperature_K=cfg.temperature_K,
+        friction=cfg.friction_inv_fs / units.fs,
+        rng=rng,
+    )
     pos0 = a.get_positions()
     series: list[list[float]] = []
-    dyn.attach(lambda: series.append(_group_rmsds(a.get_positions(), pos0, systems)),
-               interval=10)
+    dyn.attach(lambda: series.append(_group_rmsds(a.get_positions(), pos0, systems)), interval=10)
     dyn.run(_steps(cfg.t_equil_ps, cfg.timestep_fs))
-    sig_therm = (np.std(np.array(series), axis=0) if series
-                 else np.full(len(systems), 0.1))
+    sig_therm = np.std(np.array(series), axis=0) if series else np.full(len(systems), 0.1)
     sigma = np.maximum(2.0 * sig_therm, 0.10)
-    return np.clip(1.0 / (2.0 * sigma ** 2), *cfg.alpha_clamp)
+    return np.clip(1.0 / (2.0 * sigma**2), *cfg.alpha_clamp)
 
 
 def _run_walker(task: dict):
@@ -146,8 +154,7 @@ def _run_walker(task: dict):
     from ase import Atoms, units
     from ase.calculators.mixing import SumCalculator
     from ase.md.langevin import Langevin
-    from ase.md.velocitydistribution import (MaxwellBoltzmannDistribution, Stationary,
-                                             ZeroRotation)
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary, ZeroRotation
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
@@ -165,26 +172,38 @@ def _run_walker(task: dict):
     apply_charge_spin(atoms, task["charge"], task["mult"])
     _inflate_h(atoms, cfg.h_mass)
 
-    engine = CalculatorFactory.create(method=cfg.engine, mol=molh, charge=task["charge"],
-                                      multiplicity=task["mult"])
+    engine = CalculatorFactory.create(
+        method=cfg.engine, mol=molh, charge=task["charge"], multiplicity=task["mult"]
+    )
     walker_rng = np.random.default_rng(task["vseed"])
     alpha = calibrate_alpha(atoms, engine, systems, cfg, rng=walker_rng)
-    bias = RMSDBias([s.bias_idx for s in systems], k=cfg.k_hill_kcal * KCAL_TO_EV,
-                    alpha=alpha, max_refs=cfg.max_refs)
+    bias = RMSDBias(
+        [s.bias_idx for s in systems],
+        k=cfg.k_hill_kcal * KCAL_TO_EV,
+        alpha=alpha,
+        max_refs=cfg.max_refs,
+    )
     atoms.calc = SumCalculator([engine, bias])
 
     MaxwellBoltzmannDistribution(atoms, temperature_K=cfg.temperature_K, rng=walker_rng)
-    Stationary(atoms); ZeroRotation(atoms)
-    dyn = Langevin(atoms, timestep=cfg.timestep_fs * units.fs,
-                   temperature_K=cfg.temperature_K,
-                   friction=cfg.friction_inv_fs / units.fs,
-                   rng=walker_rng)
+    Stationary(atoms)
+    ZeroRotation(atoms)
+    dyn = Langevin(
+        atoms,
+        timestep=cfg.timestep_fs * units.fs,
+        temperature_K=cfg.temperature_K,
+        friction=cfg.friction_inv_fs / units.fs,
+        rng=walker_rng,
+    )
     bias.deposit(atoms)  # reference 0 = the starting basin
     frames: list[np.ndarray] = []
-    dyn.attach(lambda: bias.deposit(atoms),
-               interval=_steps(cfg.deposit_interval_ps, cfg.timestep_fs))
-    dyn.attach(lambda: frames.append(atoms.get_positions().copy()),
-               interval=_steps(cfg.snapshot_interval_ps, cfg.timestep_fs))
+    dyn.attach(
+        lambda: bias.deposit(atoms), interval=_steps(cfg.deposit_interval_ps, cfg.timestep_fs)
+    )
+    dyn.attach(
+        lambda: frames.append(atoms.get_positions().copy()),
+        interval=_steps(cfg.snapshot_interval_ps, cfg.timestep_fs),
+    )
     dyn.run(_steps(cfg.t_run_ps, cfg.timestep_fs))
     return frames
 
@@ -216,8 +235,9 @@ def _verdict(diag: dict, cfg: RingMTDConfig) -> str:
     return "ok"
 
 
-def _adapt_k_hill(k: float, verdict: str, lo: float, hi: float,
-                  cfg: RingMTDConfig) -> tuple[float, float, float]:
+def _adapt_k_hill(
+    k: float, verdict: str, lo: float, hi: float, cfg: RingMTDConfig
+) -> tuple[float, float, float]:
     """Next ``k_hill`` plus the updated bracket, by bisection on the verdict.
 
     Each round brackets the usable hill height from one side -- ``too_strong`` caps it,
@@ -273,8 +293,10 @@ def seed_walkers(molh, systems, cfg: RingMTDConfig, charge: int):
     for c in sorted(cids, key=lambda c: energy[c]):
         atoms = mol_to_ase_atoms(molh, c)
         pos = atoms.get_positions()
-        if all(max(ring_state_distance(s, pos, r.get_positions()) for s in systems)
-               >= cfg.fine_dedup_A for r in reps):
+        if all(
+            max(ring_state_distance(s, pos, r.get_positions()) for s in systems) >= cfg.fine_dedup_A
+            for r in reps
+        ):
             apply_charge_spin(atoms, charge, mult)
             reps.append(atoms)
     starts = (reps * cfg.n_walkers)[: cfg.n_walkers]
@@ -314,8 +336,7 @@ def run_ring_mtd(mol_or_smiles, cfg: RingMTDConfig | None = None) -> HarvestResu
 
     starts, mult = seed_walkers(molh, systems, cfg, charge)
 
-    calc = CalculatorFactory.create(method=cfg.engine, mol=molh, charge=charge,
-                                    multiplicity=mult)
+    calc = CalculatorFactory.create(method=cfg.engine, mol=molh, charge=charge, multiplicity=mult)
 
     # Quench the ETKDG/MMFF starts onto the RUN ENGINE's surface before anything reads their
     # stereochemistry. Defensive, not a bug fix: the stereo filter asks "did the MD change the
@@ -341,12 +362,19 @@ def run_ring_mtd(mol_or_smiles, cfg: RingMTDConfig | None = None) -> HarvestResu
 
     def _round(round_cfg: RingMTDConfig) -> HarvestResult:
         """One full walkers-then-harvest pass at ``round_cfg``'s hill height."""
-        tasks = [{
-            "mol_binary": molh.ToBinary(),
-            "numbers": s.get_atomic_numbers(), "positions": s.get_positions(),
-            "charge": charge, "mult": mult, "cfg": round_cfg, "systems": systems,
-            "vseed": round_cfg.seed * 1000 + w,
-        } for w, s in enumerate(starts)]
+        tasks = [
+            {
+                "mol_binary": molh.ToBinary(),
+                "numbers": s.get_atomic_numbers(),
+                "positions": s.get_positions(),
+                "charge": charge,
+                "mult": mult,
+                "cfg": round_cfg,
+                "systems": systems,
+                "vseed": round_cfg.seed * 1000 + w,
+            }
+            for w, s in enumerate(starts)
+        ]
 
         if round_cfg.n_processes > 1 and len(tasks) > 1:
             with ProcessPoolExecutor(max_workers=round_cfg.n_processes) as ex:
@@ -356,13 +384,20 @@ def run_ring_mtd(mol_or_smiles, cfg: RingMTDConfig | None = None) -> HarvestResu
         frames = [f for fl in frame_lists for f in fl]
 
         return harvest(
-            frames, molh, systems, calc, start_signature=start_sig,
-            charge=charge, multiplicity=mult,
-            coarse_tol=round_cfg.coarse_dedup_A, fine_tol=round_cfg.fine_dedup_A,
+            frames,
+            molh,
+            systems,
+            calc,
+            start_signature=start_sig,
+            charge=charge,
+            multiplicity=mult,
+            coarse_tol=round_cfg.coarse_dedup_A,
+            fine_tol=round_cfg.fine_dedup_A,
             max_coarse=round_cfg.max_coarse_frames,
             temperature=round_cfg.harvest_temperature_K,
             energy_window_kcal=round_cfg.energy_window_kcal,
-            fmax=round_cfg.quench_fmax, steps=round_cfg.quench_maxsteps,
+            fmax=round_cfg.quench_fmax,
+            steps=round_cfg.quench_maxsteps,
             topology_check=round_cfg.topology_check,
         )
 
@@ -380,10 +415,15 @@ def run_ring_mtd(mol_or_smiles, cfg: RingMTDConfig | None = None) -> HarvestResu
     for _ in range(n_rounds):
         result = _round(replace(cfg, k_hill_kcal=k))
         verdict = _verdict(result.diagnostics, cfg)
-        rounds.append({"k_hill_kcal": round(k, 4), "verdict": verdict,
-                       "n_seeds": len(result.seeds),
-                       "n_clusters": result.diagnostics.get("n_clusters"),
-                       "stereo_reject_rate": result.diagnostics.get("stereo_reject_rate")})
+        rounds.append(
+            {
+                "k_hill_kcal": round(k, 4),
+                "verdict": verdict,
+                "n_seeds": len(result.seeds),
+                "n_clusters": result.diagnostics.get("n_clusters"),
+                "stereo_reject_rate": result.diagnostics.get("stereo_reject_rate"),
+            }
+        )
         # Keep the round with the most ring states among healthy ones; failing that, the
         # least-rejected round, so a molecule that never converges still returns its best.
         if best is None or _better(result, verdict, best, best_verdict):
@@ -392,16 +432,21 @@ def run_ring_mtd(mol_or_smiles, cfg: RingMTDConfig | None = None) -> HarvestResu
             break
         k, lo, hi = _adapt_k_hill(k, verdict, lo, hi, cfg)
 
-    best.diagnostics.update(n_walkers=len(starts), n_ring_systems=len(systems),
-                            bias_rounds=rounds, k_hill_final=round(best_k, 4),
-                            bias_verdict=best_verdict)
+    best.diagnostics.update(
+        n_walkers=len(starts),
+        n_ring_systems=len(systems),
+        bias_rounds=rounds,
+        k_hill_final=round(best_k, 4),
+        bias_verdict=best_verdict,
+    )
     best.systems = systems
 
     if not best.seeds:
         raise RingMTDError(
             f"ring MTD produced no usable seeds after {len(rounds)} round(s) "
             f"(last verdict {best_verdict!r}, stereo reject rate "
-            f"{best.diagnostics.get('stereo_reject_rate')}); rounds={rounds}")
+            f"{best.diagnostics.get('stereo_reject_rate')}); rounds={rounds}"
+        )
     return best
 
 
@@ -415,5 +460,6 @@ def _better(result: HarvestResult, verdict: str, best: HarvestResult, best_verdi
         return verdict == "ok"
     if len(result.seeds) != len(best.seeds):
         return len(result.seeds) > len(best.seeds)
-    return (result.diagnostics.get("stereo_reject_rate", 1.0)
-            < best.diagnostics.get("stereo_reject_rate", 1.0))
+    return result.diagnostics.get("stereo_reject_rate", 1.0) < best.diagnostics.get(
+        "stereo_reject_rate", 1.0
+    )

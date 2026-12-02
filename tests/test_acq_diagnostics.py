@@ -8,6 +8,7 @@ import os
 import numpy as np
 import pytest
 import torch
+from botorch.acquisition.analytic import LogExpectedImprovement
 
 from bouquet.io import (
     CERTIFICATE_BASE_FIELDNAMES,
@@ -23,7 +24,6 @@ from bouquet.surrogate import (
     _select_next_points_botorch,
     make_covar_module,
 )
-from botorch.acquisition.analytic import LogExpectedImprovement
 
 D = 3
 BETAS = (0.5, 1.0, 2.0)
@@ -113,9 +113,17 @@ def _all_feasible(angles):
 def _select(cert_out, prior_exponent, floor):
     x_deg, e, grad = _data()
     return _select_next_points_botorch(
-        x_deg, e, prior_module=_QuadPrior(), prior_exponent=prior_exponent,
-        prior_exponent_floor=floor, observed_gradients=grad, use_gradients=True,
-        cert_out=cert_out, cert_betas=BETAS, acq_num_restarts=4, acq_raw_samples=4,
+        x_deg,
+        e,
+        prior_module=_QuadPrior(),
+        prior_exponent=prior_exponent,
+        prior_exponent_floor=floor,
+        observed_gradients=grad,
+        use_gradients=True,
+        cert_out=cert_out,
+        cert_betas=BETAS,
+        acq_num_restarts=4,
+        acq_raw_samples=4,
         feasible=_all_feasible,
     )
 
@@ -155,10 +163,21 @@ def test_prior_floor_drops_pibo():
 def test_certificate_logger_appends_diag_columns_last(tmp_path):
     path = tmp_path / "cert.csv"
     log = create_certificate_logger(path, BETAS)
-    cert = {"mu_min": -0.1, "alpha_max": 0.01, "lb": [-0.2, -0.3, -0.4],
-            "t_select": 1.0, "t_eval": 2.0, "t_gp_fit": 0.1, "t_acq": 0.8,
-            "t_collective": 0.0, "t_cert": 0.05, "t_prior": 0.0,
-            "acq_calls": 30, "acq_points": 70, "acq_restarts": 4}
+    cert = {
+        "mu_min": -0.1,
+        "alpha_max": 0.01,
+        "lb": [-0.2, -0.3, -0.4],
+        "t_select": 1.0,
+        "t_eval": 2.0,
+        "t_gp_fit": 0.1,
+        "t_acq": 0.8,
+        "t_collective": 0.0,
+        "t_cert": 0.05,
+        "t_prior": 0.0,
+        "acq_calls": 30,
+        "acq_points": 70,
+        "acq_restarts": 4,
+    }
     log(0, -0.05, -0.05, 6, 3.0, cert)
     with path.open() as f:
         reader = csv.DictReader(f)

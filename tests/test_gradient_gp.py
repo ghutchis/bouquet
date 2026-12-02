@@ -136,16 +136,12 @@ def test_grad_mask_excludes_gradient_rows():
     g_in[~mask] = float("nan")
     s, ell, p, nv, ng, mu = 1.4, 0.7, 1.0, 1e-2, 3e-2, -0.2
 
-    model = GradientEnhancedPeriodicGP(
-        X, y.reshape(-1, 1), g_in, grad_mask=mask, period=p
-    )
+    model = GradientEnhancedPeriodicGP(X, y.reshape(-1, 1), g_in, grad_mask=mask, period=p)
     _set_hypers(model, s, ell, p, nv, ng, mu)
 
     Xs = torch.rand(5, d, dtype=torch.float64)
     post = model.posterior(Xs.unsqueeze(-2))
-    ref_mean, ref_var = _reference_value_posterior(
-        X, y, g, Xs, s, ell, p, nv, ng, mu, mask=mask
-    )
+    ref_mean, ref_var = _reference_value_posterior(X, y, g, Xs, s, ell, p, nv, ng, mu, mask=mask)
     assert torch.allclose(post.mean.reshape(-1), ref_mean, atol=1e-6)
     assert torch.allclose(post.variance.reshape(-1), ref_var, atol=1e-6)
 
@@ -226,9 +222,7 @@ def test_botorch_acquisition_integration():
     acqf = LogExpectedImprovement(model, best_f=y.max(), maximize=True)
     bounds = torch.zeros(2, d, dtype=torch.float64)
     bounds[1] = 1.0
-    candidate, value = optimize_acqf(
-        acqf, bounds=bounds, q=1, num_restarts=4, raw_samples=16
-    )
+    candidate, value = optimize_acqf(acqf, bounds=bounds, q=1, num_restarts=4, raw_samples=16)
     assert candidate.shape == (1, d)
     assert torch.isfinite(value).all()
     assert (candidate >= 0).all() and (candidate <= 1).all()

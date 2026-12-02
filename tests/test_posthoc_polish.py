@@ -13,10 +13,16 @@ def test_parse_trail_name_handles_underscores():
     mols = {"PEG_n3", "oli_PEG_n3_d09", "a003_d01", "n3"}
     # high-d arm names contain underscores
     assert pp._parse_trail_name("g/prod_nocat_PEG_n3_seed2.xyz", mols) == (
-        "prod_nocat", "PEG_n3", 2)
+        "prod_nocat",
+        "PEG_n3",
+        2,
+    )
     # mol ids contain underscores; the LONGEST matching id wins
     assert pp._parse_trail_name("grad_oli_PEG_n3_d09_seed5.xyz", mols) == (
-        "grad", "oli_PEG_n3_d09", 5)
+        "grad",
+        "oli_PEG_n3_d09",
+        5,
+    )
     assert pp._parse_trail_name("grad_a003_d01_seed1.xyz", mols) == ("grad", "a003_d01", 1)
     assert pp._parse_trail_name("grad_unknown_seed1.xyz", mols) is None
     assert pp._parse_trail_name("notatrail.xyz", mols) is None

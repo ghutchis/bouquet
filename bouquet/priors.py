@@ -10,11 +10,12 @@ import importlib.resources as importlib_resources
 import json
 import logging
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
@@ -27,13 +28,14 @@ if TYPE_CHECKING:
 try:
     from rdkit import Chem
     from rdkit.Chem import rdMolTransforms
+
     RDKIT_AVAILABLE = True
 except ImportError:
     RDKIT_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
 
-PriorTypeId = Union[str, int]
+PriorTypeId = str | int
 
 # Default cap on von Mises concentration (kappa) when a fitted prior is used as a
 # PiBO search prior. kappa=50 corresponds to a ~8 deg (1-sigma) basin, broad enough
@@ -77,7 +79,7 @@ class BivariateTopology(Enum):
 # These mirror the PAIRS table in the torsion-library generator
 # (~/torsions/rdtorsion2d-parallel.py) that the fitted priors are measured with,
 # so the atom ordering here must not be "tidied".
-TOPOLOGY_DEFINITIONS: Dict[BivariateTopology, Tuple[int, Tuple[int, ...], Tuple[int, ...]]] = {
+TOPOLOGY_DEFINITIONS: dict[BivariateTopology, tuple[int, tuple[int, ...], tuple[int, ...]]] = {
     BivariateTopology.ADJACENT: (5, (0, 1, 2, 3), (1, 2, 3, 4)),
     BivariateTopology.SKIP_ONE: (6, (0, 1, 2, 3), (2, 3, 4, 5)),
     BivariateTopology.W_SHAPE: (6, (0, 1, 2, 3), (3, 2, 4, 5)),
@@ -94,7 +96,7 @@ def _try_int(value: Any) -> PriorTypeId:
     return value
 
 
-def _matches_dihedral(match: Tuple, dihedral: Tuple) -> bool:
+def _matches_dihedral(match: tuple, dihedral: tuple) -> bool:
     """Check if match equals dihedral in either direction.
 
     Reversing a quartet leaves the dihedral angle unchanged, so both directions
@@ -128,7 +130,7 @@ class BivariateAssignment:
 # Built-in Prior Definitions (Generic Fallbacks)
 # ============================================================================
 
-BUILTIN_UNIVARIATE_PRIORS: Dict[PriorTypeId, Dict[str, Any]] = {
+BUILTIN_UNIVARIATE_PRIORS: dict[PriorTypeId, dict[str, Any]] = {
     # Generic patterns - these serve as fallbacks
     "sp3_sp3": {
         "description": "Generic sp3-sp3 single bond (gauche/anti)",
@@ -184,7 +186,7 @@ class BivariateSMARTS:
 
 
 # Generic 1D patterns (low priority fallbacks)
-BUILTIN_UNIVARIATE_SMARTS: List[UnivariateSMARTS] = [
+BUILTIN_UNIVARIATE_SMARTS: list[UnivariateSMARTS] = [
     UnivariateSMARTS(
         smarts="[CX4:1]-[CX4:2]-[CX4:3]-[CX4:4]",
         prior_type="sp3_sp3",
@@ -210,15 +212,15 @@ class BivariateVonMisesMixture(nn.Module):
 
     def __init__(
         self,
-        components: List[Dict[str, float]],
-        weights: List[float],
-        max_concentration: Optional[float] = None,
+        components: list[dict[str, float]],
+        weights: list[float],
+        max_concentration: float | None = None,
     ):
         super().__init__()
 
         weights_t = torch.tensor(weights, dtype=torch.float64)
         if weights_t.sum() == 0:
-            raise ValueError(f"Weights must sum to a non-zero value")
+            raise ValueError("Weights must sum to a non-zero value")
         weights_t = weights_t / weights_t.sum()
         self.register_buffer("weights", weights_t)
         self.register_buffer("log_weights", torch.log(weights_t))
@@ -285,13 +287,13 @@ class DihedralPriorModule(nn.Module):
     def __init__(
         self,
         dim: int,
-        univariate_assignments: Dict[int, PriorTypeId],
-        bivariate_assignments: Dict[Tuple[int, int], PriorTypeId],
-        univariate_priors: Dict[PriorTypeId, Dict],
-        bivariate_priors: Dict[PriorTypeId, Dict],
+        univariate_assignments: dict[int, PriorTypeId],
+        bivariate_assignments: dict[tuple[int, int], PriorTypeId],
+        univariate_priors: dict[PriorTypeId, dict],
+        bivariate_priors: dict[PriorTypeId, dict],
         fallback_type: PriorTypeId = "sp3_sp3",
         input_in_degrees: bool = True,
-        max_concentration: Optional[float] = DEFAULT_MAX_CONCENTRATION,
+        max_concentration: float | None = DEFAULT_MAX_CONCENTRATION,
         background_weight: float = DEFAULT_BACKGROUND_WEIGHT,
     ):
         """
@@ -338,11 +340,9 @@ class DihedralPriorModule(nn.Module):
             dims: (a.prior_type if isinstance(a, BivariateAssignment) else a)
             for dims, a in bivariate_assignments.items()
         }
-        self.bivariate_offsets: Dict[Tuple[int, int], Tuple[float, float]] = {
+        self.bivariate_offsets: dict[tuple[int, int], tuple[float, float]] = {
             dims: (
-                (a.offset1_deg, a.offset2_deg)
-                if isinstance(a, BivariateAssignment)
-                else (0.0, 0.0)
+                (a.offset1_deg, a.offset2_deg) if isinstance(a, BivariateAssignment) else (0.0, 0.0)
             )
             for dims, a in bivariate_assignments.items()
         }
@@ -359,7 +359,7 @@ class DihedralPriorModule(nn.Module):
         self._build_bivariate()
 
     @cached_property
-    def bivariate_dims(self) -> Set[int]:
+    def bivariate_dims(self) -> set[int]:
         """Dimensions handled by bivariate priors."""
         return {d for pair in self.bivariate_assignments for d in pair}
 
@@ -377,13 +377,13 @@ class DihedralPriorModule(nn.Module):
 
     def _build_univariate(self):
         """Build 1D von Mises mixture distributions."""
-        self.univariate_dists: Dict[int, Optional[MixtureSameFamily]] = {
+        self.univariate_dists: dict[int, MixtureSameFamily | None] = {
             d: self._create_univariate_dist(d)
             for d in range(self.dim)
             if d not in self.bivariate_dims
         }
 
-    def _create_univariate_dist(self, d: int) -> Optional[MixtureSameFamily]:
+    def _create_univariate_dist(self, d: int) -> MixtureSameFamily | None:
         """Create a univariate von Mises distribution for a dimension."""
         type_id = self.univariate_assignments.get(d, self.fallback_type)
         type_def = self.univariate_priors.get(type_id)
@@ -395,9 +395,7 @@ class DihedralPriorModule(nn.Module):
         if not type_def.get("means_deg"):
             return None  # Uniform
 
-        means = torch.tensor(
-            [math.radians(m) for m in type_def["means_deg"]], dtype=torch.float64
-        )
+        means = torch.tensor([math.radians(m) for m in type_def["means_deg"]], dtype=torch.float64)
         concs = torch.tensor(type_def["concentrations"], dtype=torch.float64)
         if self.max_concentration is not None:
             concs = concs.clamp(max=self.max_concentration)
@@ -411,7 +409,7 @@ class DihedralPriorModule(nn.Module):
 
     def _build_bivariate(self):
         """Build 2D bivariate von Mises distributions."""
-        self.bivariate_dists: Dict[Tuple[int, int], BivariateVonMisesMixture] = {}
+        self.bivariate_dists: dict[tuple[int, int], BivariateVonMisesMixture] = {}
         # Register as a ModuleDict too so .to(device) moves bivariate buffers.
         self._bivariate_modules = nn.ModuleDict()
 
@@ -469,7 +467,7 @@ class DihedralPriorModule(nn.Module):
         k = torch.arange(m, dtype=X.dtype, device=X.device) * full_turn
         return (x + k) / m
 
-    def forward(self, X: Tensor, symmetry_orders: Optional[Sequence[int]] = None) -> Tensor:
+    def forward(self, X: Tensor, symmetry_orders: Sequence[int] | None = None) -> Tensor:
         """
         Compute the LOG probability of X under the prior.
 
@@ -557,9 +555,7 @@ class DihedralPriorModule(nn.Module):
             angle1 = (self._to_radians(reps1) - math.radians(off1)).unsqueeze(-1)
             angle2 = (self._to_radians(reps2) - math.radians(off2)).unsqueeze(-2)
             pair_lp = dist.log_prob(angle1, angle2).flatten(-2)  # (..., q, m1*m2)
-            log_prob = log_prob + (
-                torch.logsumexp(pair_lp, dim=-1) - math.log(pair_lp.shape[-1])
-            )
+            log_prob = log_prob + (torch.logsumexp(pair_lp, dim=-1) - math.log(pair_lp.shape[-1]))
 
         # Average over informative dihedrals (mean, not sum) so the prior's
         # magnitude is O(1) in dim. n_active_dims == 0 means an all-uniform prior
@@ -578,9 +574,9 @@ class DihedralPriorModule(nn.Module):
 
     def peak_modes(
         self,
-    ) -> Tuple[
-        List[Tuple[Tuple[int, ...], List[Tuple[Tuple[float, ...], float]]]],
-        List[int],
+    ) -> tuple[
+        list[tuple[tuple[int, ...], list[tuple[tuple[float, ...], float]]]],
+        list[int],
     ]:
         """Per-axis peak locations, for seeding initial points from the prior.
 
@@ -600,8 +596,8 @@ class DihedralPriorModule(nn.Module):
             - ``uniform_dims`` lists dihedral indices with no angular preference
               (a uniform prior); callers should leave these to the optimizer.
         """
-        axes: List[Tuple[Tuple[int, ...], List[Tuple[Tuple[float, ...], float]]]] = []
-        uniform_dims: List[int] = []
+        axes: list[tuple[tuple[int, ...], list[tuple[tuple[float, ...], float]]]] = []
+        uniform_dims: list[int] = []
 
         # Univariate axes (one dim each); a None distribution is uniform (no peaks).
         for d, dist in self.univariate_dists.items():
@@ -611,8 +607,7 @@ class DihedralPriorModule(nn.Module):
             locs = dist.component_distribution.loc.detach().cpu().numpy()
             probs = dist.mixture_distribution.probs.detach().cpu().numpy()
             candidates = [
-                ((float(math.degrees(loc) % 360.0),), float(w))
-                for loc, w in zip(locs, probs)
+                ((float(math.degrees(loc) % 360.0),), float(w)) for loc, w in zip(locs, probs)
             ]
             axes.append(((d,), candidates))
 
@@ -672,8 +667,8 @@ class DihedralPriorMatcher:
 
     def __init__(
         self,
-        univariate_smarts: List[UnivariateSMARTS],
-        bivariate_smarts: List[BivariateSMARTS],
+        univariate_smarts: list[UnivariateSMARTS],
+        bivariate_smarts: list[BivariateSMARTS],
     ):
         if not RDKIT_AVAILABLE:
             raise ImportError("RDKit required for SMARTS matching")
@@ -691,7 +686,7 @@ class DihedralPriorMatcher:
         }
 
     @staticmethod
-    def _atom_map_list(smarts_mol: Chem.Mol) -> List[int]:
+    def _atom_map_list(smarts_mol: Chem.Mol) -> list[int]:
         """Precompute the atom-index permutation for atom-mapped SMARTS."""
         index_map = {}
         for atom in smarts_mol.GetAtoms():
@@ -701,7 +696,7 @@ class DihedralPriorMatcher:
         return [index_map[x] for x in sorted(index_map)]
 
     @staticmethod
-    def _compile_patterns(patterns: List) -> Dict[str, Chem.Mol]:
+    def _compile_patterns(patterns: list) -> dict[str, Chem.Mol]:
         """Compile SMARTS patterns into RDKit molecule objects."""
         compiled = {}
         for p in patterns:
@@ -712,9 +707,9 @@ class DihedralPriorMatcher:
 
     @staticmethod
     def _dihedral_on_bond(
-        dihedrals: List[Tuple[int, int, int, int]],
-        quartet: Tuple[int, ...],
-    ) -> Optional[int]:
+        dihedrals: list[tuple[int, int, int, int]],
+        quartet: tuple[int, ...],
+    ) -> int | None:
         """Index of the dihedral rotating the same bond as ``quartet``, if any."""
         bond = frozenset(quartet[1:3])
         for i, dih in enumerate(dihedrals):
@@ -724,8 +719,8 @@ class DihedralPriorMatcher:
 
     @staticmethod
     def _terminal_offset(
-        conf, quartet: Tuple[int, ...], bouquet_quartet: Tuple[int, ...]
-    ) -> Optional[float]:
+        conf, quartet: tuple[int, ...], bouquet_quartet: tuple[int, ...]
+    ) -> float | None:
         """``angle(bouquet quartet) - angle(SMARTS quartet)``, in degrees.
 
         Both quartets turn about the same bond, so this is fixed by the rigid
@@ -750,9 +745,9 @@ class DihedralPriorMatcher:
     def match_bivariate(
         self,
         mol: Chem.Mol,
-        dihedrals: List[Tuple[int, int, int, int]],
+        dihedrals: list[tuple[int, int, int, int]],
         conf_id: int = -1,
-    ) -> Dict[Tuple[int, int], BivariateAssignment]:
+    ) -> dict[tuple[int, int], BivariateAssignment]:
         """Find correlated pairs among dihedrals.
 
         Keys are ``(dim_of_dihedral1, dim_of_dihedral2)`` in the topology's own
@@ -777,14 +772,14 @@ class DihedralPriorMatcher:
         """
         conf = mol.GetConformer(conf_id) if mol.GetNumConformers() else None
 
-        results: Dict[Tuple[int, int], BivariateAssignment] = {}
+        results: dict[tuple[int, int], BivariateAssignment] = {}
         # Each dihedral joins at most ONE pair: a dihedral shared by two pairs would
         # become two independent joint axes (double-counted in ``forward`` and set to
         # conflicting values by ``peak_modes``). Patterns run highest priority first,
         # so the higher-priority pair keeps a contested dihedral; a pair that loses
         # one falls back to univariate priors for its other dihedral (assign_all).
         # This also dedups a physical pair matched in both orientations.
-        claimed: Set[int] = set()
+        claimed: set[int] = set()
 
         for pattern in self.bivariate_patterns:
             smarts_mol = self._compiled_bi.get(pattern.smarts)
@@ -825,8 +820,8 @@ class DihedralPriorMatcher:
     def assign_all(
         self,
         mol: Chem.Mol,
-        dihedrals: List[Tuple[int, int, int, int]],
-    ) -> Tuple[Dict[int, PriorTypeId], Dict[Tuple[int, int], PriorTypeId]]:
+        dihedrals: list[tuple[int, int, int, int]],
+    ) -> tuple[dict[int, PriorTypeId], dict[tuple[int, int], PriorTypeId]]:
         """
         Assign both univariate and bivariate types.
 
@@ -842,7 +837,7 @@ class DihedralPriorMatcher:
 
         # Then assign univariate to remaining in a single pass per pattern
         # (highest-priority pattern wins; each pattern runs GetSubstructMatches once).
-        remaining: Dict[Tuple[int, int, int, int], List[int]] = {}
+        remaining: dict[tuple[int, int, int, int], list[int]] = {}
         for i, dih in enumerate(dihedrals):
             if i in bivariate_dims:
                 continue
@@ -852,7 +847,7 @@ class DihedralPriorMatcher:
             if rev != key:
                 remaining.setdefault(rev, []).append(i)
 
-        univariate: Dict[int, PriorTypeId] = {}
+        univariate: dict[int, PriorTypeId] = {}
         n_unassigned = sum(1 for i in range(len(dihedrals)) if i not in bivariate_dims)
         if n_unassigned > 0:
             for pattern in self.univariate_patterns:
@@ -880,7 +875,7 @@ class DihedralPriorMatcher:
 # ============================================================================
 
 
-def load_univariate_priors_from_json(filepath: Union[str, Path]) -> Dict[str, Any]:
+def load_univariate_priors_from_json(filepath: str | Path) -> dict[str, Any]:
     """
     Load univariate prior definitions from a JSON file.
 
@@ -947,7 +942,7 @@ def load_univariate_priors_from_json(filepath: Union[str, Path]) -> Dict[str, An
     return result
 
 
-def load_bivariate_priors_from_json(filepath: Union[str, Path]) -> Dict[str, Any]:
+def load_bivariate_priors_from_json(filepath: str | Path) -> dict[str, Any]:
     """
     Load bivariate prior definitions from a JSON file.
 
@@ -1022,11 +1017,11 @@ def load_bivariate_priors_from_json(filepath: Union[str, Path]) -> Dict[str, Any
 
 def create_prior_module(
     mol: Chem.Mol,
-    dihedrals: List[Tuple[int, int, int, int]],
-    univariate_file: Optional[Union[str, Path]] = None,
-    bivariate_file: Optional[Union[str, Path]] = None,
+    dihedrals: list[tuple[int, int, int, int]],
+    univariate_file: str | Path | None = None,
+    bivariate_file: str | Path | None = None,
     fallback_type: PriorTypeId = "sp3_sp3",
-    max_concentration: Optional[float] = DEFAULT_MAX_CONCENTRATION,
+    max_concentration: float | None = DEFAULT_MAX_CONCENTRATION,
     background_weight: float = DEFAULT_BACKGROUND_WEIGHT,
 ) -> DihedralPriorModule:
     """
@@ -1124,8 +1119,8 @@ def default_torlib_path() -> Path:
 
 
 def load_torlib_smarts(
-    torlib_path: Optional[Union[str, Path]] = None,
-) -> List[UnivariateSMARTS]:
+    torlib_path: str | Path | None = None,
+) -> list[UnivariateSMARTS]:
     """Load the torsion-library SMARTS patterns as :class:`UnivariateSMARTS`.
 
     The first tab-separated column of each line is used as the (integer) prior type,
@@ -1139,7 +1134,7 @@ def load_torlib_smarts(
         List of UnivariateSMARTS with integer ``prior_type`` category labels.
     """
     path = Path(torlib_path) if torlib_path is not None else default_torlib_path()
-    patterns: List[UnivariateSMARTS] = []
+    patterns: list[UnivariateSMARTS] = []
     idx = 0
     with path.open("r") as f:
         for line in f:
@@ -1182,9 +1177,9 @@ def _cached_torlib_matcher(resolved_path: Path) -> DihedralPriorMatcher:
 
 def assign_categories(
     mol: "Chem.Mol",
-    dihedrals: List[Tuple[int, int, int, int]],
-    torlib_path: Optional[Union[str, Path]] = None,
-) -> Dict[int, PriorTypeId]:
+    dihedrals: list[tuple[int, int, int, int]],
+    torlib_path: str | Path | None = None,
+) -> dict[int, PriorTypeId]:
     """Assign a torsion-library category id to each dihedral via SMARTS matching.
 
     Categories tie chemically-equivalent rotors (e.g. the k-th backbone dihedral of
@@ -1202,7 +1197,9 @@ def assign_categories(
         pattern (unmatched dihedrals are absent and become their own singleton group
         downstream).
     """
-    path = Path(torlib_path).resolve() if torlib_path is not None else default_torlib_path().resolve()
+    path = (
+        Path(torlib_path).resolve() if torlib_path is not None else default_torlib_path().resolve()
+    )
     matcher = _cached_torlib_matcher(path)
     univariate, _bivariate = matcher.assign_all(mol, dihedrals)
     return univariate

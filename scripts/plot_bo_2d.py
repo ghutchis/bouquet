@@ -47,16 +47,13 @@ import argparse
 import math
 import sys
 from pathlib import Path
-from typing import List, Tuple
 
+import matplotlib
 import numpy as np
 import torch
 
-import matplotlib
-
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
 from botorch.acquisition.analytic import LogExpectedImprovement
 
 from bouquet.config import ENERGY_CLIP_OFFSET
@@ -81,8 +78,8 @@ _KAPPA = 0.8
 # (center_theta1_deg, center_theta2_deg, depth_eV)
 _WELLS = [
     (250.0, 280.0, 0.060),  # global basin (deepest)
-    (90.0, 110.0, 0.045),   # secondary
-    (340.0, 30.0, 0.038),   # tertiary
+    (90.0, 110.0, 0.045),  # secondary
+    (340.0, 30.0, 0.038),  # tertiary
 ]
 
 
@@ -226,14 +223,29 @@ C_GRAD = "#d62728"
 def _overlay_points(ax, obs_deg, n_init, next_deg=None, star_color=C_NEXT):
     init = obs_deg[:n_init]
     acq = obs_deg[n_init:]
-    ax.scatter(init[:, 0], init[:, 1], s=45, c=C_OBS, edgecolors="white",
-               linewidths=0.7, zorder=5)
+    ax.scatter(init[:, 0], init[:, 1], s=45, c=C_OBS, edgecolors="white", linewidths=0.7, zorder=5)
     if len(acq):
-        ax.scatter(acq[:, 0], acq[:, 1], s=45, c=C_OBS, marker="o",
-                   edgecolors="white", linewidths=0.7, zorder=5)
+        ax.scatter(
+            acq[:, 0],
+            acq[:, 1],
+            s=45,
+            c=C_OBS,
+            marker="o",
+            edgecolors="white",
+            linewidths=0.7,
+            zorder=5,
+        )
     if next_deg is not None:
-        ax.scatter([next_deg[0]], [next_deg[1]], s=180, marker="*",
-                   c=star_color, edgecolors="white", linewidths=0.8, zorder=6)
+        ax.scatter(
+            [next_deg[0]],
+            [next_deg[1]],
+            s=180,
+            marker="*",
+            c=star_color,
+            edgecolors="white",
+            linewidths=0.8,
+            zorder=6,
+        )
 
 
 def _capped_arrows(g, grad_scale, max_deg=45.0):
@@ -262,8 +274,20 @@ def _axfmt(ax, xlabel=True, ylabel=True):
 
 
 def plot_frame(
-    T1, T2, true_k, res, obs_deg, obs_grad, use_gradients, n_obs, n_init,
-    e_levels, sigma_vmax, grad_scale, out_path, show_next=True,
+    T1,
+    T2,
+    true_k,
+    res,
+    obs_deg,
+    obs_grad,
+    use_gradients,
+    n_obs,
+    n_init,
+    e_levels,
+    sigma_vmax,
+    grad_scale,
+    out_path,
+    show_next=True,
 ):
     """Render one 2x2 BO frame to a PDF."""
     M = T1.shape
@@ -277,23 +301,28 @@ def plot_frame(
 
     arm = "Gradient-enhanced GP" if use_gradients else "Value-only GP"
     fig.suptitle(
-        f"{arm}   —   {n_obs} evaluations   "
-        f"(best: {res.best_eV * EV2KCAL:.2f} kcal/mol)",
+        f"{arm}   —   {n_obs} evaluations   (best: {res.best_eV * EV2KCAL:.2f} kcal/mol)",
         fontsize=14,
     )
 
     # --- true surface ---
     cf = ax_t.contourf(T1, T2, true_k, levels=e_levels, cmap="viridis", extend="max")
-    ax_t.contour(T1, T2, true_k, levels=e_levels, colors="white",
-                 linewidths=0.3, alpha=0.4)
+    ax_t.contour(T1, T2, true_k, levels=e_levels, colors="white", linewidths=0.3, alpha=0.4)
     ax_t.set_title("True energy surface")
     if use_gradients:
         # downhill arrows (-gradient) at each observation
         v = _capped_arrows(obs_grad, grad_scale)  # (n,2), from eV/rad
         ax_t.quiver(
-            obs_deg[:, 0], obs_deg[:, 1], v[:, 0], v[:, 1],
-            color=C_GRAD, angles="xy", scale_units="xy", scale=grad_scale,
-            width=0.006, zorder=4,
+            obs_deg[:, 0],
+            obs_deg[:, 1],
+            v[:, 0],
+            v[:, 1],
+            color=C_GRAD,
+            angles="xy",
+            scale_units="xy",
+            scale=grad_scale,
+            width=0.006,
+            zorder=4,
         )
     _overlay_points(ax_t, obs_deg, n_init, nd)
     _axfmt(ax_t, xlabel=False)
@@ -301,16 +330,16 @@ def plot_frame(
 
     # --- posterior mean ---
     cf = ax_m.contourf(T1, T2, mean_k, levels=e_levels, cmap="viridis", extend="both")
-    ax_m.contour(T1, T2, mean_k, levels=e_levels, colors="white",
-                 linewidths=0.3, alpha=0.4)
+    ax_m.contour(T1, T2, mean_k, levels=e_levels, colors="white", linewidths=0.3, alpha=0.4)
     ax_m.set_title("GP posterior mean")
     _overlay_points(ax_m, obs_deg, n_init, nd)
     _axfmt(ax_m, xlabel=False, ylabel=False)
     fig.colorbar(cf, ax=ax_m, shrink=0.85, label="kcal/mol")
 
     # --- posterior uncertainty ---
-    cf = ax_s.contourf(T1, T2, sig_k, levels=np.linspace(0, sigma_vmax, 21),
-                       cmap="magma", extend="max")
+    cf = ax_s.contourf(
+        T1, T2, sig_k, levels=np.linspace(0, sigma_vmax, 21), cmap="magma", extend="max"
+    )
     ax_s.set_title(r"GP uncertainty ($\sigma$)")
     _overlay_points(ax_s, obs_deg, n_init, nd)
     _axfmt(ax_s)
@@ -329,7 +358,15 @@ def plot_frame(
 
 
 def plot_composite(
-    T1, T2, true_k, frames, show_n, n_init, e_levels, out_path, mol_img=None,
+    T1,
+    T2,
+    true_k,
+    frames,
+    show_n,
+    n_init,
+    e_levels,
+    out_path,
+    mol_img=None,
 ):
     """Summary figure: GP posterior mean at selected evaluation counts, both arms.
 
@@ -340,8 +377,9 @@ def plot_composite(
     names = [("no_gradients", "Value-only GP"), ("gradients", "Gradient-enhanced GP")]
     lead = 1
     ncol = len(show_n) + lead
-    fig, axes = plt.subplots(2, ncol, figsize=(3.0 * ncol + 0.8, 6.4),
-                             constrained_layout=True, squeeze=False)
+    fig, axes = plt.subplots(
+        2, ncol, figsize=(3.0 * ncol + 0.8, 6.4), constrained_layout=True, squeeze=False
+    )
     M = T1.shape
 
     ax = axes[0, 0]
@@ -364,20 +402,31 @@ def plot_composite(
             res = f["res"]
             mean_k = (res.mean_eV * EV2KCAL).reshape(M)
             ax.contourf(T1, T2, mean_k, levels=e_levels, cmap="viridis", extend="both")
-            ax.contour(T1, T2, mean_k, levels=e_levels, colors="white",
-                       linewidths=0.3, alpha=0.4)
+            ax.contour(T1, T2, mean_k, levels=e_levels, colors="white", linewidths=0.3, alpha=0.4)
             if name == "gradients":
                 v = _capped_arrows(f["obs_grad"], f["grad_scale"])
-                ax.quiver(f["obs_deg"][:, 0], f["obs_deg"][:, 1], v[:, 0], v[:, 1],
-                          color=C_GRAD, angles="xy", scale_units="xy",
-                          scale=f["grad_scale"], width=0.008, zorder=4)
+                ax.quiver(
+                    f["obs_deg"][:, 0],
+                    f["obs_deg"][:, 1],
+                    v[:, 0],
+                    v[:, 1],
+                    color=C_GRAD,
+                    angles="xy",
+                    scale_units="xy",
+                    scale=f["grad_scale"],
+                    width=0.008,
+                    zorder=4,
+                )
             nd = res.next_deg if n < max(by_n) else None
             _overlay_points(ax, f["obs_deg"], n_init, nd)
             ax.scatter([T1[gmin]], [T2[gmin]], marker="x", s=50, c="white", lw=1.8, zorder=6)
             _axfmt(ax, xlabel=(r == 1), ylabel=False)
-            ax.set_title(f"{n} evaluations (best {res.best_eV * EV2KCAL:.2f})"
-                         if r == 0 else f"best {res.best_eV * EV2KCAL:.2f} kcal/mol",
-                         fontsize=10)
+            ax.set_title(
+                f"{n} evaluations (best {res.best_eV * EV2KCAL:.2f})"
+                if r == 0
+                else f"best {res.best_eV * EV2KCAL:.2f} kcal/mol",
+                fontsize=10,
+            )
             if c == 0:
                 ax.set_ylabel(f"{label}\n" + r"$\theta_2$ (degrees)")
     fig.colorbar(cf, ax=axes[:, -1], shrink=0.7, label="kcal/mol")
@@ -389,9 +438,19 @@ def plot_composite(
 # BO driver
 # ---------------------------------------------------------------------------
 def run_arm(
-    use_gradients, init_deg, n_total, T1, T2, query_deg, true_k,
-    e_levels, sigma_vmax, grad_scale, out_dir,
-    energy_fn=true_energy, grad_fn=true_gradient,
+    use_gradients,
+    init_deg,
+    n_total,
+    T1,
+    T2,
+    query_deg,
+    true_k,
+    e_levels,
+    sigma_vmax,
+    grad_scale,
+    out_dir,
+    energy_fn=true_energy,
+    grad_fn=true_gradient,
 ) -> tuple[list[tuple[int, float]], list[dict]]:
     """Run one BO arm; write a frame per evaluation unless ``out_dir`` is None.
 
@@ -412,13 +471,31 @@ def run_arm(
         n = len(obs_deg)
         res = fit_arm(obs_deg, obs_eV, obs_grad, use_gradients, query_deg)
         history.append((n, res.best_eV))
-        frames.append(dict(n=n, res=res, obs_deg=obs_deg.copy(), obs_grad=obs_grad.copy(),
-                           grad_scale=grad_scale))
+        frames.append(
+            dict(
+                n=n,
+                res=res,
+                obs_deg=obs_deg.copy(),
+                obs_grad=obs_grad.copy(),
+                grad_scale=grad_scale,
+            )
+        )
         last = n >= n_total
         if out_dir is not None:
             plot_frame(
-                T1, T2, true_k, res, obs_deg, obs_grad, use_gradients, n, n_init,
-                e_levels, sigma_vmax, grad_scale, out_dir / f"frame_{n:02d}.pdf",
+                T1,
+                T2,
+                true_k,
+                res,
+                obs_deg,
+                obs_grad,
+                use_gradients,
+                n,
+                n_init,
+                e_levels,
+                sigma_vmax,
+                grad_scale,
+                out_dir / f"frame_{n:02d}.pdf",
                 show_next=not last,
             )
         if last:
@@ -432,31 +509,58 @@ def run_arm(
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--out", default="figures/bo_2d")
     ap.add_argument("--n-total", type=int, default=24, help="total evaluations per arm")
-    ap.add_argument("--n-grid", type=int, default=80,
-                    help="contour grid resolution per axis (synthetic surface only)")
     ap.add_argument(
-        "--init", type=float, nargs="+", default=None,
-        help="flat list of initial (theta1, theta2) pairs in degrees; both arms share "
-             "these (default: 30 60 150 40 60 300; with --slice, snapped to the grid)",
+        "--n-grid",
+        type=int,
+        default=80,
+        help="contour grid resolution per axis (synthetic surface only)",
     )
-    ap.add_argument("--slice", default=None,
-                    help="real-molecule 2D slice .npz from scripts/build_bo_slice.py")
-    ap.add_argument("--e-max", type=float, default=None,
-                    help="top of the energy colour scale, kcal/mol (default: surface max)")
-    ap.add_argument("--composite", type=int, nargs="+", default=None,
-                    help="evaluation counts to show in composite.pdf")
-    ap.add_argument("--seeds", type=int, default=0,
-                    help="also run this many random initial designs -> convergence.pdf")
-    ap.add_argument("--seed-n-init", type=int, default=3,
-                    help="initial points per random design (--seeds)")
-    ap.add_argument("--seed-min-kcal", type=float, default=1.0,
-                    help="random designs draw initial points only where E exceeds this "
-                         "(kcal/mol above the minimum), so no design starts already within "
-                         "the 1 kcal/mol success threshold")
+    ap.add_argument(
+        "--init",
+        type=float,
+        nargs="+",
+        default=None,
+        help="flat list of initial (theta1, theta2) pairs in degrees; both arms share "
+        "these (default: 30 60 150 40 60 300; with --slice, snapped to the grid)",
+    )
+    ap.add_argument(
+        "--slice", default=None, help="real-molecule 2D slice .npz from scripts/build_bo_slice.py"
+    )
+    ap.add_argument(
+        "--e-max",
+        type=float,
+        default=None,
+        help="top of the energy colour scale, kcal/mol (default: surface max)",
+    )
+    ap.add_argument(
+        "--composite",
+        type=int,
+        nargs="+",
+        default=None,
+        help="evaluation counts to show in composite.pdf",
+    )
+    ap.add_argument(
+        "--seeds",
+        type=int,
+        default=0,
+        help="also run this many random initial designs -> convergence.pdf",
+    )
+    ap.add_argument(
+        "--seed-n-init", type=int, default=3, help="initial points per random design (--seeds)"
+    )
+    ap.add_argument(
+        "--seed-min-kcal",
+        type=float,
+        default=1.0,
+        help="random designs draw initial points only where E exceeds this "
+        "(kcal/mol above the minimum), so no design starts already within "
+        "the 1 kcal/mol success threshold",
+    )
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -498,13 +602,16 @@ def main():
 
     gmin = np.unravel_index(int(true_k.argmin()), true_k.shape)
     where = f" [{surface.label()}]" if surface else ""
-    print(f"Global minimum near ({g[gmin[0]]:.0f}, {g[gmin[1]]:.0f}) deg{where}; "
-          f"initial points:\n{init}\n")
+    print(
+        f"Global minimum near ({g[gmin[0]]:.0f}, {g[gmin[1]]:.0f}) deg{where}; "
+        f"initial points:\n{init}\n"
+    )
 
     # Reference uncertainty scale: max sigma from the initial-only value GP, so the
     # sigma colorbar is shared across all frames AND both arms (shows the collapse).
-    ref = fit_arm(init, energy_fn(init[:, 0], init[:, 1]),
-                  grad_fn(init[:, 0], init[:, 1]), False, query_deg)
+    ref = fit_arm(
+        init, energy_fn(init[:, 0], init[:, 1]), grad_fn(init[:, 0], init[:, 1]), False, query_deg
+    )
     sigma_vmax = float((ref.sigma_eV * EV2KCAL).max())
 
     # Quiver scale: map a *typical* (median) gradient magnitude to ~30 deg, so
@@ -521,9 +628,19 @@ def main():
         torch.manual_seed(args.seed)
         np.random.seed(args.seed)
         hist[name], frames[name] = run_arm(
-            use_grad, [row for row in init], args.n_total, T1, T2, query_deg,
-            true_k, e_levels, sigma_vmax, grad_scale, out_root / name,
-            energy_fn, grad_fn,
+            use_grad,
+            [row for row in init],
+            args.n_total,
+            T1,
+            T2,
+            query_deg,
+            true_k,
+            e_levels,
+            sigma_vmax,
+            grad_scale,
+            out_root / name,
+            energy_fn,
+            grad_fn,
         )
         print(f"[{name}] wrote {len(hist[name])} frames to {out_root / name}")
 
@@ -541,8 +658,17 @@ def main():
         if surface:
             from bo_slice_common import draw_molecule
         mol_img = draw_molecule(surface) if surface else None
-        plot_composite(T1, T2, true_k, frames, args.composite, num_pairs, e_levels,
-                       out_root / "composite.pdf", mol_img=mol_img)
+        plot_composite(
+            T1,
+            T2,
+            true_k,
+            frames,
+            args.composite,
+            num_pairs,
+            e_levels,
+            out_root / "composite.pdf",
+            mol_img=mol_img,
+        )
         print(f"\nwrote {out_root / 'composite.pdf'}")
 
     if args.seeds:
@@ -558,17 +684,31 @@ def main():
             designs.append(query_deg[pick])
             for use_grad, name in [(False, "no_gradients"), (True, "gradients")]:
                 torch.manual_seed(args.seed + s)
-                h, _ = run_arm(use_grad, init_s, args.n_total, T1, T2, query_deg, true_k,
-                               e_levels, sigma_vmax, grad_scale, None, energy_fn, grad_fn)
+                h, _ = run_arm(
+                    use_grad,
+                    init_s,
+                    args.n_total,
+                    T1,
+                    T2,
+                    query_deg,
+                    true_k,
+                    e_levels,
+                    sigma_vmax,
+                    grad_scale,
+                    None,
+                    energy_fn,
+                    grad_fn,
+                )
                 H[name].append([b * EV2KCAL for _, b in h])
             print(f"  seed {s + 1}/{args.seeds} done", flush=True)
         H = {k: np.array(v) for k, v in H.items()}
         np.savez(out_root / "convergence.npz", designs_deg=np.array(designs), **H)
         title = surface.label() if surface else "Synthetic 2D surface"
-        print(f"\nConvergence over {args.seeds} random designs "
-              f"(n_init={args.seed_n_init}, initial E > {args.seed_min_kcal:g} kcal/mol):")
-        plot_convergence(H, out_root / "convergence.pdf", f"2D: {title}",
-                         n0=args.seed_n_init)
+        print(
+            f"\nConvergence over {args.seeds} random designs "
+            f"(n_init={args.seed_n_init}, initial E > {args.seed_min_kcal:g} kcal/mol):"
+        )
+        plot_convergence(H, out_root / "convergence.pdf", f"2D: {title}", n0=args.seed_n_init)
         print(f"wrote {out_root / 'convergence.pdf'}")
 
 

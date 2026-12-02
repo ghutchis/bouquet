@@ -52,12 +52,7 @@ def _shuffle_index(n: int, d: int, device, dtype=torch.long) -> torch.Tensor:
     interleaved order is ``[f_0, df/dx_1|_0, ..., df/dx_d|_0, f_1, ...]``. Same
     convention as :class:`gpytorch.kernels.RBFKernelGrad`.
     """
-    return (
-        torch.arange(n * (d + 1), device=device)
-        .view(d + 1, n)
-        .t()
-        .reshape(n * (d + 1))
-    )
+    return torch.arange(n * (d + 1), device=device).view(d + 1, n).t().reshape(n * (d + 1))
 
 
 class PeriodicKernelGrad(PeriodicKernel):
@@ -108,11 +103,7 @@ class PeriodicKernelGrad(PeriodicKernel):
         u = PI * (x1.unsqueeze(-2) - x2.unsqueeze(-3)) / period
         k11 = torch.exp((-2.0 * torch.sin(u).pow(2) / ell).sum(dim=-1))
         g = -(2.0 * PI) / (ell * period) * torch.sin(2.0 * u)
-        curv = (
-            (4.0 * PI**2) / (ell * period.pow(2)) * torch.cos(2.0 * u)
-            if need_curv
-            else None
-        )
+        curv = (4.0 * PI**2) / (ell * period.pow(2)) * torch.cos(2.0 * u) if need_curv else None
         return k11, g, curv
 
     def value_value(self, x1, x2):
@@ -197,9 +188,7 @@ class PeriodicKernelGrad(PeriodicKernel):
         hess = hess.permute(*perm).reshape(*batch_shape, n1 * d, n2 * d)
 
         # Every quadrant below is written, so no need to zero-initialize.
-        K = torch.empty(
-            *batch_shape, n1 * (d + 1), n2 * (d + 1), device=x1.device, dtype=x1.dtype
-        )
+        K = torch.empty(*batch_shape, n1 * (d + 1), n2 * (d + 1), device=x1.device, dtype=x1.dtype)
         K[..., :n1, :n2] = K11
         K[..., :n1, n2:] = vg
         K[..., n1:, :n2] = gv

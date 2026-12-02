@@ -80,10 +80,12 @@ from ase import Atoms
 # beside this file); reuse its GFN2 relaxation + CREST-cell + trail readers verbatim.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reference as ref  # noqa: E402  (_gfnff_calc, _optimize, _read_refined_xyz, _read_trail, KCAL)
+
 from bouquet.ensemble import _HAVE_IRMSD  # noqa: E402
 from bouquet.ensemble import _rmsd as full_irmsd  # noqa: E402  (iRMSD, Kabsch fallback)
 
 KCAL = ref.KCAL
+
 
 # --------------------------------------------------------------------------- #
 # Geometry helpers
@@ -127,8 +129,7 @@ def circular_diff_deg(a: float, b: float) -> float:
     return min(d, 360.0 - d)
 
 
-def operational_irmsd(embedding, crest_min, crest_angles, dihedrals,
-                      calc, molh, conn_tol) -> float:
+def operational_irmsd(embedding, crest_min, crest_angles, dihedrals, calc, molh, conn_tol) -> float:
     """bouquet's OWN move applied to one embedding: dial the rotatable dihedrals to the
     CREST minimum's optimized values, constrained-relax (FixInternals) then RELEASE and
     relax -- exactly the search-evaluation + final-relaxation pipeline -- and return the
@@ -142,11 +143,14 @@ def operational_irmsd(embedding, crest_min, crest_angles, dihedrals,
     """
     from bouquet.assess import evaluate_energy, relax_structure
     from bouquet.setup import connectivity_changed
+
     try:
-        _e, a = evaluate_energy(crest_angles, embedding, dihedrals, calc, calc,
-                                relax=True, steps=None)     # dihedrals -> CREST, hold + relax
-        a = a.copy(); a.set_constraint()                    # release the constraints
-        _e2, a2 = relax_structure(a, calc, calc, None)      # unconstrained final relax
+        _e, a = evaluate_energy(
+            crest_angles, embedding, dihedrals, calc, calc, relax=True, steps=None
+        )  # dihedrals -> CREST, hold + relax
+        a = a.copy()
+        a.set_constraint()  # release the constraints
+        _e2, a2 = relax_structure(a, calc, calc, None)  # unconstrained final relax
     except Exception:
         return float("inf")
     if connectivity_changed(a2, molh, conn_tol):
@@ -161,6 +165,7 @@ def _relax_pool(atoms_list, calc, molh, conn_tol):
     """Relax each geometry on GFN2; drop failures and connectivity-changers.
     Returns list of (relaxed_atoms, energy_eV)."""
     from bouquet.setup import connectivity_changed
+
     out = []
     for a in atoms_list:
         r = ref._optimize(a, calc)
@@ -178,6 +183,7 @@ def _read_reference_min(path: str):
     so this is the CREST-winning geometry -- already GFN2-optimized, atom order = AddHs.
     Returns Atoms or None."""
     from ase.io import read
+
     frames = read(path, index=":")
     if not frames:
         return None
@@ -203,20 +209,30 @@ def _read_reference_min(path: str):
 
 def diagnose(task: dict) -> dict:
     from rdkit import Chem
+
     from bouquet.setup import (
-        apply_charge_spin, default_multiplicity, detect_dihedrals,
+        apply_charge_spin,
+        default_multiplicity,
+        detect_dihedrals,
         get_initial_candidates,
     )
 
     mid = task["mol_id"]
-    out = {"mol_id": mid, "d": task.get("d"), "cls": task.get("cls"),
-           "gap_kcal": task["gap_kcal"], "E_star_BO": task["E_star_BO"],
-           "E_star_crest": task["E_star_crest"], "classification": None,
-           "note": ""}
+    out = {
+        "mol_id": mid,
+        "d": task.get("d"),
+        "cls": task.get("cls"),
+        "gap_kcal": task["gap_kcal"],
+        "E_star_BO": task["E_star_BO"],
+        "E_star_crest": task["E_star_crest"],
+        "classification": None,
+        "note": "",
+    }
     try:
         mol = Chem.MolFromSmiles(task["smiles"])
         if mol is None:
-            out["note"] = "bad SMILES"; return out
+            out["note"] = "bad SMILES"
+            return out
         molh = Chem.AddHs(mol)
         charge = Chem.GetFormalCharge(mol)
         calc = ref._gfnff_calc(task["method"], molh, charge)
@@ -239,7 +255,8 @@ def diagnose(task: dict) -> dict:
             # cells are not on hand. Atom order matches AddHs, so indexing is consistent.
             crest_min = _read_reference_min(task["ref_xyz"])
             if crest_min is None:
-                out["note"] = "no reference-min frame"; return out
+                out["note"] = "no reference-min frame"
+                return out
             stamp([crest_min])
         else:
             crest_raw = []
@@ -247,7 +264,8 @@ def diagnose(task: dict) -> dict:
                 crest_raw += ref._read_refined_xyz(cf)
             crest_opt = _relax_pool(stamp(crest_raw), calc, molh, conn_tol)
             if not crest_opt:
-                out["note"] = "no CREST minimum survived"; return out
+                out["note"] = "no CREST minimum survived"
+                return out
             crest_min, _crest_e = min(crest_opt, key=lambda t: t[1])
 
         # -- bouquet's best: relax the trail's best frame(s), take the min ---------
@@ -263,15 +281,17 @@ def diagnose(task: dict) -> dict:
         # its best-so-far, a valid lower bound on what the search found, so it serves that
         # role; the row is flagged `bo_censored` so a truncated best is never mistaken for a
         # converged one.
-        finals = [a for tp in task["trail_files"]
-                  for a, _e, k in ref._read_trail(tp) if k == "final"]
+        finals = [
+            a for tp in task["trail_files"] for a, _e, k in ref._read_trail(tp) if k == "final"
+        ]
         censored = not finals
         if censored:
             # Best-so-far per trail: trails are written in improvement order, so the last
             # improvement frame of each is that seed's best.
             for tp in task["trail_files"]:
-                improvements = [a for a, _e, k in ref._read_trail(tp)
-                                if k in ("improvement", "init_best")]
+                improvements = [
+                    a for a, _e, k in ref._read_trail(tp) if k in ("improvement", "init_best")
+                ]
                 if improvements:
                     finals.append(improvements[-1])
         out["bo_censored"] = censored
@@ -284,12 +304,12 @@ def diagnose(task: dict) -> dict:
         # -- rotatable-dihedral difference bouquet-best vs CREST-min ---------------
         dih = detect_dihedrals(molh)
         if dih:
-            diffs = [circular_diff_deg(d.get_angle(bo_best), d.get_angle(crest_min))
-                     for d in dih]
+            diffs = [circular_diff_deg(d.get_angle(bo_best), d.get_angle(crest_min)) for d in dih]
             out["dih_max_deg"] = round(max(diffs), 1)
             out["dih_mean_deg"] = round(float(np.mean(diffs)), 1)
-        out["bo_best_ring_rmsd"] = (round(ring_rmsd(bo_best, crest_min, ring_idx), 4)
-                                    if ring_idx else None)
+        out["bo_best_ring_rmsd"] = (
+            round(ring_rmsd(bo_best, crest_min, ring_idx), 4) if ring_idx else None
+        )
         # Full-molecule iRMSD for context (how far bouquet's best sits from CREST overall).
         out["bo_best_full_irmsd"] = round(full_irmsd(bo_best, crest_min), 4)
 
@@ -299,17 +319,19 @@ def diagnose(task: dict) -> dict:
             all_seeds = sorted(set(run_seeds) | set(range(1, task["cap_seeds"] + 1)))
             thr = task["ring_rmsd_thr"]
 
-            start_atoms: dict[int, object] = {}   # run-seed -> relaxed start embedding
-            start_rmsds: dict[int, float] = {}    # run-seed -> its ring rmsd
-            pool: dict[int, list] = {}            # seed -> [(relaxed_atoms, ring_rmsd)]
+            start_atoms: dict[int, object] = {}  # run-seed -> relaxed start embedding
+            start_rmsds: dict[int, float] = {}  # run-seed -> its ring rmsd
+            pool: dict[int, list] = {}  # seed -> [(relaxed_atoms, ring_rmsd)]
             for s in all_seeds:
                 cands, _m = get_initial_candidates(
-                    task["smiles"], seed=s, max_confs=task["cap_confs"])
+                    task["smiles"], seed=s, max_confs=task["cap_confs"]
+                )
                 stamp(cands)
                 # bouquet seeds the SEARCH from the lowest single-point embedding.
                 sp = []
                 for a in cands:
-                    aa = a.copy(); aa.calc = calc
+                    aa = a.copy()
+                    aa.calc = calc
                     try:
                         sp.append(float(aa.get_potential_energy()))
                     except Exception:
@@ -325,10 +347,12 @@ def diagnose(task: dict) -> dict:
                     start_rmsds[s] = float("inf")
 
             start_min = min((start_rmsds[s] for s in run_seeds), default=float("inf"))
-            seed_pool_min = min((min(r for _a, r in pool[s]) for s in run_seeds
-                                 if pool[s]), default=float("inf"))
-            capability_min = min((min(r for _a, r in pool[s]) for s in all_seeds
-                                  if pool[s]), default=float("inf"))
+            seed_pool_min = min(
+                (min(r for _a, r in pool[s]) for s in run_seeds if pool[s]), default=float("inf")
+            )
+            capability_min = min(
+                (min(r for _a, r in pool[s]) for s in all_seeds if pool[s]), default=float("inf")
+            )
             out["start_ring_rmsd_min"] = round(start_min, 4)
             out["seed_pool_ring_rmsd"] = round(seed_pool_min, 4)
             out["capability_ring_rmsd"] = round(capability_min, 4)
@@ -342,8 +366,7 @@ def diagnose(task: dict) -> dict:
                 crest_ang = [d.get_angle(crest_min) for d in dih]
 
                 def op_reach(atoms):
-                    return operational_irmsd(atoms, crest_min, crest_ang, dih,
-                                             calc, molh, conn_tol)
+                    return operational_irmsd(atoms, crest_min, crest_ang, dih, calc, molh, conn_tol)
 
                 # Only the ring-CLOSEST op_cap embeddings per seed are worth testing:
                 # the operational move needs a compatible ring, so farther puckers can
@@ -355,8 +378,10 @@ def diagnose(task: dict) -> dict:
                             best = min(best, op_reach(a))
                     return best
 
-                op_start_min = min((op_reach(start_atoms[s]) for s in run_seeds
-                                    if s in start_atoms), default=float("inf"))
+                op_start_min = min(
+                    (op_reach(start_atoms[s]) for s in run_seeds if s in start_atoms),
+                    default=float("inf"),
+                )
                 op_seed_pool = pool_op_min(run_seeds)
                 op_capability = pool_op_min(all_seeds)
                 out["op_start_irmsd_min"] = round(op_start_min, 4)
@@ -400,7 +425,9 @@ def diagnose(task: dict) -> dict:
         # -- optional geometry dump for eyeballing --------------------------------
         if task.get("dump_dir"):
             from ase.io import write
-            dd = Path(task["dump_dir"]); dd.mkdir(parents=True, exist_ok=True)
+
+            dd = Path(task["dump_dir"])
+            dd.mkdir(parents=True, exist_ok=True)
             write(dd / f"{mid}_crest_min.xyz", crest_min)
             write(dd / f"{mid}_bo_best.xyz", bo_best)
     except Exception as e:  # keep the batch alive
@@ -413,74 +440,148 @@ def diagnose(task: dict) -> dict:
 # --------------------------------------------------------------------------- #
 def load_manifest(path: Path) -> dict:
     import pandas as pd
+
     man = pd.read_csv(path)
     key = "mol_id"
     smi = "raw_smiles" if "raw_smiles" in man.columns else "smiles"
-    return {r[key]: {"smiles": r[smi], "d": r.get("d"), "cls": r.get("cls")}
-            for _, r in man.iterrows()}
+    return {
+        r[key]: {"smiles": r[smi], "d": r.get("d"), "cls": r.get("cls")} for _, r in man.iterrows()
+    }
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--reference-dir", type=Path, required=True,
-                    help="dir of reference.py <mol_id>.json (has E_star_crest / E_star_BO)")
-    ap.add_argument("--geom-dir", type=Path, required=True,
-                    help="bouquet geometry trails (*_<mol_id>_seed*.xyz)")
-    ap.add_argument("--crest-dir", type=Path, default=None,
-                    help="ensemble_bench CREST cells (<mol_id>/<crest-glob>). Omit and pass "
-                         "--crest-from-reference when the raw cells aren't available.")
-    ap.add_argument("--crest-glob", default="crest_*/refined.xyz",
-                    help="glob under <crest-dir>/<mol_id> (default: %(default)s)")
-    ap.add_argument("--crest-from-reference", action="store_true",
-                    help="take the CREST-winning geometry from the global-min frame of "
-                         "reference/<mol_id>.xyz instead of the raw CREST cells (valid "
-                         "because the global min of a CREST-wins molecule IS the CREST "
-                         "minimum). Use when --crest-dir cells are not on hand.")
-    ap.add_argument("--manifest", type=Path, required=True,
-                    help="CSV with mol_id + raw_smiles (select_smiles / autosteps-calib)")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--reference-dir",
+        type=Path,
+        required=True,
+        help="dir of reference.py <mol_id>.json (has E_star_crest / E_star_BO)",
+    )
+    ap.add_argument(
+        "--geom-dir",
+        type=Path,
+        required=True,
+        help="bouquet geometry trails (*_<mol_id>_seed*.xyz)",
+    )
+    ap.add_argument(
+        "--crest-dir",
+        type=Path,
+        default=None,
+        help="ensemble_bench CREST cells (<mol_id>/<crest-glob>). Omit and pass "
+        "--crest-from-reference when the raw cells aren't available.",
+    )
+    ap.add_argument(
+        "--crest-glob",
+        default="crest_*/refined.xyz",
+        help="glob under <crest-dir>/<mol_id> (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--crest-from-reference",
+        action="store_true",
+        help="take the CREST-winning geometry from the global-min frame of "
+        "reference/<mol_id>.xyz instead of the raw CREST cells (valid "
+        "because the global min of a CREST-wins molecule IS the CREST "
+        "minimum). Use when --crest-dir cells are not on hand.",
+    )
+    ap.add_argument(
+        "--manifest",
+        type=Path,
+        required=True,
+        help="CSV with mol_id + raw_smiles (select_smiles / autosteps-calib)",
+    )
     ap.add_argument("--method", default="gfn2", help="relaxation surface (default gfn2)")
     ap.add_argument("--out", type=Path, required=True, help="output CSV")
-    ap.add_argument("--dump-dir", type=Path, default=None,
-                    help="if set, write crest-min and bouquet-best XYZ per molecule")
-    ap.add_argument("--gap-kcal", type=float, default=0.5,
-                    help="min kcal/mol CREST must beat bouquet by to be analysed")
-    ap.add_argument("--ring-rmsd", type=float, default=0.125,
-                    help="ring-atom RMSD (A) below which a pucker counts as reached")
-    ap.add_argument("--run-seeds", type=int, nargs="+", default=[1, 2, 3],
-                    help="seeds the benchmark actually ran (for the seed-pool probe)")
-    ap.add_argument("--cap-seeds", type=int, default=5,
-                    help="expanded-capability probe: ETKDG seeds 1..N (default 5)")
-    ap.add_argument("--cap-confs", type=int, default=16,
-                    help="max ETKDG embeddings per seed (default 16, = production cap)")
-    ap.add_argument("--no-allow-censored", dest="allow_censored", action="store_false",
-                    help="require a completed run ('final' frame). OFF by default: at d>=8 "
-                         "every benchmark run is wall-censored, and excluding them left 55 "
-                         "of 82 CREST wins undiagnosed. The classification rests on the "
-                         "operational test over ETKDG embeddings, not on the BO endpoint, so "
-                         "a censored run's best-so-far serves fine -- rows are flagged "
-                         "bo_censored so a truncated best is never read as converged.")
-    ap.add_argument("--crest-max", type=int, default=60,
-                    help="cap on CREST cell minima to re-optimize per molecule")
-    ap.add_argument("--no-operational", dest="operational", action="store_false",
-                    help="skip the operational reachability test (faster, ring-SHAPE only). "
-                         "The operational test -- dial each embedding's rotatable dihedrals "
-                         "to the CREST-min values, apply bouquet's own constrained-then-"
-                         "unconstrained relaxation, and measure full iRMSD to CREST-min -- "
-                         "is ON by default and drives the classification, including the "
-                         "RING_FLIP_MISS (right ring shape, wrong flip / axial-vs-equatorial) "
-                         "category. It costs ~2 extra GFN2 relaxations per tested embedding; "
-                         "disabling it removes RING_FLIP_MISS (a flip then reads as "
-                         "DIHEDRAL_MISS, since ring-shape iRMSD merges the two chairs).")
+    ap.add_argument(
+        "--dump-dir",
+        type=Path,
+        default=None,
+        help="if set, write crest-min and bouquet-best XYZ per molecule",
+    )
+    ap.add_argument(
+        "--gap-kcal",
+        type=float,
+        default=0.5,
+        help="min kcal/mol CREST must beat bouquet by to be analysed",
+    )
+    ap.add_argument(
+        "--ring-rmsd",
+        type=float,
+        default=0.125,
+        help="ring-atom RMSD (A) below which a pucker counts as reached",
+    )
+    ap.add_argument(
+        "--run-seeds",
+        type=int,
+        nargs="+",
+        default=[1, 2, 3],
+        help="seeds the benchmark actually ran (for the seed-pool probe)",
+    )
+    ap.add_argument(
+        "--cap-seeds",
+        type=int,
+        default=5,
+        help="expanded-capability probe: ETKDG seeds 1..N (default 5)",
+    )
+    ap.add_argument(
+        "--cap-confs",
+        type=int,
+        default=16,
+        help="max ETKDG embeddings per seed (default 16, = production cap)",
+    )
+    ap.add_argument(
+        "--no-allow-censored",
+        dest="allow_censored",
+        action="store_false",
+        help="require a completed run ('final' frame). OFF by default: at d>=8 "
+        "every benchmark run is wall-censored, and excluding them left 55 "
+        "of 82 CREST wins undiagnosed. The classification rests on the "
+        "operational test over ETKDG embeddings, not on the BO endpoint, so "
+        "a censored run's best-so-far serves fine -- rows are flagged "
+        "bo_censored so a truncated best is never read as converged.",
+    )
+    ap.add_argument(
+        "--crest-max",
+        type=int,
+        default=60,
+        help="cap on CREST cell minima to re-optimize per molecule",
+    )
+    ap.add_argument(
+        "--no-operational",
+        dest="operational",
+        action="store_false",
+        help="skip the operational reachability test (faster, ring-SHAPE only). "
+        "The operational test -- dial each embedding's rotatable dihedrals "
+        "to the CREST-min values, apply bouquet's own constrained-then-"
+        "unconstrained relaxation, and measure full iRMSD to CREST-min -- "
+        "is ON by default and drives the classification, including the "
+        "RING_FLIP_MISS (right ring shape, wrong flip / axial-vs-equatorial) "
+        "category. It costs ~2 extra GFN2 relaxations per tested embedding; "
+        "disabling it removes RING_FLIP_MISS (a flip then reads as "
+        "DIHEDRAL_MISS, since ring-shape iRMSD merges the two chairs).",
+    )
     ap.set_defaults(operational=True)
-    ap.add_argument("--op-rmsd", type=float, default=0.125,
-                    help="full-molecule iRMSD (A) below which the operational move counts "
-                         "as reaching the CREST minimum (default 0.125)")
-    ap.add_argument("--op-max-confs", type=int, default=8,
-                    help="operational test runs on the ring-closest N embeddings per seed "
-                         "(default 8; bounds the extra relaxations)")
-    ap.add_argument("--conn-tol", type=float, default=1.3,
-                    help="bond-perception tolerance for the connectivity guard")
+    ap.add_argument(
+        "--op-rmsd",
+        type=float,
+        default=0.125,
+        help="full-molecule iRMSD (A) below which the operational move counts "
+        "as reaching the CREST minimum (default 0.125)",
+    )
+    ap.add_argument(
+        "--op-max-confs",
+        type=int,
+        default=8,
+        help="operational test runs on the ring-closest N embeddings per seed "
+        "(default 8; bounds the extra relaxations)",
+    )
+    ap.add_argument(
+        "--conn-tol",
+        type=float,
+        default=1.3,
+        help="bond-perception tolerance for the connectivity guard",
+    )
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--mols", default=None, help="comma-separated mol_id subset")
     args = ap.parse_args()
@@ -505,8 +606,7 @@ def main() -> None:
                     text = fh.read()
                 if "kind=final" in text:
                     return True
-                if args.allow_censored and ("kind=improvement" in text
-                                            or "kind=init_best" in text):
+                if args.allow_censored and ("kind=improvement" in text or "kind=init_best" in text):
                     return True
             except OSError:
                 pass
@@ -524,12 +624,14 @@ def main() -> None:
             continue
         ec, eb = o.get("E_star_crest"), o.get("E_star_BO")
         if ec is None:
-            skipped_no_crest += 1; continue
+            skipped_no_crest += 1
+            continue
         if eb is None:
             continue
         gap = (eb - ec) * KCAL  # >0 => CREST lower => CREST wins
         if gap < args.gap_kcal:
-            skipped_bo_wins += 1; continue
+            skipped_bo_wins += 1
+            continue
         if mid not in manifest:
             continue
         m = manifest[mid]
@@ -537,7 +639,8 @@ def main() -> None:
         if not trails:
             continue
         if not _run_completed(trails):
-            skipped_incomplete += 1; continue   # censored / not-yet-finished run
+            skipped_incomplete += 1
+            continue  # censored / not-yet-finished run
         if args.crest_from_reference:
             ref_xyz = args.reference_dir / f"{mid}.xyz"
             if not ref_xyz.exists():
@@ -548,48 +651,88 @@ def main() -> None:
             ref_xyz = None
             if not crest_files:
                 continue
-        tasks.append({
-            "mol_id": mid, "smiles": m["smiles"], "d": m.get("d"), "cls": m.get("cls"),
-            "gap_kcal": round(gap, 3), "E_star_BO": eb, "E_star_crest": ec,
-            "method": args.method, "trail_files": trails, "crest_files": crest_files,
-            "crest_from_reference": args.crest_from_reference,
-            "ref_xyz": str(ref_xyz) if ref_xyz else None,
-            "run_seeds": args.run_seeds, "cap_seeds": args.cap_seeds,
-            "cap_confs": args.cap_confs, "crest_max": args.crest_max,
-            "ring_rmsd_thr": args.ring_rmsd, "conn_tol": args.conn_tol,
-            "operational": args.operational, "op_rmsd": args.op_rmsd,
-            "op_max_confs": args.op_max_confs,
-            "dump_dir": str(args.dump_dir) if args.dump_dir else None,
-        })
+        tasks.append(
+            {
+                "mol_id": mid,
+                "smiles": m["smiles"],
+                "d": m.get("d"),
+                "cls": m.get("cls"),
+                "gap_kcal": round(gap, 3),
+                "E_star_BO": eb,
+                "E_star_crest": ec,
+                "method": args.method,
+                "trail_files": trails,
+                "crest_files": crest_files,
+                "crest_from_reference": args.crest_from_reference,
+                "ref_xyz": str(ref_xyz) if ref_xyz else None,
+                "run_seeds": args.run_seeds,
+                "cap_seeds": args.cap_seeds,
+                "cap_confs": args.cap_confs,
+                "crest_max": args.crest_max,
+                "ring_rmsd_thr": args.ring_rmsd,
+                "conn_tol": args.conn_tol,
+                "operational": args.operational,
+                "op_rmsd": args.op_rmsd,
+                "op_max_confs": args.op_max_confs,
+                "dump_dir": str(args.dump_dir) if args.dump_dir else None,
+            }
+        )
 
-    print(f"CREST-wins candidates: {len(tasks)}  (skipped: {skipped_no_crest} no CREST ref, "
-          f"{skipped_bo_wins} bouquet>=CREST, {skipped_incomplete} incomplete/censored run)")
+    print(
+        f"CREST-wins candidates: {len(tasks)}  (skipped: {skipped_no_crest} no CREST ref, "
+        f"{skipped_bo_wins} bouquet>=CREST, {skipped_incomplete} incomplete/censored run)"
+    )
     if not tasks:
-        print("Nothing to analyse."); return
+        print("Nothing to analyse.")
+        return
 
     if not _HAVE_IRMSD:
-        print("WARNING: iRMSD wheel not importable; ring metric falls back to Kabsch, "
-              "which over-reports mirror-image puckers. Install the 'irmsd' extra "
-              "(pixi -e irmsd / -e all) before trusting RING_MISS calls.")
+        print(
+            "WARNING: iRMSD wheel not importable; ring metric falls back to Kabsch, "
+            "which over-reports mirror-image puckers. Install the 'irmsd' extra "
+            "(pixi -e irmsd / -e all) before trusting RING_MISS calls."
+        )
 
-    cols = ["mol_id", "d", "cls", "gap_kcal", "E_star_BO", "E_star_crest",
-            "n_flex_ring_atoms", "classification",
-            "start_ring_ok", "start_ring_rmsd_min", "bo_best_ring_rmsd",
-            "bo_best_full_irmsd", "seed_pool_hit", "seed_pool_ring_rmsd",
-            "capability_hit", "capability_ring_rmsd"]
+    cols = [
+        "mol_id",
+        "d",
+        "cls",
+        "gap_kcal",
+        "E_star_BO",
+        "E_star_crest",
+        "n_flex_ring_atoms",
+        "classification",
+        "start_ring_ok",
+        "start_ring_rmsd_min",
+        "bo_best_ring_rmsd",
+        "bo_best_full_irmsd",
+        "seed_pool_hit",
+        "seed_pool_ring_rmsd",
+        "capability_hit",
+        "capability_ring_rmsd",
+    ]
     if args.operational:
-        cols += ["op_start_ok", "op_start_irmsd_min", "op_seed_pool_hit",
-                 "op_seed_pool_irmsd", "op_capability_hit", "op_capability_irmsd"]
+        cols += [
+            "op_start_ok",
+            "op_start_irmsd_min",
+            "op_seed_pool_hit",
+            "op_seed_pool_irmsd",
+            "op_capability_hit",
+            "op_capability_irmsd",
+        ]
     cols += ["dih_max_deg", "dih_mean_deg", "bo_censored", "note"]
     rows = []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         for r in ex.map(diagnose, tasks):
             rows.append(r)
-            print(f"  {r['mol_id']:28} {str(r['classification']):28} "
-                  f"gap={r['gap_kcal']:+.2f}  {r.get('note','')}")
+            print(
+                f"  {r['mol_id']:28} {str(r['classification']):28} "
+                f"gap={r['gap_kcal']:+.2f}  {r.get('note', '')}"
+            )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     import csv
+
     with open(args.out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
@@ -597,10 +740,16 @@ def main() -> None:
 
     # Summary tally.
     from collections import Counter
+
     tally = Counter(r["classification"] for r in rows if r["classification"])
     print("\n=== classification summary ===")
-    for k in ("DIHEDRAL_MISS", "RING_FLIP_MISS", "RING_MISS__IN_SEED_POOL",
-              "RING_MISS__ETKDG_REACHABLE", "RING_MISS__ETKDG_UNREACHABLE"):
+    for k in (
+        "DIHEDRAL_MISS",
+        "RING_FLIP_MISS",
+        "RING_MISS__IN_SEED_POOL",
+        "RING_MISS__ETKDG_REACHABLE",
+        "RING_MISS__ETKDG_UNREACHABLE",
+    ):
         print(f"  {k:32} {tally.get(k, 0)}")
     errs = [r for r in rows if not r["classification"]]
     if errs:

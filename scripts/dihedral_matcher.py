@@ -12,9 +12,9 @@ Usage:
 
 import argparse
 from pathlib import Path
+
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdMolTransforms
-import math
 
 
 def load_smarts_patterns(filepath: str) -> list[str]:
@@ -24,7 +24,7 @@ def load_smarts_patterns(filepath: str) -> list[str]:
         for line in f:
             line = line.strip()
             # Skip empty lines and comments
-            if line and not line.startswith('#'):
+            if line and not line.startswith("#"):
                 patterns.append(line)
     return patterns
 
@@ -94,7 +94,10 @@ def match_dihedrals_to_patterns(mol, smarts_patterns: list[str]) -> dict:
 
             # Always update with later (more specific) pattern
             # Or add if this is a new dihedral
-            if norm_indices not in dihedral_matches or pattern_idx > dihedral_matches[norm_indices][0]:
+            if (
+                norm_indices not in dihedral_matches
+                or pattern_idx > dihedral_matches[norm_indices][0]
+            ):
                 angle = get_dihedral_angle(mol, match)
                 dihedral_matches[norm_indices] = (pattern_idx, angle, smarts)
 
@@ -102,22 +105,25 @@ def match_dihedrals_to_patterns(mol, smarts_patterns: list[str]) -> dict:
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description='Match dihedral angles to SMARTS patterns'
+    parser = argparse.ArgumentParser(description="Match dihedral angles to SMARTS patterns")
+    parser.add_argument("molfile", help="Input molecule file (.mol, .mol2, .sdf)")
+    parser.add_argument("patterns", help="File containing SMARTS patterns (one per line)")
+    parser.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="Output file (CSV format). If not specified, prints to stdout",
     )
-    parser.add_argument('molfile', help='Input molecule file (.mol, .mol2, .sdf)')
-    parser.add_argument('patterns', help='File containing SMARTS patterns (one per line)')
-    parser.add_argument('-o', '--output', default=None,
-                        help='Output file (CSV format). If not specified, prints to stdout')
-    parser.add_argument('--add-hydrogens', action='store_true',
-                        help='Add hydrogens to the molecule before matching')
+    parser.add_argument(
+        "--add-hydrogens", action="store_true", help="Add hydrogens to the molecule before matching"
+    )
     args = parser.parse_args()
 
     # Load molecule
     mol_path = Path(args.molfile)
-    if mol_path.suffix.lower() in ['.mol', '.sdf']:
+    if mol_path.suffix.lower() in [".mol", ".sdf"]:
         mol = Chem.MolFromMolFile(str(mol_path), removeHs=False)
-    elif mol_path.suffix.lower() == '.mol2':
+    elif mol_path.suffix.lower() == ".mol2":
         mol = Chem.MolFromMol2File(str(mol_path), removeHs=False)
     else:
         raise ValueError(f"Unsupported file format: {mol_path.suffix}")
@@ -147,13 +153,13 @@ def main():
     lines = ["atom_i,atom_j,atom_k,atom_l,pattern_index,angle_degrees,smarts"]
     for (i, j, k, l), (pattern_idx, angle, smarts) in sorted(matches.items()):
         # Escape any commas in SMARTS for CSV
-        smarts_escaped = f'"{smarts}"' if ',' in smarts else smarts
+        smarts_escaped = f'"{smarts}"' if "," in smarts else smarts
         lines.append(f"{i},{j},{k},{l},{pattern_idx},{angle:.2f},{smarts_escaped}")
 
-    output_text = '\n'.join(lines)
+    output_text = "\n".join(lines)
 
     if args.output:
-        with open(args.output, 'w') as f:
+        with open(args.output, "w") as f:
             f.write(output_text)
         print(f"Results written to {args.output}")
     else:
@@ -161,5 +167,5 @@ def main():
         print(output_text)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

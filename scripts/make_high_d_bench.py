@@ -66,8 +66,17 @@ SMI_SOURCES = [
 MIN_D = 1
 
 # chemistry -> class. Anything not listed is a one-off foldamer.
-LADDERS = {"polyethylene", "PEG", "polypropylene", "polyglycine", "polyalanine",
-           "polyserine", "nylon6", "Aib", "b3homoAla"}
+LADDERS = {
+    "polyethylene",
+    "PEG",
+    "polypropylene",
+    "polyglycine",
+    "polyalanine",
+    "polyserine",
+    "nylon6",
+    "Aib",
+    "b3homoAla",
+}
 # high-d-ladder labelled polyalanine_n2..n5 "peptide" while high-d-lowmode labelled
 # n6..n8 "polyalanine" -- one ladder under two labels, which split the very series this
 # set exists to study (the oligoalanine helix). Relabel so n2..n8 read as one.
@@ -80,15 +89,23 @@ ALIAS = {f"polyala_n{i}": f"polyalanine_n{i}" for i in (2, 3, 4, 5)}
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--smiles-dir", type=Path, default=Path(__file__).resolve().parent.parent / "smiles")
-    ap.add_argument("--core-max-d", type=int, default=25,
-                    help="d at or below which a CREST reference is considered affordable")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--smiles-dir", type=Path, default=Path(__file__).resolve().parent.parent / "smiles"
+    )
+    ap.add_argument(
+        "--core-max-d",
+        type=int,
+        default=25,
+        help="d at or below which a CREST reference is considered affordable",
+    )
     ap.add_argument("--out", default="high-d-bench", help="output stem under --smiles-dir")
     args = ap.parse_args()
 
     from rdkit import Chem, RDLogger
+
     RDLogger.DisableLog("rdApp.*")
 
     rows: dict[str, dict] = {}
@@ -113,8 +130,13 @@ def main() -> None:
                 assert prev["d"] == int(r["d"]), (name, prev["d"], r["d"])
                 prev["source"] = f"{prev['source']}+{stem}"
                 continue
-            rows[name] = {"name": name, "smiles": r["smiles"], "d": int(r["d"]),
-                          "chemistry": chem, "source": stem}
+            rows[name] = {
+                "name": name,
+                "smiles": r["smiles"],
+                "d": int(r["d"]),
+                "chemistry": chem,
+                "source": stem,
+            }
 
     # --- extra .smi sources -------------------------------------------------------
     from bouquet.setup import detect_dihedrals
@@ -136,13 +158,19 @@ def main() -> None:
                 autonamed.append((stem, name))
             key = Chem.CanonSmiles(smi)
             if key in by_canon:
-                continue                       # already in via one of the CSVs
+                continue  # already in via one of the CSVs
             d = len(detect_dihedrals(Chem.AddHs(Chem.MolFromSmiles(smi))))
             if d < MIN_D:
                 skipped.append((stem, name, d))
                 continue
-            rows[name] = {"name": name, "smiles": smi, "d": d,
-                          "chemistry": chem or name, "source": stem, "_class": cls}
+            rows[name] = {
+                "name": name,
+                "smiles": smi,
+                "d": d,
+                "chemistry": chem or name,
+                "source": stem,
+                "_class": cls,
+            }
             by_canon[key] = name
 
     # Names end up embedded in output filenames (grad_<name>_seed#.log and friends), so
@@ -167,32 +195,60 @@ def main() -> None:
 
     out = []
     for name, r in sorted(rows.items(), key=lambda kv: (kv[1]["d"], kv[0])):
-        cls = r.get("_class") or ("ladder" if r["chemistry"] in LADDERS else
-                                  "irregular" if r["chemistry"] in IRREGULAR else "foldamer")
-        out.append({"name": name, "smiles": r["smiles"], "d": r["d"],
-                    "chemistry": r["chemistry"], "class": cls,
-                    "tier": "core" if r["d"] <= args.core_max_d else "ext",
-                    "aka": aka.get(name, ""),
-                    "stopbench_id": sb.get(Chem.CanonSmiles(r["smiles"]), ""),
-                    "source": r["source"]})
+        cls = r.get("_class") or (
+            "ladder"
+            if r["chemistry"] in LADDERS
+            else "irregular"
+            if r["chemistry"] in IRREGULAR
+            else "foldamer"
+        )
+        out.append(
+            {
+                "name": name,
+                "smiles": r["smiles"],
+                "d": r["d"],
+                "chemistry": r["chemistry"],
+                "class": cls,
+                "tier": "core" if r["d"] <= args.core_max_d else "ext",
+                "aka": aka.get(name, ""),
+                "stopbench_id": sb.get(Chem.CanonSmiles(r["smiles"]), ""),
+                "source": r["source"],
+            }
+        )
 
     stem = args.smiles_dir / args.out
     with open(stem.with_suffix(".csv"), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["name", "smiles", "d", "chemistry", "class",
-                                          "tier", "aka", "stopbench_id", "source"])
-        w.writeheader(); w.writerows(out)
+        w = csv.DictWriter(
+            f,
+            fieldnames=[
+                "name",
+                "smiles",
+                "d",
+                "chemistry",
+                "class",
+                "tier",
+                "aka",
+                "stopbench_id",
+                "source",
+            ],
+        )
+        w.writeheader()
+        w.writerows(out)
     with open(stem.with_suffix(".smi"), "w") as f:
         for r in out:
             f.write(f"{r['smiles']}\t{r['name']}\n")
 
     import collections
+
     bycls = collections.Counter((r["class"], r["tier"]) for r in out)
-    print(f"{len(out)} molecules ({n_drop} stopbench 'diverse-*' rows dropped, "
-          f"{len(aka)} names normalised)")
+    print(
+        f"{len(out)} molecules ({n_drop} stopbench 'diverse-*' rows dropped, "
+        f"{len(aka)} names normalised)"
+    )
     for k in sorted(bycls):
         print(f"  {k[0]:<10} {k[1]:<5} {bycls[k]}")
     print(f"  d range: {out[0]['d']}-{out[-1]['d']}")
-    print(f"  core (d<={args.core_max_d}): {sum(1 for r in out if r['tier']=='core')}")
+    print(f"  core (d<={args.core_max_d}): {sum(1 for r in out if r['tier'] == 'core')}")
     print(f"  also in stopbench-500: {sum(1 for r in out if r['stopbench_id'])}")
     for src, name, d in skipped:
         print(f"  SKIPPED {src}:{name} d={d} -- no rotatable dihedrals")

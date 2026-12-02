@@ -17,9 +17,9 @@ from bouquet.setup import detect_dihedrals, mol_to_ase_atoms
 from bouquet.solver import plan_initial_points
 from bouquet.subspace import LowEnergySubspace
 from bouquet.surrogate import (
-    _SymmetryScaledPrior,
     _fit_gradient_gp,
     _select_next_points_botorch,
+    _SymmetryScaledPrior,
 )
 
 
@@ -64,16 +64,16 @@ class TestSymmetryDetection:
         assert _orders("O=C([O-])c1ccccc1") == [2]
 
     def test_c6_combined_c2_and_c3(self):
-        assert _orders("Cc1ccccc1") == [6]          # toluene
-        assert _orders("FC(F)(F)c1ccccc1") == [6]   # benzotrifluoride
-        assert _orders("[n+]1(ccccc1)C") == [6]     # N-methylpyridinium
+        assert _orders("Cc1ccccc1") == [6]  # toluene
+        assert _orders("FC(F)(F)c1ccccc1") == [6]  # benzotrifluoride
+        assert _orders("[n+]1(ccccc1)C") == [6]  # N-methylpyridinium
 
     def test_negative_controls_stay_order_1(self):
         # meta-Cl-phenyl & 2-naphthyl & 2-pyridyl are NOT C2 symmetric
         assert _orders("Clc1cccc(-c2ccccc2)c1") == [2]  # unsubstituted Ph side is still C2!
-        assert _orders("CCc1cccc(Cl)c1") == [1, 3]      # m-Cl-Ph is 1, -CH3 is 3
-        assert _orders("CCc1ccc2ccccc2c1") == [1, 3]    # 2-naphthyl is 1, -CH3 is 3
-        assert _orders("CCc1ccccn1") == [1, 3]          # 2-pyridyl is 1, -CH3 is 3
+        assert _orders("CCc1cccc(Cl)c1") == [1, 3]  # m-Cl-Ph is 1, -CH3 is 3
+        assert _orders("CCc1ccc2ccccc2c1") == [1, 3]  # 2-naphthyl is 1, -CH3 is 3
+        assert _orders("CCc1ccccn1") == [1, 3]  # 2-pyridyl is 1, -CH3 is 3
         # para-OH and para-Me have internal rotatable bonds -> phenyl bond stays 1
         assert _orders("CCc1ccc(O)cc1") == [1, 1, 3]
         assert _orders("CCc1ccc(C)cc1") == [1, 3, 3]
@@ -145,7 +145,7 @@ class TestSymmetryInSurrogateAndEnsemble:
         deg = torch.linspace(5.0, 115.0, 8, dtype=torch.float64).unsqueeze(-1)
         rad = deg * (math.pi / 180.0)
         raw_y = -torch.cos(3.0 * rad).squeeze(-1)
-        grads = (3.0 * torch.sin(3.0 * rad))  # (8, 1) eV/rad
+        grads = 3.0 * torch.sin(3.0 * rad)  # (8, 1) eV/rad
 
         sym = (3,)
         periods = torch.tensor([120.0], dtype=torch.float64)
@@ -164,7 +164,7 @@ class TestSymmetryInSurrogateAndEnsemble:
         with torch.no_grad():
             mu_std = gp.posterior(u_test).mean.reshape(-1)
         e_pred = -(mu_std * y_std.item() + neg_mean.item())
-        assert float(e_pred[0]) == pytest.approx(1.0, abs=0.05)   # 60 deg -> +1.0
+        assert float(e_pred[0]) == pytest.approx(1.0, abs=0.05)  # 60 deg -> +1.0
         assert float(e_pred[1]) == pytest.approx(-1.0, abs=0.05)  # 0 deg -> -1.0
 
     def test_symmetry_scaled_prior_averages_equivalent_angles(self):
@@ -196,9 +196,20 @@ class TestSymmetryInSurrogateAndEnsemble:
     def test_symmetry_scaled_prior_period_boundaries_agree(self):
         """u=0 and u=1 are the same physical angle and must score identically,
         for univariate and (jointly) bivariate factors."""
-        biv = {"t": {"components": [{"mu1_deg": 70.0, "mu2_deg": 200.0, "kappa1": 4.0,
-                                     "kappa2": 3.0, "correlation": 1.5}],
-                     "weights": [1.0]}}
+        biv = {
+            "t": {
+                "components": [
+                    {
+                        "mu1_deg": 70.0,
+                        "mu2_deg": 200.0,
+                        "kappa1": 4.0,
+                        "kappa2": 3.0,
+                        "correlation": 1.5,
+                    }
+                ],
+                "weights": [1.0],
+            }
+        }
         pm = DihedralPriorModule(
             dim=3,
             univariate_assignments={0: "sp3_sp3"},
@@ -214,8 +225,11 @@ class TestSymmetryInSurrogateAndEnsemble:
 
     def test_order_one_factors_are_unchanged(self):
         pm = DihedralPriorModule(
-            dim=2, univariate_assignments={0: "sp3_sp3", 1: "sp3_sp2"},
-            bivariate_assignments={}, univariate_priors={}, bivariate_priors={},
+            dim=2,
+            univariate_assignments={0: "sp3_sp3", 1: "sp3_sp2"},
+            bivariate_assignments={},
+            univariate_priors={},
+            bivariate_priors={},
             input_in_degrees=False,
         )
         x = torch.rand(4, 1, 2, dtype=torch.float64)
@@ -226,10 +240,14 @@ class TestSymmetryInSurrogateAndEnsemble:
         minima = torch.tensor([[10.0, 20.0]], dtype=torch.float64)
         # (190, 140) is symmetry-equivalent to (10, 20) under (C2, C3) -> distance 0
         equiv = torch.tensor([190.0, 140.0], dtype=torch.float64)
-        assert float(_periodic_min_dist(equiv, minima, periods_deg=periods)) == pytest.approx(0.0, abs=1e-12)
+        assert float(_periodic_min_dist(equiv, minima, periods_deg=periods)) == pytest.approx(
+            0.0, abs=1e-12
+        )
         # _diversity_factor suppresses at u = (10/180, 20/120)
         u_at = torch.tensor([[[10.0 / 180.0, 20.0 / 120.0]]], dtype=torch.float64)
-        assert float(_diversity_factor(u_at, minima, 0.5, periods_deg=periods)) == pytest.approx(0.5, abs=1e-9)
+        assert float(_diversity_factor(u_at, minima, 0.5, periods_deg=periods)) == pytest.approx(
+            0.5, abs=1e-9
+        )
 
     def test_plan_initial_points_dedups_symmetric_peaks(self):
         pm = DihedralPriorModule(
@@ -240,7 +258,12 @@ class TestSymmetryInSurrogateAndEnsemble:
             bivariate_priors={},
         )
         pts = plan_initial_points(
-            pm, 1, np.array([0.0]), init_steps=5, grid_budget=64, seed=0,
+            pm,
+            1,
+            np.array([0.0]),
+            init_steps=5,
+            grid_budget=64,
+            seed=0,
             symmetry_orders=(3,),
         )
         # 60, 180, 300 all fold to 60 mod 120 -> single unique peak!
@@ -299,9 +322,7 @@ class TestSymmetryLengthscaleCompensation:
 
         # diag=True matches diagonal of full Gram matrix, including batched queries
         U = torch.rand(4, 3, dtype=torch.float64)
-        assert torch.allclose(
-            k_sym(U, U, diag=True), k_sym(U, U).to_dense().diag(), atol=1e-12
-        )
+        assert torch.allclose(k_sym(U, U, diag=True), k_sym(U, U).to_dense().diag(), atol=1e-12)
         Ub = torch.rand(5, 2, 3, dtype=torch.float64)
         assert torch.allclose(
             k_sym(Ub, Ub, diag=True),
@@ -320,7 +341,11 @@ class TestSymmetryLengthscaleCompensation:
         sym = (1, 2, 3)
         d = len(sym)
         sym_sq = torch.tensor([1.0, 4.0, 9.0], dtype=torch.float64)
-        base_ell = torch.tensor([0.7, 1.1, 0.5], dtype=torch.float64) if ard else torch.tensor([0.7], dtype=torch.float64)
+        base_ell = (
+            torch.tensor([0.7, 1.1, 0.5], dtype=torch.float64)
+            if ard
+            else torch.tensor([0.7], dtype=torch.float64)
+        )
         eff_ell = base_ell * sym_sq
         period = torch.ones(d, dtype=torch.float64)
 
@@ -373,14 +398,18 @@ class TestDropTrivialHC3Rotors:
         return sorted(d.symmetry_order for d in detect_dihedrals(mol, drop_h_c3=True))
 
     def test_drops_h_only_c3_and_preserves_heavy_and_c2_rotors(self):
-        assert self._kept_orders("CCCC") == [1]                  # 2 -CH3 dropped
-        assert self._kept_orders("Cc1ccccc1") == []              # toluene -> 0D
-        assert self._kept_orders("CC[NH3+]") == []               # -CH3 and -NH3+ dropped
-        assert self._kept_orders("CCO") == [1]                   # -CH3 dropped, -OH kept
-        assert self._kept_orders("CC(C)(C)c1ccccc1") == [2]      # 3 -CH3 dropped, Ph C2 kept
-        assert self._kept_orders("FC(F)(F)c1ccccc1") == [6]      # -CF3 is heavy -> kept
-        assert self._kept_orders("Nc1ccccc1") == [2]             # -NH2 is not C3 -> kept
-        assert self._kept_orders("C([C@@H](C(=O)[O-])[NH3+])S") == [1, 1, 2]  # -NH3+ dropped, -CO2- C2 kept
+        assert self._kept_orders("CCCC") == [1]  # 2 -CH3 dropped
+        assert self._kept_orders("Cc1ccccc1") == []  # toluene -> 0D
+        assert self._kept_orders("CC[NH3+]") == []  # -CH3 and -NH3+ dropped
+        assert self._kept_orders("CCO") == [1]  # -CH3 dropped, -OH kept
+        assert self._kept_orders("CC(C)(C)c1ccccc1") == [2]  # 3 -CH3 dropped, Ph C2 kept
+        assert self._kept_orders("FC(F)(F)c1ccccc1") == [6]  # -CF3 is heavy -> kept
+        assert self._kept_orders("Nc1ccccc1") == [2]  # -NH2 is not C3 -> kept
+        assert self._kept_orders("C([C@@H](C(=O)[O-])[NH3+])S") == [
+            1,
+            1,
+            2,
+        ]  # -NH3+ dropped, -CO2- C2 kept
 
     def test_mixed_isotope_methyl_not_dropped(self):
         # -CH2D is NOT C3-symmetric and must be kept; -CD3 IS C3-symmetric
@@ -406,7 +435,15 @@ class TestDropTrivialHC3Rotors:
         assert dihs == []
         calc = RDKitMMFFCalculator(mol)
         final_atoms = run_optimization(
-            atoms, dihs, n_steps=5, calc=calc, relaxCalc=calc,
-            init_steps=2, out_dir=None, relax=True, seed=1, mol=mol,
+            atoms,
+            dihs,
+            n_steps=5,
+            calc=calc,
+            relaxCalc=calc,
+            init_steps=2,
+            out_dir=None,
+            relax=True,
+            seed=1,
+            mol=mol,
         )
         assert len(final_atoms) == len(atoms)

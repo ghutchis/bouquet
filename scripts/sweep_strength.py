@@ -36,7 +36,7 @@ def _arm(exp: str, decay: str) -> list:
 # whether a weaker-but-more-persistent hint helps.
 CONFIGURATIONS = {
     "noprior": [],
-    "e2.0_d0.9": _arm("2.0", "0.9"),   # current default (prior-dominated)
+    "e2.0_d0.9": _arm("2.0", "0.9"),  # current default (prior-dominated)
     "e1.0_d0.9": _arm("1.0", "0.9"),
     "e0.5_d0.9": _arm("0.5", "0.9"),
     "e0.25_d0.9": _arm("0.25", "0.9"),
@@ -52,8 +52,9 @@ BASELINE_LABEL = "noprior"
 def main() -> None:
     import argparse
 
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the strength sweep")

@@ -39,10 +39,7 @@ class TestValueKernelArms:
     def test_ard_has_one_lengthscale_per_torsion(self, X):
         d = X.shape[1]
         assert make_covar_module(d, arm="ard").base_kernel.lengthscale.numel() == d
-        assert (
-            make_covar_module(d, arm="product").base_kernel.base_kernel.lengthscale.numel()
-            == 1
-        )
+        assert make_covar_module(d, arm="product").base_kernel.base_kernel.lengthscale.numel() == 1
 
     def test_ard_reduces_to_product_when_lengthscales_are_equal(self, X):
         """ARD is a strict generalization, so equal lengthscales must recover product."""
@@ -64,7 +61,7 @@ class TestValueKernelArms:
 
     def test_unknown_arm_rejected(self):
         with pytest.raises(ValueError):
-            make_covar_module(4, arm="additive")   # removed; must not silently pass
+            make_covar_module(4, arm="additive")  # removed; must not silently pass
 
     def test_fits_through_the_standard_gp_path(self, X):
         d = X.shape[1]

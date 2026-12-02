@@ -74,9 +74,7 @@ def run_bo(smiles, seed, use_gradients, backend):
         solver._evaluate_initial_guesses(
             state, dihedrals, calc, calc, True, INIT_STEPS, seed, None, None
         )
-        solver._run_optimization_loop(
-            state, N_STEPS, dihedrals, calc, calc, True, None
-        )
+        solver._run_optimization_loop(state, N_STEPS, dihedrals, calc, calc, True, None)
     e = state.observed_energies.detach().cpu().numpy()
     return np.minimum.accumulate(e)
 
@@ -94,14 +92,26 @@ def main():
     ap.add_argument("--backend", choices=["mmff", "gfnff"], default="mmff")
     args = ap.parse_args()
 
-    print(f"backend={args.backend}  init={INIT_STEPS}  n_steps={N_STEPS}  "
-          f"seeds={SEEDS}  eps={EPS} eV")
-    print(f"{'molecule':<18}{'d':>3} {'best nograd':>12}{'best grad':>11}"
-          f"{'regret imp':>12}{'calls nograd':>13}{'calls grad':>11}")
+    print(
+        f"backend={args.backend}  init={INIT_STEPS}  n_steps={N_STEPS}  seeds={SEEDS}  eps={EPS} eV"
+    )
+    print(
+        f"{'molecule':<18}{'d':>3} {'best nograd':>12}{'best grad':>11}"
+        f"{'regret imp':>12}{'calls nograd':>13}{'calls grad':>11}"
+    )
 
     budget = INIT_STEPS + N_STEPS
-    grand = {"reg_imp": [], "calls_ng": [], "calls_g": [], "win": 0, "loss": 0, "tie": 0,
-             "faster": 0, "slower": 0, "same": 0}
+    grand = {
+        "reg_imp": [],
+        "calls_ng": [],
+        "calls_g": [],
+        "win": 0,
+        "loss": 0,
+        "tie": 0,
+        "faster": 0,
+        "slower": 0,
+        "same": 0,
+    }
     for name, smiles in MOLECULES.items():
         _, mol = get_initial_structure(smiles)
         d = len(detect_dihedrals(mol))
@@ -127,16 +137,25 @@ def main():
                 grand["slower"] += 1
             else:
                 grand["same"] += 1
-        grand["reg_imp"].append(bn - bg); grand["calls_ng"].append(cn); grand["calls_g"].append(cg)
-        print(f"{name:<18}{d:>3} {bn:>12.4f}{bg:>11.4f}{bn - bg:>12.4f}"
-              f"{cn:>13.1f}{cg:>11.1f}")
+        grand["reg_imp"].append(bn - bg)
+        grand["calls_ng"].append(cn)
+        grand["calls_g"].append(cg)
+        print(f"{name:<18}{d:>3} {bn:>12.4f}{bg:>11.4f}{bn - bg:>12.4f}{cn:>13.1f}{cg:>11.1f}")
     print("-" * 79)
-    print(f"{'mean':<21} {'':>12}{'':>11}{np.mean(grand['reg_imp']):>12.4f}"
-          f"{np.mean(grand['calls_ng']):>13.1f}{np.mean(grand['calls_g']):>11.1f}")
-    print(f"\nfinal-best   grad better: {grand['win']}  worse: {grand['loss']}  tie: {grand['tie']}")
-    print(f"calls-to-min grad faster: {grand['faster']}  slower: {grand['slower']}  same: {grand['same']}")
-    print("(regret imp > 0 and fewer calls favor the gradient-enhanced GP; "
-          "calls censored at budget+1 if the minimum was never reached.)")
+    print(
+        f"{'mean':<21} {'':>12}{'':>11}{np.mean(grand['reg_imp']):>12.4f}"
+        f"{np.mean(grand['calls_ng']):>13.1f}{np.mean(grand['calls_g']):>11.1f}"
+    )
+    print(
+        f"\nfinal-best   grad better: {grand['win']}  worse: {grand['loss']}  tie: {grand['tie']}"
+    )
+    print(
+        f"calls-to-min grad faster: {grand['faster']}  slower: {grand['slower']}  same: {grand['same']}"
+    )
+    print(
+        "(regret imp > 0 and fewer calls favor the gradient-enhanced GP; "
+        "calls censored at budget+1 if the minimum was never reached.)"
+    )
 
 
 if __name__ == "__main__":

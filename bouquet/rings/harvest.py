@@ -60,10 +60,12 @@ def stereo_signature(ref_mol, atoms: Atoms) -> StereoSignature:
     m.AddConformer(conf, assignId=True)
     Chem.AssignStereochemistryFrom3D(m)
     rdCIPLabeler.AssignCIPLabels(m)
-    atom_cip = {a.GetIdx(): a.GetProp("_CIPCode")
-                for a in m.GetAtoms() if a.HasProp("_CIPCode")}
-    bond_cip = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-                for b in m.GetBonds() if b.HasProp("_CIPCode")}
+    atom_cip = {a.GetIdx(): a.GetProp("_CIPCode") for a in m.GetAtoms() if a.HasProp("_CIPCode")}
+    bond_cip = {
+        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
+        for b in m.GetBonds()
+        if b.HasProp("_CIPCode")
+    }
     return atom_cip, bond_cip
 
 
@@ -91,8 +93,9 @@ def topology_retained(ref_mol, atoms: Atoms, tol: float = 1.3) -> bool:
 # --------------------------------------------------------------------------- #
 # Quench
 # --------------------------------------------------------------------------- #
-def quench(atoms: Atoms, calc, fmax: float = 0.02, steps: int = 300,
-           require_convergence: bool = True):
+def quench(
+    atoms: Atoms, calc, fmax: float = 0.02, steps: int = 300, require_convergence: bool = True
+):
     """Local (unconstrained) optimization; returns ``(atoms, energy_eV)`` or None on failure.
 
     With ``require_convergence`` (default) a run that hits ``steps`` before reaching
@@ -100,6 +103,7 @@ def quench(atoms: Atoms, calc, fmax: float = 0.02, steps: int = 300,
     be clustered or ranked as a ring state.
     """
     from ase.optimize import LBFGS
+
     a = atoms.copy()
     a.calc = calc
     try:
@@ -124,10 +128,10 @@ class RingStateSeed:
 
     atoms: Atoms
     energy_eV: float
-    ring_state: dict[int, int]      # ring-system id -> per-system state id
+    ring_state: dict[int, int]  # ring-system id -> per-system state id
     cluster_size: int = 1
     rel_energy_kcal: float = 0.0
-    weight: float = 0.0             # Boltzmann population (filled at ranking)
+    weight: float = 0.0  # Boltzmann population (filled at ranking)
 
 
 @dataclass
@@ -159,8 +163,9 @@ def cluster_ring_states(entries, systems: list[RingSystem], tol: float):
         ids = {}
         for si, sysm in enumerate(systems):
             reps = per_system_reps[si]
-            match = next((k for k, rc in enumerate(reps)
-                          if ring_state_distance(sysm, pos, rc) < tol), None)
+            match = next(
+                (k for k, rc in enumerate(reps) if ring_state_distance(sysm, pos, rc) < tol), None
+            )
             if match is None:
                 match = len(reps)
                 reps.append(pos)
@@ -179,8 +184,7 @@ def cluster_ring_states(entries, systems: list[RingSystem], tol: float):
     return [tuple(v) for v in clusters.values()]
 
 
-def rank_and_window(clusters, temperature: float, energy_window_kcal: float
-                    ) -> list[RingStateSeed]:
+def rank_and_window(clusters, temperature: float, energy_window_kcal: float) -> list[RingStateSeed]:
     """Rank ring-state clusters by energy, keep within a window of the min, weight them.
 
     The window is deliberately generous: each snapshot carries a random exocyclic torsion
@@ -197,9 +201,16 @@ def rank_and_window(clusters, temperature: float, energy_window_kcal: float
     weights = _boltzmann_weights(np.array([c[1] for c in kept]), temperature)
     seeds = []
     for (atoms, energy, ids, size), w in zip(kept, weights):
-        seeds.append(RingStateSeed(
-            atoms=atoms, energy_eV=energy, ring_state=ids, cluster_size=size,
-            rel_energy_kcal=(energy - e_min) / KCAL_TO_EV, weight=float(w)))
+        seeds.append(
+            RingStateSeed(
+                atoms=atoms,
+                energy_eV=energy,
+                ring_state=ids,
+                cluster_size=size,
+                rel_energy_kcal=(energy - e_min) / KCAL_TO_EV,
+                weight=float(w),
+            )
+        )
     return seeds
 
 
@@ -240,18 +251,31 @@ def coarse_prefilter(frames, ring_idx, coarse_tol: float, max_coarse: int = 0):
     while len(picked) < max_coarse:
         i = int(np.argmax(dist))
         picked.append(coarse[i])
-        dist = [min(d, _kabsch_rmsd(p[ring_idx], coarse[i][ring_idx]))
-                for d, p in zip(dist, coarse)]
+        dist = [
+            min(d, _kabsch_rmsd(p[ring_idx], coarse[i][ring_idx])) for d, p in zip(dist, coarse)
+        ]
     return picked
 
 
-def harvest(frames, ref_mol, systems: list[RingSystem], calc, *,
-            start_signature: StereoSignature,
-            charge: int = 0, multiplicity: int = 1,
-            coarse_tol: float = 0.10, fine_tol: float = 0.20, max_coarse: int = 180,
-            temperature: float = 298.15, energy_window_kcal: float = 12.0,
-            fmax: float = 0.02, steps: int = 300, conn_tol: float = 1.3,
-            topology_check: bool = False) -> HarvestResult:
+def harvest(
+    frames,
+    ref_mol,
+    systems: list[RingSystem],
+    calc,
+    *,
+    start_signature: StereoSignature,
+    charge: int = 0,
+    multiplicity: int = 1,
+    coarse_tol: float = 0.10,
+    fine_tol: float = 0.20,
+    max_coarse: int = 180,
+    temperature: float = 298.15,
+    energy_window_kcal: float = 12.0,
+    fmax: float = 0.02,
+    steps: int = 300,
+    conn_tol: float = 1.3,
+    topology_check: bool = False,
+) -> HarvestResult:
     """Frames -> ranked ring-state seeds.
 
     Steps: coarse ring-RMSD dedup of raw frames (cheap; ``coarse_tol`` for correctness,

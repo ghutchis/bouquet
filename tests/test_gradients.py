@@ -51,9 +51,7 @@ def _finite_difference_gradient(atoms, di, mol, calc_class, delta_deg=0.5):
         probe.set_dihedral(*di.chain, value, indices=di.group)
         return probe.get_potential_energy()
 
-    per_deg = (energy_at(angle + delta_deg) - energy_at(angle - delta_deg)) / (
-        2 * delta_deg
-    )
+    per_deg = (energy_at(angle + delta_deg) - energy_at(angle - delta_deg)) / (2 * delta_deg)
     return per_deg * DEG_PER_RAD
 
 
@@ -66,9 +64,7 @@ def _force_field_classes():
 
 # Parametrization over the RDKit force fields. Lazily resolved so importing this
 # test module does not require rdkit at collection time.
-FORCE_FIELDS = [
-    pytest.param(cls, id=name) for name, cls in _force_field_classes()
-]
+FORCE_FIELDS = [pytest.param(cls, id=name) for name, cls in _force_field_classes()]
 
 
 def _numeric_cartesian_forces(atoms, mol, calc_class, delta=1e-3):
@@ -82,6 +78,7 @@ def _numeric_cartesian_forces(atoms, mol, calc_class, delta=1e-3):
     forces = np.zeros_like(pos0)
     for i in range(len(pos0)):
         for j in range(3):
+
             def energy_with_offset(step, i=i, j=j):
                 probe = atoms.copy()
                 pos = pos0.copy()
@@ -90,9 +87,7 @@ def _numeric_cartesian_forces(atoms, mol, calc_class, delta=1e-3):
                 probe.calc = calc_class(mol)
                 return probe.get_potential_energy()
 
-            forces[i, j] = -(
-                energy_with_offset(delta) - energy_with_offset(-delta)
-            ) / (2 * delta)
+            forces[i, j] = -(energy_with_offset(delta) - energy_with_offset(-delta)) / (2 * delta)
     return forces
 
 
@@ -149,9 +144,7 @@ class TestProjectionAgainstFiniteDifference:
         atoms.set_dihedral(*di.chain, 75.0, indices=di.group)
         atoms.calc = mmff_calc
 
-        grad = project_torsion_gradient(
-            atoms.get_positions(), [di], atoms.get_forces()
-        )[0]
+        grad = project_torsion_gradient(atoms.get_positions(), [di], atoms.get_forces())[0]
         fd = _finite_difference_gradient(atoms, di, mol, RDKitMMFFCalculator)
 
         assert abs(grad) > 1e-3  # genuinely off a minimum
@@ -204,9 +197,7 @@ class TestProjectionProperties:
 
         di_axis = copy.copy(di)
         di_axis.group = set(di.group) | {di.chain[1], di.chain[2]}
-        with_axis = project_torsion_gradient(
-            atoms.get_positions(), [di_axis], forces
-        )[0]
+        with_axis = project_torsion_gradient(atoms.get_positions(), [di_axis], forces)[0]
 
         assert with_axis == pytest.approx(base, abs=1e-9)
 
@@ -258,12 +249,8 @@ class TestEvaluateEnergyWithGradient:
         plus[0] = angle + delta
         minus = list(angles)
         minus[0] = angle - delta
-        e_plus, _ = evaluate_energy(
-            plus, atoms, dihedrals, calc, calc, relax=True, steps=None
-        )
-        e_minus, _ = evaluate_energy(
-            minus, atoms, dihedrals, calc, calc, relax=True, steps=None
-        )
+        e_plus, _ = evaluate_energy(plus, atoms, dihedrals, calc, calc, relax=True, steps=None)
+        e_minus, _ = evaluate_energy(minus, atoms, dihedrals, calc, calc, relax=True, steps=None)
         fd_rad = (e_plus - e_minus) / (2 * delta) * DEG_PER_RAD
 
         assert grad[0] == pytest.approx(fd_rad, rel=0.1, abs=2e-3)

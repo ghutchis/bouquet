@@ -87,8 +87,7 @@ def size_colors(sizes):
         idx = np.linspace(0, len(SIZE_RAMP) - 1, len(sizes)).round().astype(int)
         return {s: SIZE_RAMP[i] for s, i in zip(sizes, idx, strict=True)}
     cmap = matplotlib.colors.LinearSegmentedColormap.from_list("blues", SIZE_RAMP)
-    return {s: matplotlib.colors.to_hex(cmap(i / (len(sizes) - 1)))
-            for i, s in enumerate(sizes)}
+    return {s: matplotlib.colors.to_hex(cmap(i / (len(sizes) - 1))) for i, s in enumerate(sizes)}
 
 
 def _style_ax(ax):
@@ -123,14 +122,27 @@ def plot_time_vs_steps(df, out_dir, arms):
             m = m[m["bo_steps"] <= max(CHECKPOINTS)]
             if m.empty:
                 continue
-            ax.plot(m["bo_steps"], m["wall_s"] / 60.0, color=cmap[size],
-                    lw=2, zorder=3, solid_capstyle="round")
+            ax.plot(
+                m["bo_steps"],
+                m["wall_s"] / 60.0,
+                color=cmap[size],
+                lw=2,
+                zorder=3,
+                solid_capstyle="round",
+            )
             # Direct label at the right end (identity without a legend box).
             last = m.iloc[-1]
             max_step = max(max_step, last["bo_steps"])
-            ax.annotate(f"d{size}", (last["bo_steps"], last["wall_s"] / 60.0),
-                        xytext=(4, 0), textcoords="offset points", va="center",
-                        fontsize=8, color=cmap[size], fontweight="bold")
+            ax.annotate(
+                f"d{size}",
+                (last["bo_steps"], last["wall_s"] / 60.0),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=cmap[size],
+                fontweight="bold",
+            )
         for cp in CHECKPOINTS:
             ax.axvline(cp, color=GRID, lw=0.8, zorder=1)
         ax.set_title(ARM_TITLES[arm], fontsize=11, color=TEXT, fontweight="bold")
@@ -138,10 +150,21 @@ def plot_time_vs_steps(df, out_dir, arms):
         ax.set_xticks(CHECKPOINTS)
         ax.set_xlim(0, max(CHECKPOINTS) + 18)
     axes[0].set_ylabel("cumulative wall-clock (min)", fontsize=10, color=MUTED)
-    fig.suptitle("Search wall-clock vs BO steps, by molecular size (polyalanine)",
-                 fontsize=13, color=TEXT, fontweight="bold", y=0.99)
-    fig.text(0.5, 0.005, "colour = molecular size (light d11 → dark d35); "
-             "median over 3 seeds", fontsize=9, color=MUTED, ha="center")
+    fig.suptitle(
+        "Search wall-clock vs BO steps, by molecular size (polyalanine)",
+        fontsize=13,
+        color=TEXT,
+        fontweight="bold",
+        y=0.99,
+    )
+    fig.text(
+        0.5,
+        0.005,
+        "colour = molecular size (light d11 → dark d35); median over 3 seeds",
+        fontsize=9,
+        color=MUTED,
+        ha="center",
+    )
     fig.tight_layout(rect=(0, 0.035, 1, 0.95))
     p = out_dir / "fig_time_vs_steps.pdf"
     fig.savefig(p, bbox_inches="tight", facecolor="white")
@@ -177,21 +200,40 @@ def plot_time_vs_size(df, out_dir, arms):
                 continue
             xs = [s for s, _ in pts]
             ys = [w / 60.0 for _, w in pts]
-            ax.plot(xs, ys, color=cmap[cp], lw=2, marker="o", ms=4,
-                    zorder=3, solid_capstyle="round")
-            ax.annotate(f"{cp}", (xs[-1], ys[-1]), xytext=(4, 0),
-                        textcoords="offset points", va="center", fontsize=8,
-                        color=cmap[cp], fontweight="bold")
+            ax.plot(
+                xs, ys, color=cmap[cp], lw=2, marker="o", ms=4, zorder=3, solid_capstyle="round"
+            )
+            ax.annotate(
+                f"{cp}",
+                (xs[-1], ys[-1]),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=cmap[cp],
+                fontweight="bold",
+            )
         ax.set_title(ARM_TITLES[arm], fontsize=11, color=TEXT, fontweight="bold")
         ax.set_xlabel("number of dihedrals", fontsize=10, color=MUTED)
         sizes = sorted(df["num_dihedrals"].astype(int).unique())
         ax.set_xticks(sizes)
         ax.set_xticklabels([str(s) for s in sizes], fontsize=9)
     axes[0].set_ylabel("cumulative wall-clock (min)", fontsize=10, color=MUTED)
-    fig.suptitle("Search wall-clock vs molecular size, by BO-step budget (polyalanine)",
-                 fontsize=13, color=TEXT, fontweight="bold", y=0.99)
-    fig.text(0.5, 0.005, "colour = BO-step budget (light 50 → dark 300); "
-             "median over 3 seeds", fontsize=9, color=MUTED, ha="center")
+    fig.suptitle(
+        "Search wall-clock vs molecular size, by BO-step budget (polyalanine)",
+        fontsize=13,
+        color=TEXT,
+        fontweight="bold",
+        y=0.99,
+    )
+    fig.text(
+        0.5,
+        0.005,
+        "colour = BO-step budget (light 50 → dark 300); median over 3 seeds",
+        fontsize=9,
+        color=MUTED,
+        ha="center",
+    )
     fig.tight_layout(rect=(0, 0.035, 1, 0.95))
     p = out_dir / "fig_time_vs_size.pdf"
     fig.savefig(p, bbox_inches="tight", facecolor="white")
@@ -208,12 +250,13 @@ def bucket_totals_at(df_arm, checkpoint):
             gs = gs[gs["bo_steps"] <= checkpoint]
             if gs.empty:
                 continue
-            per_seed.append({b: gs[b].sum() for b, _l, _c in BUCKETS
-                             if b != "other"} | {"other": gs["other"].sum()})
+            per_seed.append(
+                {b: gs[b].sum() for b, _l, _c in BUCKETS if b != "other"}
+                | {"other": gs["other"].sum()}
+            )
         if not per_seed:
             continue
-        med = {k: float(np.median([d[k] for d in per_seed]))
-               for k in [b for b, _l, _c in BUCKETS]}
+        med = {k: float(np.median([d[k] for d in per_seed])) for k in [b for b, _l, _c in BUCKETS]}
         rows[int(size)] = med
     return dict(sorted(rows.items()))
 
@@ -233,23 +276,40 @@ def plot_breakdown(df, out_dir, checkpoint, normalize, fname, title, arms):
             if normalize:
                 # A size with all-zero buckets has denom==0; yield 0% for it rather
                 # than inf/nan so the stacked bars stay finite.
-                plotv = np.divide(vals, denom, out=np.zeros_like(vals),
-                                  where=denom > 0) * 100.0
+                plotv = np.divide(vals, denom, out=np.zeros_like(vals), where=denom > 0) * 100.0
             else:
                 plotv = vals / 60.0
-            ax.bar(x, plotv, bottom=bottoms, color=color, width=0.72,
-                   label=label, zorder=3, edgecolor="white", linewidth=1.2)
+            ax.bar(
+                x,
+                plotv,
+                bottom=bottoms,
+                color=color,
+                width=0.72,
+                label=label,
+                zorder=3,
+                edgecolor="white",
+                linewidth=1.2,
+            )
             bottoms += plotv
         ax.set_title(ARM_TITLES[arm], fontsize=11, color=TEXT, fontweight="bold")
         ax.set_xticks(x)
         ax.set_xticklabels([f"d{s}" for s in sizes], fontsize=9)
         ax.set_xlabel("molecular size", fontsize=10, color=MUTED)
-    axes[0].set_ylabel("share of wall-clock (%)" if normalize
-                       else f"wall-clock at {checkpoint} steps (min)",
-                       fontsize=10, color=MUTED)
+    axes[0].set_ylabel(
+        "share of wall-clock (%)" if normalize else f"wall-clock at {checkpoint} steps (min)",
+        fontsize=10,
+        color=MUTED,
+    )
     handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", frameon=False, fontsize=9.5,
-               ncol=len(BUCKETS), bbox_to_anchor=(0.5, -0.01))
+    fig.legend(
+        handles,
+        labels,
+        loc="lower center",
+        frameon=False,
+        fontsize=9.5,
+        ncol=len(BUCKETS),
+        bbox_to_anchor=(0.5, -0.01),
+    )
     fig.suptitle(title, fontsize=13, color=TEXT, fontweight="bold", y=0.99)
     fig.tight_layout(rect=(0, 0.06, 1, 0.95))
     p = out_dir / fname
@@ -267,38 +327,61 @@ def write_checkpoints(df, out_dir, arms):
             for cp in CHECKPOINTS:
                 # nearest recorded step <= cp (cumulative wall time to reach it)
                 avail = [s for s in lut if s <= cp]
-                recs.append({"config": arm, "num_dihedrals": size, "steps": cp,
-                             "wall_s": round(lut[max(avail)], 2) if avail else ""})
+                recs.append(
+                    {
+                        "config": arm,
+                        "num_dihedrals": size,
+                        "steps": cp,
+                        "wall_s": round(lut[max(avail)], 2) if avail else "",
+                    }
+                )
     p = out_dir / "checkpoints.csv"
     pd.DataFrame(recs).to_csv(p, index=False)
     return p
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--cert", type=Path, default=Path("timing/timing_cert.csv"))
     ap.add_argument("--out", type=Path, default=Path("timing/"))
-    ap.add_argument("--checkpoint", type=int, default=max(CHECKPOINTS),
-                    help="Step count for the breakdown bars (default 300).")
+    ap.add_argument(
+        "--checkpoint",
+        type=int,
+        default=max(CHECKPOINTS),
+        help="Step count for the breakdown bars (default 300).",
+    )
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     df = load(args.cert)
     have = sorted(df["config"].unique())
     arms = [a for a in ARMS if a in have]  # only plot arms with data (partial runs)
-    print(f"Loaded {len(df)} cert rows; configs={have}; plotting arms={arms}; "
-          f"sizes={sorted(df['num_dihedrals'].astype(int).unique())}")
+    print(
+        f"Loaded {len(df)} cert rows; configs={have}; plotting arms={arms}; "
+        f"sizes={sorted(df['num_dihedrals'].astype(int).unique())}"
+    )
     outputs = [
         plot_time_vs_steps(df, args.out, arms),
         plot_time_vs_size(df, args.out, arms),
-        plot_breakdown(df, args.out, args.checkpoint, False,
-                       "fig_breakdown_abs.pdf",
-                       f"Where the time goes at {args.checkpoint} steps (polyalanine)",
-                       arms),
-        plot_breakdown(df, args.out, args.checkpoint, True,
-                       "fig_breakdown_frac.pdf",
-                       f"Wall-clock composition at {args.checkpoint} steps (share)",
-                       arms),
+        plot_breakdown(
+            df,
+            args.out,
+            args.checkpoint,
+            False,
+            "fig_breakdown_abs.pdf",
+            f"Where the time goes at {args.checkpoint} steps (polyalanine)",
+            arms,
+        ),
+        plot_breakdown(
+            df,
+            args.out,
+            args.checkpoint,
+            True,
+            "fig_breakdown_frac.pdf",
+            f"Wall-clock composition at {args.checkpoint} steps (share)",
+            arms,
+        ),
         write_checkpoints(df, args.out, arms),
     ]
     for p in outputs:

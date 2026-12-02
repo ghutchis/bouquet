@@ -78,9 +78,7 @@ class GradientEnhancedPeriodicGP(Model):
         train_Y = train_Y.reshape(-1, 1)
         n, d = train_X.shape
         if train_grad.shape != (n, d):
-            raise ValueError(
-                f"train_grad shape {tuple(train_grad.shape)} != (n, d) = {(n, d)}"
-            )
+            raise ValueError(f"train_grad shape {tuple(train_grad.shape)} != (n, d) = {(n, d)}")
         self._d = d
         self._train_X = train_X
         # Per-point gradient mask: every point contributes its value; only masked
@@ -105,24 +103,20 @@ class GradientEnhancedPeriodicGP(Model):
         # _shuffle_index afterwards, and the block path deliberately skips that. A
         # point-major stack here silently pairs each target with the wrong column.
         self._train_stack = torch.cat(
-            [train_Y.reshape(-1, 1),
-             train_grad[self._grad_idx].transpose(0, 1).reshape(-1, 1)], dim=0
+            [train_Y.reshape(-1, 1), train_grad[self._grad_idx].transpose(0, 1).reshape(-1, 1)],
+            dim=0,
         )
 
         # Covariance arm: "product" shares one lengthscale across every torsion,
         # "ard" gives each its own. See surrogate.COVAR_ARMS for what else was tried.
         if kernel_arm not in GRAD_KERNEL_ARMS:
-            raise ValueError(
-                f"kernel_arm must be one of {GRAD_KERNEL_ARMS}, got {kernel_arm!r}"
-            )
+            raise ValueError(f"kernel_arm must be one of {GRAD_KERNEL_ARMS}, got {kernel_arm!r}")
         self.kernel_arm = kernel_arm
         use_ard = kernel_arm == "ard"
         # gpytorch's PeriodicKernel can't take ard_num_dims=None (it sizes the period
         # from kwargs.get("ard_num_dims", 1)), so the shared case must omit it.
         ard_kwargs = {"ard_num_dims": d} if use_ard else {}
-        self.kernel = PeriodicKernelGrad(
-            symmetry_orders=symmetry_orders, **ard_kwargs
-        ).to(train_X)
+        self.kernel = PeriodicKernelGrad(symmetry_orders=symmetry_orders, **ard_kwargs).to(train_X)
         self.kernel.period_length = torch.full((1, 1), float(period)).to(train_X)
         self.kernel.lengthscale = torch.full((1, d if use_ard else 1), 1.0).to(train_X)
         # The /360 input normalization fixes the period exactly (full turn = 1.0), and
@@ -139,12 +133,8 @@ class GradientEnhancedPeriodicGP(Model):
                 f"{value_noise}, grad_noise={grad_noise})"
             )
         self.raw_outputscale = torch.nn.Parameter(torch.tensor(_softplus_inv(1.0)))
-        self.raw_value_noise = torch.nn.Parameter(
-            torch.tensor(_softplus_inv(value_noise))
-        )
-        self.raw_grad_noise = torch.nn.Parameter(
-            torch.tensor(_softplus_inv(grad_noise))
-        )
+        self.raw_value_noise = torch.nn.Parameter(torch.tensor(_softplus_inv(value_noise)))
+        self.raw_grad_noise = torch.nn.Parameter(torch.tensor(_softplus_inv(grad_noise)))
         self.mean_const = torch.nn.Parameter(torch.zeros(()))
         self.to(train_X)
         self._L: torch.Tensor | None = None
@@ -156,7 +146,6 @@ class GradientEnhancedPeriodicGP(Model):
     @property
     def outputscale(self) -> torch.Tensor:
         return torch.nn.functional.softplus(self.raw_outputscale)
-
 
     @property
     def value_noise(self) -> torch.Tensor:
@@ -171,10 +160,12 @@ class GradientEnhancedPeriodicGP(Model):
         """Per-entry vector matching the [values; kept gradients] conditioning order."""
         n, d = self._train_X.shape
         kw = dict(dtype=self._train_X.dtype, device=self._train_X.device)
-        return torch.cat([
-            torch.as_tensor(value_fill, **kw).expand(n),
-            torch.as_tensor(grad_fill, **kw).expand(self._n_grad * d),
-        ])
+        return torch.cat(
+            [
+                torch.as_tensor(value_fill, **kw).expand(n),
+                torch.as_tensor(grad_fill, **kw).expand(self._n_grad * d),
+            ]
+        )
 
     # ---- conditioning / fitting ---------------------------------------------
     def _kept_train_cov(self) -> torch.Tensor:
@@ -187,12 +178,13 @@ class GradientEnhancedPeriodicGP(Model):
         # and slicing it costs 2.76 GB at d=8, n=2138 (plus a 2.18 GB Hessian
         # intermediate) regardless of how small the window is -- which is what
         # OOM-killed the first window benchmark. Block-wise the peak is ~0.3 GB.
-        vv = s * self.kernel.value_value(X, X)                      # (n, n)
+        vv = s * self.kernel.value_value(X, X)  # (n, n)
         if self._n_grad:
-            vg = s * self.kernel.value_grad(X, Xg)                  # (n, n_grad*d)
-            gg = s * self.kernel.grad_grad(Xg, Xg)                  # (n_grad*d, ...)
-            K = torch.cat([torch.cat([vv, vg], dim=-1),
-                           torch.cat([vg.transpose(-1, -2), gg], dim=-1)], dim=-2)
+            vg = s * self.kernel.value_grad(X, Xg)  # (n, n_grad*d)
+            gg = s * self.kernel.grad_grad(Xg, Xg)  # (n_grad*d, ...)
+            K = torch.cat(
+                [torch.cat([vv, vg], dim=-1), torch.cat([vg.transpose(-1, -2), gg], dim=-1)], dim=-2
+            )
         else:
             K = vv
         K.diagonal().add_(self._kept_column(self.value_noise, self.grad_noise) + _JITTER)
@@ -262,9 +254,7 @@ class GradientEnhancedPeriodicGP(Model):
         # outputscale; a single forward triangular solve L z = kc^T computes
         # kc (L L^T)^{-1} kc^T = ||z||^2 (half the work of cholesky_solve and
         # guaranteed non-negative).
-        z = torch.linalg.solve_triangular(
-            self._L, kc.transpose(-1, -2), upper=False
-        )  # (Nkeep, M)
+        z = torch.linalg.solve_triangular(self._L, kc.transpose(-1, -2), upper=False)  # (Nkeep, M)
         var = self.outputscale - z.pow(2).sum(dim=-2)  # (M,)
         if observation_noise:
             var = var + self.value_noise
