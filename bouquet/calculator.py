@@ -51,6 +51,11 @@ def _module_available(module: str) -> bool:
         return False
 
 
+# The ASE wrapper module ships with ASE itself and imports fine without psi4, so
+# psi4 must be checked directly; otherwise every psi4 method is listed as available.
+_PSI4_REQUIRES = ("psi4", "ase.calculators.psi4")
+
+
 def _check_requirements(spec: MethodSpec) -> bool:
     return all(_module_available(m) for m in spec.requires) and all(
         shutil.which(exe) is not None for exe in spec.executables
@@ -234,7 +239,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 solvent=solv,
             ),
             category="dft",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("dftd4",),
             description="B3LYP with D4 dispersion",
         ),
@@ -248,7 +253,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 solvent=solv,
             ),
             category="dft",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("s-dftd3",),
             description="ωB97X with D3(BJ) dispersion",
         ),
@@ -263,7 +268,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 solvent=solv,
             ),
             category="wavefunction",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             description="Density-fitted MP2",
         ),
         # ---- 3c methods ------------------------------------------------------
@@ -276,7 +281,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 "hf3c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
             ),
             category="qm-fast",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("gcp", "s-dftd3"),
             description="HF-3c composite method",
         ),
@@ -285,7 +290,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 "b973c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
             ),
             category="qm-fast",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("gcp", "s-dftd3"),
             description="B97-3c composite DFT",
         ),
@@ -294,7 +299,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
                 "r2scan3c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
             ),
             category="qm-fast",
-            requires=("ase.calculators.psi4",),
+            requires=_PSI4_REQUIRES,
             executables=("gcp", "dftd4"),
             description="r2SCAN-3c composite DFT",
         ),
@@ -365,7 +370,7 @@ class CalculatorFactory:
     def uses_psi4(cls, method: str) -> bool:
         """Whether `method` is built on psi4 (b3lyp, wb97x, mp2, hf3c, b973c, r2scan3c)."""
         spec = _FULL_REGISTRY.get(method)
-        return spec is not None and "ase.calculators.psi4" in spec.requires
+        return spec is not None and spec.requires == _PSI4_REQUIRES
 
     @classmethod
     def describe_methods(cls) -> dict[str, str]:

@@ -150,6 +150,17 @@ class TestCalculatorFactory:
         (DDX solvation gradients under relaxation aren't validated)."""
         assert CalculatorFactory.uses_psi4(method) is expected
 
+    def test_psi4_methods_need_psi4_itself(self, monkeypatch):
+        """ase.calculators.psi4 imports without psi4, so it can't be the only check:
+        with psi4 missing, no psi4 method may be offered."""
+        import bouquet.calculator as calc_mod
+
+        real = calc_mod._module_available
+        monkeypatch.setattr(calc_mod, "_module_available", lambda m: m != "psi4" and real(m))
+        available = CalculatorFactory.available_methods()
+        assert not any(CalculatorFactory.uses_psi4(m) for m in available)
+        assert "mmff" in available
+
     def test_create_aimnet2_passes_charge(self):
         """AIMNet2 is charge-aware: charge must reach the AIMNet2ASE constructor."""
         mock_aimnet2_class = MagicMock()
@@ -308,3 +319,20 @@ def test_cached_force_field_matches_fresh_build_after_folding(cls_name):
         a.calc, b.calc = calc, fresh
         assert a.get_potential_energy() == pytest.approx(b.get_potential_energy(), abs=1e-9)
         np.testing.assert_allclose(a.get_forces(), b.get_forces(), atol=1e-9)
+
+
+@pytest.mark.parametrize("cls_name", ["RDKitUFFCalculator", "RDKitMMFFCalculator"])
+def test_force_field_builds_on_nonzero_conformer_id(cls_name):
+    """The force field is built on the mol's default conformer, whatever its id; a
+    mol with no conformer id 0 must work (UFF used to probe confId=0)."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    import bouquet.calc_rdkit as cr
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    cids = list(AllChem.EmbedMultipleConfs(mol, 3, randomSeed=1))
+    mol.RemoveConformer(cids[0])
+    assert all(c.GetId() != 0 for c in mol.GetConformers())
+    calc = getattr(cr, cls_name)(mol)
+    assert calc._conf_id == mol.GetConformer().GetId() != 0
