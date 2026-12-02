@@ -1,7 +1,7 @@
 """Gradient-enhanced periodic GP kernel for torsion-angle Bayesian optimization.
 
 bouquet's surrogate is a product of per-torsion periodic kernels (see
-:func:`bouquet.solver._periodic_covar_module`). To feed analytic torsion
+:func:`bouquet.surrogate.make_covar_module`). To feed analytic torsion
 gradients ``dE/dtheta`` (see :mod:`bouquet.gradients`) into the GP we need the
 *gradient-enhanced* covariance: the joint covariance of the function values and
 their first derivatives. gpytorch ships :class:`~gpytorch.kernels.RBFKernelGrad`
@@ -45,7 +45,7 @@ from gpytorch.kernels.periodic_kernel import PeriodicKernel
 PI = math.pi
 
 
-def _shuffle_index(n: int, d: int, device, dtype=torch.long) -> torch.Tensor:
+def _shuffle_index(n: int, d: int, device) -> torch.Tensor:
     """Perfect-shuffle permutation mapping grouped -> interleaved ordering.
 
     Grouped order is ``[f(0..n-1), df/dx_1(0..n-1), ..., df/dx_d(0..n-1)]``;
@@ -76,7 +76,7 @@ class PeriodicKernelGrad(PeriodicKernel):
         else:
             self._sym_sq = None
 
-    def _perdim_params(self, d: int):
+    def _perdim_params(self):
         """Per-dimension lengthscale and period, each broadcastable to (..., 1, 1, d)."""
         # PeriodicKernel stores both as (*batch, 1, ard_num_dims); ard is 1 or d.
         ell = self.lengthscale[..., 0, :]  # (*batch, ard)
@@ -98,8 +98,7 @@ class PeriodicKernelGrad(PeriodicKernel):
 
     def _terms(self, x1, x2, need_curv: bool = True):
         """Shared per-dimension intermediates: value kernel, dK/dx factor, curvature."""
-        d = x1.shape[-1]
-        ell, period = self._perdim_params(d)
+        ell, period = self._perdim_params()
         u = PI * (x1.unsqueeze(-2) - x2.unsqueeze(-3)) / period
         k11 = torch.exp((-2.0 * torch.sin(u).pow(2) / ell).sum(dim=-1))
         g = -(2.0 * PI) / (ell * period) * torch.sin(2.0 * u)
@@ -120,7 +119,7 @@ class PeriodicKernelGrad(PeriodicKernel):
         ~1e-14.
         """
         d = x1.shape[-1]
-        ell, period = self._perdim_params(d)
+        ell, period = self._perdim_params()
         batch = ell.shape[:-3]
         inv_l = (1.0 / ell[..., 0, 0, :]).expand(*batch, d)  # (*batch, d)
         omega = (2.0 * PI / period[..., 0, 0, :]).unsqueeze(-2)  # (*batch, 1, ard)
@@ -130,16 +129,17 @@ class PeriodicKernelGrad(PeriodicKernel):
         f2 = torch.cat([torch.cos(a2), torch.sin(a2)], dim=-1)
         return torch.exp(f1 @ f2.transpose(-1, -2) - inv_l.sum(-1)[..., None, None])
 
-    def value_grad(self, x1, x2):
-        """cov(f_i, df_j/dx_m), shape (..., n1, n2*d), columns grouped m-major."""
-        k11, g, _ = self._terms(x1, x2, need_curv=False)
+    @staticmethod
+    def _value_grad_block(k11, g):
+        """cov(f_i, df_j/dx2_m) = -K g_m from :meth:`_terms`, columns grouped m-major."""
         n1, n2, d = g.shape[-3], g.shape[-2], g.shape[-1]
         batch = g.shape[:-3]
         return (-k11.unsqueeze(-1) * g).transpose(-1, -2).reshape(*batch, n1, n2 * d)
 
-    def grad_grad(self, x1, x2):
-        """cov(df_i/dx_m, df_j/dx_m'), shape (..., n1*d, n2*d)."""
-        k11, g, curv = self._terms(x1, x2)
+    @staticmethod
+    def _grad_grad_block(k11, g, curv):
+        """cov(df_i/dx1_m, df_j/dx2_m') = K (delta_mm' D_m - g_m g_m') from
+        :meth:`_terms`, reordered (i, j, m, m') -> (m, i, m', j) and flattened."""
         n1, n2, d = g.shape[-3], g.shape[-2], g.shape[-1]
         batch = g.shape[:-3]
         hess = k11.unsqueeze(-1).unsqueeze(-1) * (
@@ -149,15 +149,24 @@ class PeriodicKernelGrad(PeriodicKernel):
         perm = list(range(b)) + [b + 2, b, b + 3, b + 1]
         return hess.permute(*perm).reshape(*batch, n1 * d, n2 * d)
 
+    def value_grad(self, x1, x2):
+        """cov(f_i, df_j/dx_m), shape (..., n1, n2*d), columns grouped m-major."""
+        k11, g, _ = self._terms(x1, x2, need_curv=False)
+        return self._value_grad_block(k11, g)
+
+    def grad_grad(self, x1, x2):
+        """cov(df_i/dx_m, df_j/dx_m'), shape (..., n1*d, n2*d)."""
+        return self._grad_grad_block(*self._terms(x1, x2))
+
     def forward(self, x1, x2, diag=False, **params):
         batch_shape = x1.shape[:-2]
         n1, d = x1.shape[-2:]
         n2 = x2.shape[-2]
-        ell, period = self._perdim_params(d)  # (..., 1, 1, d) each (or ard=1)
 
         if diag:
             if not (n1 == n2 and torch.equal(x1, x2)):
                 raise RuntimeError("diag=True only works when x1 == x2")
+            ell, period = self._perdim_params()  # (..., 1, 1, ard); ard is 1 or d
             # u = 0 along the diagonal: value 1, gradient variance D_m = 4 pi^2/(l p^2).
             value = torch.ones(*batch_shape, n1, device=x1.device, dtype=x1.dtype)
             D = (4.0 * PI**2) / (ell * period.pow(2))  # (..., 1, 1, ard); ard is 1 or d
@@ -172,20 +181,10 @@ class PeriodicKernelGrad(PeriodicKernel):
             return k_diag[..., pi]
 
         K11, g, D = self._terms(x1, x2)
-
-        K11u = K11.unsqueeze(-1)  # (..., n1, n2, 1)
-
-        # value-grad block: cov(f_i, df_j/dx2_m) = -K * g_m ; columns grouped m-major
-        vg = (-K11u * g).transpose(-1, -2).reshape(*batch_shape, n1, n2 * d)
+        vg = self._value_grad_block(K11, g)
         # grad-value block: cov(df_i/dx1_m, f_j) = K * g_m ; rows grouped m-major
-        gv = (K11u * g).movedim(-1, -3).reshape(*batch_shape, n1 * d, n2)
-        # Hessian: cov(df_i/dx1_m, df_j/dx2_m') = K (delta_mm' D_m - g_m g_m')
-        gg = g.unsqueeze(-1) * g.unsqueeze(-2)  # (..., n1, n2, d, d)
-        hess = K11.unsqueeze(-1).unsqueeze(-1) * (torch.diag_embed(D) - gg)
-        # reorder (i, j, m, m') -> (m, i, m', j) then flatten to (d*n1, d*n2)
-        b = len(batch_shape)
-        perm = list(range(b)) + [b + 2, b, b + 3, b + 1]
-        hess = hess.permute(*perm).reshape(*batch_shape, n1 * d, n2 * d)
+        gv = (K11.unsqueeze(-1) * g).movedim(-1, -3).reshape(*batch_shape, n1 * d, n2)
+        hess = self._grad_grad_block(K11, g, D)
 
         # Every quadrant below is written, so no need to zero-initialize.
         K = torch.empty(*batch_shape, n1 * (d + 1), n2 * (d + 1), device=x1.device, dtype=x1.dtype)

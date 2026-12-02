@@ -28,11 +28,11 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator
 
 from bouquet.assess import (
-    _reset_calculators,
     evaluate_energy,
     evaluate_energy_with_gradient,
     is_failed,
     relax_structure,
+    reset_calculators,
 )
 from bouquet.clash import build_feasibility
 from bouquet.config import (
@@ -70,29 +70,12 @@ if TYPE_CHECKING:
     from rdkit import Chem
 
 # The GP/acquisition, collective-move, and ensemble machinery split out of this
-# file. Imported here because the loop/orchestrator below call into them (plus a
-# minimal set of historical re-exports, marked `x as x`, still imported via
-# ``solver.*`` by tests).
-from bouquet.solver_ensemble import (
-    _build_selection_gp as _build_selection_gp,
-)
+# file; the loop/orchestrator below call into them.
 from bouquet.solver_ensemble import (
     _expand_ensemble_with_rotamers,
     _perform_ensemble_exploration,
     _perform_ensemble_relaxation,
     tight_optimize_and_weight,
-)
-from bouquet.solver_ensemble import (
-    _fit_selection_gp_valid as _fit_selection_gp_valid,
-)
-from bouquet.solver_ensemble import (
-    _initial_basins as _initial_basins,
-)
-from bouquet.solver_ensemble import (
-    _max_posterior_sigma as _max_posterior_sigma,
-)
-from bouquet.solver_ensemble import (
-    _select_ensemble_candidates as _select_ensemble_candidates,
 )
 from bouquet.solver_moves import (
     _build_category_groups,
@@ -111,12 +94,6 @@ from bouquet.surrogate import (
     _FEASIBLE_MAX_CHUNKS,
     _select_next_points_botorch,
     periods_deg_array,
-)
-from bouquet.surrogate import (
-    _fit_gradient_gp as _fit_gradient_gp,
-)
-from bouquet.surrogate import (
-    _periodic_covar_module as _periodic_covar_module,
 )
 
 logger = logging.getLogger(__name__)
@@ -215,7 +192,7 @@ class OptimizationState:
     gradient_keep: str = "both"
     # Value-only-GP lengthscale prior: "none" (free fit, historical) or
     # "dim_scaled" (Hvarfner dimensionality-scaled LogNormal). See
-    # _periodic_covar_module.
+    # surrogate.make_covar_module.
     lengthscale_prior: str = "none"
 
     # Phase 2.5 low-mode / basin-hopping move. With probability lowmode_prob an eligible
@@ -809,7 +786,7 @@ def _evaluate_initial_guesses(
     # candidates. This is not a nicety: the random init design is drawn blind, so
     # it is the most likely source of a badly clashed geometry, and evaluating one
     # can leave the calculator in a broken state that corrupts the whole run (see
-    # _reset_calculators). Conformer guesses are screened too: only their TORSIONS
+    # reset_calculators). Conformer guesses are screened too: only their TORSIONS
     # transfer -- _evaluate_point rebuilds every guess on state.start_atoms -- so a
     # vetted conformer can still clash once its angles land on the start geometry.
     # User-provided seeds are never replaced by random draws; a clashed one is
@@ -1268,7 +1245,7 @@ def _perform_final_relaxation(
         constrained_energy = observed_energy
         # The rejected geometry may have left a broken SCF solution as the restart
         # guess; don't let it seed the unconstrained relaxation of the reverted one.
-        _reset_calculators(calc, relaxCalc)
+        reset_calculators(calc, relaxCalc)
 
     # (E-E0 is logged once at the end, after any failed-relax fallback, so the value
     # the sweep log-parser reads is always the trustworthy final energy.)
@@ -1337,7 +1314,7 @@ def _perform_final_relaxation(
     # restart guess; reset before ring grafts / rotamer polish relax anything else.
     # (An accepted release keeps the restart, and its speedup.)
     if released_rejected:
-        _reset_calculators(calc, relaxCalc)
+        reset_calculators(calc, relaxCalc)
 
     # Log the FINAL energies here -- after any failed-relax fallback above -- so the
     # values the sweep log-parser scrapes are always trustworthy and never the sentinel
@@ -1415,11 +1392,11 @@ def _rotamer_polish(
             energy, rel = relax_structure(trial, calc, relaxCalc, None)
             if is_failed(energy):
                 n_rejected += 1
-                _reset_calculators(calc, relaxCalc)
+                reset_calculators(calc, relaxCalc)
                 continue
             if geometry_bond_set(rel) != ref_bonds:
                 n_rejected += 1
-                _reset_calculators(calc, relaxCalc)
+                reset_calculators(calc, relaxCalc)
                 logger.info(
                     f"Rotamer polish: rotor {k} {offset:+.0f} deg changed connectivity; discarding."
                 )

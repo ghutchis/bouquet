@@ -11,7 +11,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from bouquet.calc_rdkit import RDKitMMFFCalculator
-from bouquet.ensemble import _diversity_factor, _periodic_min_dist
+from bouquet.ensemble import diversity_factor, periodic_min_dist
 from bouquet.priors import DihedralPriorModule
 from bouquet.solver import plan_initial_points
 from bouquet.structure import mol_to_ase_atoms
@@ -242,12 +242,12 @@ class TestSymmetryInSurrogateAndEnsemble:
         minima = torch.tensor([[10.0, 20.0]], dtype=torch.float64)
         # (190, 140) is symmetry-equivalent to (10, 20) under (C2, C3) -> distance 0
         equiv = torch.tensor([190.0, 140.0], dtype=torch.float64)
-        assert float(_periodic_min_dist(equiv, minima, periods_deg=periods)) == pytest.approx(
+        assert float(periodic_min_dist(equiv, minima, periods_deg=periods)) == pytest.approx(
             0.0, abs=1e-12
         )
-        # _diversity_factor suppresses at u = (10/180, 20/120)
+        # diversity_factor suppresses at u = (10/180, 20/120)
         u_at = torch.tensor([[[10.0 / 180.0, 20.0 / 120.0]]], dtype=torch.float64)
-        assert float(_diversity_factor(u_at, minima, 0.5, periods_deg=periods)) == pytest.approx(
+        assert float(diversity_factor(u_at, minima, 0.5, periods_deg=periods)) == pytest.approx(
             0.5, abs=1e-9
         )
 

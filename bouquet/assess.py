@@ -114,11 +114,11 @@ def evaluate_energy(
     except Exception:
         # A THROWN evaluation poisons the calculator exactly like a rejected one:
         # xtb leaves its restart wavefunction in whatever state failed to converge
-        # and feeds it to every later call (see _reset_calculators). The geometry
+        # and feeds it to every later call (see reset_calculators). The geometry
         # guards reset on REJECTION, but nothing here was rejected -- the point was
         # simply unevaluable -- so without this reset the run continues on a broken
         # calculator and reports ~-2700 eV for perfectly intact geometries.
-        _reset_calculators(guard_calc)
+        reset_calculators(guard_calc)
         energy = RELAX_FAILURE_ENERGY_EV
 
     if not relax or is_failed(energy):
@@ -188,13 +188,13 @@ def relax_structure(
         # which is far worse than the failure sentinel because nothing downstream
         # can tell it from a real minimum. Resetting means that evaluation is a
         # clean SCF on the partially relaxed geometry.
-        _reset_calculators(calc, energyCalc)
+        reset_calculators(calc, energyCalc)
 
     # if the energy calculation fails, return a high energy
     try:
         energy = energyCalc.get_potential_energy(atoms)
     except Exception:
-        _reset_calculators(energyCalc)  # same poisoning risk as above
+        reset_calculators(energyCalc)  # same poisoning risk as above
         energy = RELAX_FAILURE_ENERGY_EV
 
     return energy, atoms
@@ -253,7 +253,7 @@ def evaluate_energy_with_gradient(
     return energy, relaxed, gradient
 
 
-def _reset_calculators(*calcs: Calculator) -> None:
+def reset_calculators(*calcs: Calculator) -> None:
     """Clear cached calculator state after a bad geometry.
 
     xtb's ASE calculator keeps the converged wavefunction between calls and feeds

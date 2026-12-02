@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from ase import Atoms
 
-from bouquet.assess import _reset_calculators
+from bouquet.assess import reset_calculators
 from bouquet.config import KCAL_TO_EV
 from bouquet.geometry import (
     boltzmann_weights,
@@ -75,7 +75,7 @@ def quench(
         energy = float(a.get_potential_energy())
     except Exception:
         logger.debug("quench failed; dropping snapshot", exc_info=True)
-        _reset_calculators(calc)
+        reset_calculators(calc)
         return None
     if require_convergence and not converged:
         logger.debug("quench did not converge in %d steps; dropping snapshot", steps)

@@ -35,7 +35,7 @@ from ase.calculators.calculator import Calculator
 from botorch.models import SingleTaskGP
 from botorch.models.transforms.outcome import Standardize
 
-from bouquet.assess import _reset_calculators, is_failed_rel, relax_structure
+from bouquet.assess import is_failed_rel, relax_structure, reset_calculators
 from bouquet.config import (
     ENSEMBLE_BASIN_DEG,
     ENSEMBLE_BOUNDARY_HI_KCAL,
@@ -57,11 +57,11 @@ from bouquet.config import (
     RunOptions,
 )
 from bouquet.ensemble import (
-    _BoundaryAcquisition,
-    _exploration_plan,
-    _LevelSetAcquisition,
-    _periodic_min_dist,
-    _resolve_ensemble_budget,
+    BoundaryAcquisition,
+    LevelSetAcquisition,
+    exploration_plan,
+    periodic_min_dist,
+    resolve_ensemble_budget,
 )
 from bouquet.geometry import boltzmann_weights, dedup_conformers
 from bouquet.surrogate import (
@@ -70,9 +70,9 @@ from bouquet.surrogate import (
     _deg_to_unit,
     _fit_value_gp,
     _optimize_acqf_clash_free,
-    _periodic_covar_module,
     _suppress_fit_warnings,
     fold_periods,
+    make_covar_module,
     unit_bounds,
 )
 from bouquet.topology import DihedralInfo, dihedral_angles, geometry_bond_set
@@ -108,7 +108,7 @@ def _build_selection_gp(
     return _fit_value_gp(
         train_x,
         train_y,
-        covar_module=_periodic_covar_module(train_x.shape[1], symmetry_orders=symmetry_orders),
+        covar_module=make_covar_module(train_x.shape[1], symmetry_orders=symmetry_orders),
         outcome_transform=Standardize(m=1),
     )
 
@@ -284,7 +284,7 @@ def tight_optimize_and_weight(
 
     Every dropped candidate resets the calculators, so a broken SCF solution from a
     failed or different-species relaxation cannot carry over into the next one
-    (see :func:`bouquet.assess._reset_calculators`).
+    (see :func:`bouquet.assess.reset_calculators`).
     """
     optimized: list[tuple[Atoms, float]] = []
     for k, atoms in enumerate(to_optimize):
@@ -294,7 +294,7 @@ def tight_optimize_and_weight(
         energy, a = relax_structure(a, calc, relaxCalc, steps=None)
         rel = energy - start_energy
         if is_failed_rel(rel):  # relative cutoff, as in candidate selection
-            _reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relaxCalc)
             continue
         # A tight, unconstrained opt that formed/broke a bond is a different species,
         # not a conformer of the input candidate -- discard it (cf. the final-relax
@@ -304,13 +304,13 @@ def tight_optimize_and_weight(
                 f"Tight opt {k + 1}/{len(to_optimize)}: connectivity changed "
                 f"(formed/broke a bond); discarding."
             )
-            _reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relaxCalc)
             continue
         if validate is not None:
             reason = validate(k, a)
             if reason is not None:
                 logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: {reason}; discarding.")
-                _reset_calculators(calc, relaxCalc)
+                reset_calculators(calc, relaxCalc)
                 continue
         optimized.append((a, rel))
         if add_entry is not None:
@@ -429,11 +429,11 @@ def _expand_ensemble_with_rotamers(
                 rel = energy - state.start_energy
                 if is_failed_rel(rel):
                     n_rejected += 1
-                    _reset_calculators(calc, relaxCalc)
+                    reset_calculators(calc, relaxCalc)
                     continue
                 if geometry_bond_set(rel_a) != ref_bonds:
                     n_rejected += 1
-                    _reset_calculators(calc, relaxCalc)
+                    reset_calculators(calc, relaxCalc)
                     logger.info(
                         f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg changed "
                         f"connectivity; discarding."
@@ -550,7 +550,7 @@ def _initial_basins(state: OptimizationState, delta_eV: float, basin_deg: float)
     m = 0
     for i in order.tolist():
         c = xw[i]
-        if m == 0 or float(_periodic_min_dist(c, seeds[:m], periods_deg=periods_t)) >= basin_deg:
+        if m == 0 or float(periodic_min_dist(c, seeds[:m], periods_deg=periods_t)) >= basin_deg:
             seeds[m] = c
             m += 1
     return seeds[:m]
@@ -585,7 +585,7 @@ def _select_exploration_point(
     periods_t, periods_np = _state_periods(state, tx.dtype, tx.device)
     p_buf = periods_t if torch.is_tensor(periods_t) else None
     if mode == "boundary":
-        acqf = _BoundaryAcquisition(
+        acqf = BoundaryAcquisition(
             gp,
             e_min + offset_eV,
             kappa,
@@ -594,7 +594,7 @@ def _select_exploration_point(
             periods_deg=p_buf,
         )
     else:
-        acqf = _LevelSetAcquisition(
+        acqf = LevelSetAcquisition(
             gp,
             e_min + offset_eV,
             minima_deg=minima_deg,
@@ -631,7 +631,7 @@ def _perform_ensemble_exploration(
     """Active exploration; enriches ``state`` in place with new basins.
 
     Runs a hard budget of q=1 steps (auto-scaled by rotor count) following the
-    ``opts.ensemble_explore_mode`` schedule (see :func:`_exploration_plan`). Pure
+    ``opts.ensemble_explore_mode`` schedule (see :func:`exploration_plan`). Pure
     ``levelset`` stops early once the search saturates -- no new basin for
     ``ENSEMBLE_SATURATION_ITERS`` steps AND the posterior sigma has collapsed below
     ``ENSEMBLE_SIGMA_STOP_KCAL``; ``boundary``/``hybrid`` run the full budget so the
@@ -644,7 +644,7 @@ def _perform_ensemble_exploration(
     from bouquet.solver import _evaluate_point
 
     n_dihedrals = state.observed_coords.shape[1]
-    budget = _resolve_ensemble_budget(opts.ensemble_steps, n_dihedrals)
+    budget = resolve_ensemble_budget(opts.ensemble_steps, n_dihedrals)
     if budget <= 0:
         return
 
@@ -658,7 +658,7 @@ def _perform_ensemble_exploration(
     minima_deg = _initial_basins(state, delta_eV, ENSEMBLE_BASIN_DEG)
     state.reserve(budget)  # loop appends at most one observation per step
 
-    plan = _exploration_plan(mode, budget, delta_eV)
+    plan = exploration_plan(mode, budget, delta_eV)
     # Only pure level-set exploration may stop early; boundary/hybrid run the full
     # budget so the annealed target marches through every energy shell.
     allow_early_stop = mode == "levelset"
@@ -711,8 +711,7 @@ def _perform_ensemble_exploration(
         if not is_failed_rel(rel) and rel <= e_min + delta_eV:
             c = torch.as_tensor(coords_deg, dtype=dtype, device=device)
             if minima_deg.shape[0] == 0 or (
-                float(_periodic_min_dist(c, minima_deg, periods_deg=periods_t))
-                >= ENSEMBLE_BASIN_DEG
+                float(periodic_min_dist(c, minima_deg, periods_deg=periods_t)) >= ENSEMBLE_BASIN_DEG
             ):
                 minima_deg = torch.cat([minima_deg, c.unsqueeze(0)], dim=0)
                 is_new = True

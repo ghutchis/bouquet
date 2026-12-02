@@ -326,7 +326,7 @@ class TestCalculatorReset:
     """A bad geometry must not be allowed to poison later evaluations."""
 
     def test_resets_every_calculator(self):
-        from bouquet.solver import _reset_calculators
+        from bouquet.assess import reset_calculators
 
         class Spy:
             def __init__(self):
@@ -336,11 +336,11 @@ class TestCalculatorReset:
                 self.n += 1
 
         a, b = Spy(), Spy()
-        _reset_calculators(a, b)
+        reset_calculators(a, b)
         assert a.n == 1 and b.n == 1
 
     def test_tolerates_a_calculator_without_reset(self):
-        from bouquet.solver import _reset_calculators
+        from bouquet.assess import reset_calculators
 
         class NoReset:
             pass
@@ -349,7 +349,7 @@ class TestCalculatorReset:
             def reset(self):
                 raise RuntimeError("boom")
 
-        _reset_calculators(NoReset(), Raises())  # must not propagate
+        reset_calculators(NoReset(), Raises())  # must not propagate
 
 
 # A collinear inner angle leaves the torsion undefined; ASE raises ZeroDivisionError

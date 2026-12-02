@@ -279,7 +279,7 @@ def test_ensemble_rotamer_expansion_never_drops_existing_members(populated_state
 # --------------------------------------------------------------------------- #
 def _record_resets(monkeypatch, module):
     resets: list[int] = []
-    monkeypatch.setattr(module, "_reset_calculators", lambda *calcs: resets.append(len(calcs)))
+    monkeypatch.setattr(module, "reset_calculators", lambda *calcs: resets.append(len(calcs)))
     return resets
 
 

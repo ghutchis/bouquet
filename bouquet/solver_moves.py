@@ -31,7 +31,7 @@ import torch
 from ase import Atoms
 from ase.calculators.calculator import Calculator
 
-from bouquet.assess import _reset_calculators, evaluate_energy, is_failed, relax_structure
+from bouquet.assess import evaluate_energy, is_failed, relax_structure, reset_calculators
 from bouquet.config import (
     DEFAULT_CLASH_RATIO,
     DEFAULT_RING_DEDUP_RMSD,
@@ -123,7 +123,7 @@ def _collective_clash_reject(
     a low-mode kick is a committed geometry change followed by an UNCONSTRAINED
     relaxation, which is precisely where a clashed structure collapses -- and a
     collapsed structure poisons xtb's restart wavefunction for the remainder of the
-    run (see assess._reset_calculators). Low-mode auto-enables at
+    run (see assess.reset_calculators). Low-mode auto-enables at
     HIGH_D_DIHEDRAL_THRESHOLD, so the hole opened exactly at the high d it was
     meant to help: two d=12 molecules in the kernel A/B collapsed mid-run and
     stayed collapsed in every arm, reporting energies near -6000 kcal/mol.
@@ -196,7 +196,7 @@ def _species_guard(
             state.n_bond_breaks += 1
             rejected = True
     if rejected or is_failed(energy):
-        _reset_calculators(*(c for c in calcs if c is not None))
+        reset_calculators(*(c for c in calcs if c is not None))
     return rejected
 
 
@@ -757,12 +757,12 @@ def _evaluate_ring_grafts(
     for k, graft in enumerate(grafts):
         energy, relaxed = relax_structure(graft.copy(), calc, relaxCalc, steps=None)
         if is_failed(energy):
-            _reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relaxCalc)
             continue
         reason = validate(relaxed)
         if reason is not None:
             logger.info(f"Ring graft {k + 1}/{len(grafts)}: {reason}; discarding.")
-            _reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relaxCalc)
             continue
         n_valid += 1
         if energy < best_energy - 1e-6:

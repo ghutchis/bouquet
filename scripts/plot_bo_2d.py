@@ -6,9 +6,9 @@ periodic energy surface; for every observation added to a BO run we render a
 uncertainty, and the acquisition function -- for both arms:
 
   * ``no_gradients`` -- the value-only periodic GP (``SingleTaskGP`` +
-    :func:`bouquet.solver._periodic_covar_module`), and
+    :func:`bouquet.surrogate.make_covar_module`), and
   * ``gradients``   -- the gradient-enhanced periodic GP
-    (:func:`bouquet.solver._fit_gradient_gp`), which also conditions on the
+    (:func:`bouquet.surrogate._fit_gradient_gp`), which also conditions on the
     analytic torsion gradient ``(dE/dtheta_1, dE/dtheta_2)`` at each point. That
     gradient is a 2D vector, drawn as a downhill arrow at each observation.
 

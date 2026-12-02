@@ -13,7 +13,8 @@ from ase.build import molecule
 from bouquet.config import KCAL_TO_EV
 from bouquet.geometry import HAVE_IRMSD, boltzmann_weights, dedup_conformers, rmsd
 from bouquet.io import save_ensemble
-from bouquet.solver import OptimizationState, _select_ensemble_candidates
+from bouquet.solver import OptimizationState
+from bouquet.solver_ensemble import _select_ensemble_candidates
 
 
 def _h2(length: float) -> Atoms:
@@ -51,12 +52,12 @@ class TestBoltzmannWeights:
 
 
 def test_diversity_factor_has_finite_gradient_at_known_basin():
-    """Evaluating _diversity_factor exactly on a known basin must not produce NaN grad."""
-    from bouquet.ensemble import _diversity_factor
+    """Evaluating diversity_factor exactly on a known basin must not produce NaN grad."""
+    from bouquet.ensemble import diversity_factor
 
     minima_deg = torch.tensor([[60.0, 180.0]], dtype=torch.float64)
     x = torch.tensor([[[60.0 / 360.0, 180.0 / 360.0]]], dtype=torch.float64, requires_grad=True)
-    val = _diversity_factor(x, minima_deg, diversity_lambda=0.5)
+    val = diversity_factor(x, minima_deg, diversity_lambda=0.5)
     val.sum().backward()
     assert torch.isfinite(x.grad).all()
     assert torch.allclose(x.grad, torch.zeros_like(x.grad))

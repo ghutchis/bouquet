@@ -300,7 +300,7 @@ ENSEMBLE_EXPLORE_KCAL = 10.0
 # Multiplicative local penalization: the acquisition near a known basin is scaled
 # by (1 - diversity), so 0.5 halves it there and 1.0 fully suppresses re-sampling
 # it, while regions far from every basin are left untouched (see
-# _LevelSetAcquisition). Values in (0, 1]; the basin width is ENSEMBLE_BASIN_DEG.
+# LevelSetAcquisition). Values in (0, 1]; the basin width is ENSEMBLE_BASIN_DEG.
 DEFAULT_ENSEMBLE_DIVERSITY = 0.5
 # Two conformers count as the same basin when their wrapped RMS angular distance
 # is below this (degrees); the coarse in-search analog of the final RMSD dedup.
@@ -377,7 +377,7 @@ class RunOptions:
     acq_num_restarts: int = ACQ_NUM_RESTARTS
     acq_raw_samples: int = ACQ_RAW_SAMPLES
 
-    # GP covariance arm (see surrogate.COVAR_ARMS). "product" is the shipped
+    # GP covariance arm (see surrogate.make_covar_module). "product" is the shipped
     # kernel; "ard" gives each torsion its own lengthscale. ARD was never worse than
     # product end-to-end but was not significant either (scripts/kernel_bench.py),
     # so it stays opt-in rather than becoming the default on a tie.

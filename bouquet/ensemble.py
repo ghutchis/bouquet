@@ -1,9 +1,9 @@
 """State-free building blocks for ensemble exploration.
 
-The exploration acquisitions -- ``_LevelSetAcquisition`` / ``_BoundaryAcquisition``
+The exploration acquisitions -- ``LevelSetAcquisition`` / ``BoundaryAcquisition``
 on the minimization-sense selection GP -- plus the torsion-space diversity
-penalization and per-step schedule (``_exploration_plan``,
-``_resolve_ensemble_budget``). They do not touch
+penalization and per-step schedule (``exploration_plan``,
+``resolve_ensemble_budget``). They do not touch
 :class:`bouquet.solver.OptimizationState`; the orchestration that does lives in
 :mod:`bouquet.solver_ensemble`. The torch-free harvest primitives (``rmsd``,
 ``dedup_conformers``, ``boltzmann_weights``) live in :mod:`bouquet.geometry`.
@@ -45,7 +45,7 @@ def _periodic_min_dist_sq(
     return (d**2).mean(-1).min(-1).values  # (...)
 
 
-def _periodic_min_dist(
+def periodic_min_dist(
     x_deg: torch.Tensor,
     minima_deg: torch.Tensor,
     periods_deg: torch.Tensor | float = 360.0,
@@ -60,7 +60,7 @@ def _periodic_min_dist(
     return torch.sqrt(_periodic_min_dist_sq(x_deg, minima_deg, periods_deg).clamp_min(0.0))
 
 
-def _diversity_factor(
+def diversity_factor(
     X: torch.Tensor,
     minima_deg: torch.Tensor,
     diversity_lambda: float,
@@ -120,13 +120,13 @@ class _DiversityAcquisition(AnalyticAcquisitionFunction):
     def _apply_diversity(self, term: torch.Tensor, X: torch.Tensor) -> torch.Tensor:
         if self._penalize:
             periods = 360.0 if self._periods_deg is None else self._periods_deg.to(X)
-            term = term * _diversity_factor(
+            term = term * diversity_factor(
                 X, self.minima_deg.to(X), self.diversity_lambda, periods_deg=periods
             )
         return term
 
 
-class _LevelSetAcquisition(_DiversityAcquisition):
+class LevelSetAcquisition(_DiversityAcquisition):
     """Level-set acquisition ``P(E(x) <= threshold) * sigma(x)`` (maximized).
 
     Threshold is ``E_min + delta``; the whole (non-negative) acquisition carries
@@ -153,7 +153,7 @@ class _LevelSetAcquisition(_DiversityAcquisition):
         return self._apply_diversity(torch.special.ndtr(z) * sigma, X)
 
 
-class _BoundaryAcquisition(_DiversityAcquisition):
+class BoundaryAcquisition(_DiversityAcquisition):
     """Boundary-focused acquisition ``-|mu(x) - target| + kappa * sigma(x)``.
 
     Seeks points whose predicted energy sits ON a target isosurface
@@ -197,7 +197,7 @@ class _BoundaryAcquisition(_DiversityAcquisition):
 # --------------------------------------------------------------------------- #
 
 
-def _resolve_ensemble_budget(ensemble_steps: int, n_dihedrals: int) -> int:
+def resolve_ensemble_budget(ensemble_steps: int, n_dihedrals: int) -> int:
     """Resolve the exploration step budget (hard cap).
 
     ``0`` disables exploration (passive harvest only); a positive value is used
@@ -209,7 +209,7 @@ def _resolve_ensemble_budget(ensemble_steps: int, n_dihedrals: int) -> int:
     return int(min(250, max(25, 15 * n_dihedrals)))  # auto (-1)
 
 
-def _exploration_plan(mode: str, budget: int, delta_eV: float) -> list[tuple[str, float, float]]:
+def exploration_plan(mode: str, budget: int, delta_eV: float) -> list[tuple[str, float, float]]:
     """Per-step exploration schedule as ``(step_mode, offset_eV, kappa)``.
 
     ``levelset`` holds a fixed level-set threshold every step; ``hybrid`` runs
