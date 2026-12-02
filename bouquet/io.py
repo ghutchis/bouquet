@@ -116,8 +116,9 @@ def save_run_parameters(out_dir: Path, args_dict: dict) -> None:
         out_dir: Output directory
         args_dict: Dictionary of arguments to save
     """
-    with (out_dir / "run_params.json").open("w") as fp:
-        json.dump(args_dict, fp, default=str)
+    with (out_dir / "run_params.json").open("w", encoding="utf-8") as fp:
+        json.dump(args_dict, fp, default=str, indent=2, sort_keys=True)
+        fp.write("\n")
 
 
 def write_run_result(out_dir: Path, result: dict) -> None:

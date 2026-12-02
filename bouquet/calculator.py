@@ -4,13 +4,15 @@ To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()
 factories) and register it in _build_full_registry().
 """
 
+from __future__ import annotations
+
 import importlib.util
 import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ase.calculators.calculator import Calculator
@@ -26,7 +28,7 @@ _DEFAULT_NUM_THREADS = 4
 
 @dataclass(frozen=True)
 class MethodSpec:
-    builder: Callable[[Optional["Chem.Mol"], int, int, int, str | None], "Calculator"]
+    builder: Callable[[Chem.Mol | None, int, int, int, str | None], Calculator]
     category: str
     requires: tuple[str, ...] = ()  # importable Python modules
     executables: tuple[str, ...] = ()  # CLI tools that must be on PATH (e.g. gcp)
@@ -75,7 +77,7 @@ def _psi4_calculator(
     charge: int,
     multiplicity: int,
     solvent: str | None = None,
-) -> "Calculator":
+) -> Calculator:
     try:
         import psi4  # noqa: F401 -- the ASE wrapper below imports without psi4
         from ase.calculators.psi4 import Psi4
@@ -345,12 +347,12 @@ class CalculatorFactory:
     @staticmethod
     def create(
         method: str,
-        mol: Optional["Chem.Mol"] = None,
+        mol: Chem.Mol | None = None,
         num_threads: int = _DEFAULT_NUM_THREADS,
         charge: int = 0,
         multiplicity: int = 1,
         solvent: str | None = None,
-    ) -> "Calculator":
+    ) -> Calculator:
         registry = _build_available_registry()
         try:
             spec = registry[method]
@@ -386,10 +388,10 @@ class CalculatorFactory:
     @classmethod
     def from_config(
         cls,
-        config: "Configuration",
+        config: Configuration,
         for_optimizer: bool = False,
-        mol: Optional["Chem.Mol"] = None,
-    ) -> "Calculator":
+        mol: Chem.Mol | None = None,
+    ) -> Calculator:
         method = config.optimizer_method if for_optimizer else config.energy_method
         return cls.create(
             method=method,

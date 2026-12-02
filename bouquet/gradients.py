@@ -27,13 +27,18 @@ RDKit force fields all return them), so the torsion gradient is essentially a
 free by-product of the energy call.
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
-from ase import Atoms
-from ase.calculators.calculator import Calculator
 
-from bouquet.topology import DihedralInfo
+if TYPE_CHECKING:
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator
+
+    from bouquet.topology import DihedralInfo
 
 # 1 radian in degrees; dE/dtheta[deg] = dE/dtheta[rad] / DEG_PER_RAD.
 DEG_PER_RAD = 180.0 / np.pi

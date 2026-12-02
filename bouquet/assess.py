@@ -112,6 +112,7 @@ def evaluate_energy(
     try:
         energy = guard_calc.get_potential_energy(atoms)
     except Exception:
+        logger.debug("Energy evaluation raised; using the failure energy.", exc_info=True)
         # A THROWN evaluation poisons the calculator exactly like a rejected one:
         # xtb leaves its restart wavefunction in whatever state failed to converge
         # and feeds it to every later call (see reset_calculators). The geometry
@@ -172,6 +173,7 @@ def relax_structure(
             dyn = LBFGS(atoms, logfile=os.devnull)
             dyn.run(fmax=TIGHT_FMAX, steps=TIGHT_MAX_STEPS)
     except Exception:
+        logger.debug("Relaxation step raised; evaluating the partial geometry.", exc_info=True)
         # The optimizer step failed -- either a non-convergent line search
         # (ValueError) or a calculator failure mid-relaxation (e.g. xtb SCF
         # non-convergence raised as CalculationFailed) when the geometry walks
@@ -194,6 +196,7 @@ def relax_structure(
     try:
         energy = energy_calc.get_potential_energy(atoms)
     except Exception:
+        logger.debug("Post-relaxation energy raised; using the failure energy.", exc_info=True)
         reset_calculators(energy_calc)  # same poisoning risk as above
         energy = RELAX_FAILURE_ENERGY_EV
 
