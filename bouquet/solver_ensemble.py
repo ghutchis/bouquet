@@ -63,7 +63,7 @@ from bouquet.ensemble import (
     _periodic_min_dist,
     _resolve_ensemble_budget,
 )
-from bouquet.geometry import boltzmann_weights, dedup_conformers, rmsd
+from bouquet.geometry import boltzmann_weights, dedup_conformers
 from bouquet.surrogate import (
     _FEASIBLE_MAX_CHUNKS,
     _cert_sobol_pool,
@@ -368,7 +368,7 @@ def _merge_new_minima(
     """Add ``new`` minima to ``existing`` members WITHOUT re-deduplicating the members.
 
     Each new minimum (lowest first) is kept unless it duplicates (energy AND RMSD
-    close, the :func:`bouquet.ensemble.dedup_conformers` criterion) an existing member or an
+    close, the :func:`bouquet.geometry.dedup_conformers` criterion) an existing member or an
     already-added new one. Existing members are never merged with each other, so
     the result is a superset of ``existing`` -- apart from the reporting window,
     re-applied relative to the (possibly lower) new minimum -- even when the
@@ -377,14 +377,9 @@ def _merge_new_minima(
     """
     e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
     window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
-    kept = list(existing)
-    for atoms, energy in sorted(new, key=lambda t: t[1]):
-        if any(
-            abs(energy - ue) < e_tol_eV and rmsd(ua, atoms) < ENSEMBLE_RMSD_THRESHOLD
-            for ua, ue in kept
-        ):
-            continue
-        kept.append((atoms, energy))
+    kept = dedup_conformers(
+        sorted(new, key=lambda t: t[1]), ENSEMBLE_RMSD_THRESHOLD, e_tol_eV, existing=existing
+    )
     kept.sort(key=lambda t: t[1])
     e_min = kept[0][1]
     kept = [(a, e) for a, e in kept if (e - e_min) <= window_eV]

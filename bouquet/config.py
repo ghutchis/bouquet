@@ -228,7 +228,7 @@ def etkdg_seed_pool_size(num_dihedrals: int) -> int:
 
 # Upper bound on the number of ETKDG embeddings generated and scored (with the
 # energy calculator) when picking the initial 3D structure from SMILES. The
-# actual count scales with ring flexibility (see setup.num_initial_embeddings);
+# actual count scales with ring flexibility (see structure.num_initial_embeddings);
 # this caps the cost on highly flexible polycyclic systems. 1 disables the
 # multi-embedding search and restores the single-conformer behavior.
 DEFAULT_INIT_CONFORMER_CAP = 16

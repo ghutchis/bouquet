@@ -48,7 +48,7 @@ def topology_retained(ref_mol, atoms: Atoms, tol: float = 1.3) -> bool:
     A no-op for a fixed-topology engine like GFN-FF, but real for GFN2 / AIMNet2 and a
     cheap backstop against an over-biased structure that dissociated or cyclised.
     Broken bonds use ``tol``; formed bonds use the species guard's stricter
-    ``BOND_FORMATION_TOL`` (see :func:`bouquet.setup.bonds_formed`), so a strained ring's
+    ``BOND_FORMATION_TOL`` (see :func:`bouquet.topology.bonds_formed`), so a strained ring's
     close non-bonded contact is not mistaken for a new bond.
     """
     return not species_changed(atoms, mol_bond_set(ref_mol), tol_break=tol)
@@ -210,12 +210,7 @@ def coarse_prefilter(frames, ring_idx, coarse_tol: float, max_coarse: int = 0):
     if max_coarse <= 0 or len(coarse) <= max_coarse:
         return [frames[i] for i in coarse]
 
-    picked = farthest_point_select(
-        len(coarse),
-        max_coarse,
-        lambda a, b: kabsch_rmsd(rings[coarse[a]], rings[coarse[b]]),
-        picked=[0],
-    )
+    picked = farthest_point_select([rings[i] for i in coarse], max_coarse, kabsch_rmsd, picked=[0])
     return [frames[coarse[i]] for i in picked]
 
 

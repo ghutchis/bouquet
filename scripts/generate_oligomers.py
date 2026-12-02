@@ -2,7 +2,7 @@
 
 Emits a `.smi` file (SMILES<TAB>name) covering several oligomer families across
 a range of lengths, so the benchmark sweeps bouquet's searchable dihedral count
-(as reported by `bouquet.setup.detect_dihedrals`, which runs after AddHs).
+(as reported by `bouquet.topology.detect_dihedrals`, which runs after AddHs).
 
 Usage:
     pixi run python scripts/generate_oligomers.py --nmin 1 --nmax 8 \

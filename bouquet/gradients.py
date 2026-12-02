@@ -1,7 +1,7 @@
 """Gradient of the energy with respect to torsion angles.
 
 bouquet sets each dihedral by rigidly rotating a defined group of atoms about
-the central bond (see :class:`bouquet.setup.DihedralInfo` and
+the central bond (see :class:`bouquet.topology.DihedralInfo` and
 :func:`bouquet.assess.evaluate_energy`). That makes the Jacobian of the atomic
 positions with respect to a torsion angle trivial: every atom ``k`` in the
 rotating group moves as

@@ -25,7 +25,6 @@ from bouquet.config import (
 )
 from bouquet.geometry import (
     greedy_distinct,
-    heavy_atom_indices,
     kabsch_rmsd,
     periodic_torsion_rms_deg,
 )
@@ -34,6 +33,7 @@ from bouquet.topology import (
     count_flexible_ring_atoms,
     detect_dihedrals,
     dihedral_angles,
+    heavy_atom_indices,
     mol_bond_set,
 )
 
@@ -440,10 +440,8 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
         mol = _read_with_sanitize_fallback(reader, filepath, resanitize)
 
     else:
-        # todo optionally try using pybel
-        raise ValueError(
-            f"Unsupported file format: {ext}. Supported formats: .xyz, .mol, .sdf, .mol2, .pdb"
-        )
+        supported = ", ".join([".xyz", *_MOL_READERS])
+        raise ValueError(f"Unsupported file format: {ext}. Supported formats: {supported}")
 
     if mol is None:
         raise ValueError(f"Could not read molecule from file: {filepath}")
@@ -516,7 +514,7 @@ def get_conformers_from_file(
                     continue
                 conformers.append(mol_to_ase_atoms(mol))
 
-    elif ext in (".mol2", ".pdb", ".mol", ".mdl"):
+    elif ext in _MOL_READERS:  # .sdf is handled above
         # in principle, these could contain multiple conformers
         # For now, just read the first molecule
         atoms, _ = get_initial_structure_from_file(filename)

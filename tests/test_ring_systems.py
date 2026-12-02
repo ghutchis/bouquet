@@ -14,7 +14,7 @@ rdkit = pytest.importorskip("rdkit")
 from rdkit import Chem  # noqa: E402
 from rdkit.Chem import AllChem  # noqa: E402
 
-from bouquet.geometry import HAVE_IRMSD  # noqa: E402
+from bouquet.geometry import HAVE_IRMSD, greedy_distinct  # noqa: E402
 from bouquet.rings.systems import perceive_ring_systems, ring_state_distance  # noqa: E402
 
 # ring_state_distance falls back to proper-rotation Kabsch without iRMSD, which by
@@ -46,10 +46,8 @@ def _distinct_ring_states(smiles, n_conf=50, tol=0.30, seed=7):
     AllChem.MMFFOptimizeMoleculeConfs(mol)
     sysm = perceive_ring_systems(mol)[0]
     confs = [mol.GetConformer(c).GetPositions() for c in cids]
-    reps = []
-    for cf in confs:
-        if all(ring_state_distance(sysm, cf, r) >= tol for r in reps):
-            reps.append(cf)
+    keep = greedy_distinct(confs, tol, lambda a, b: ring_state_distance(sysm, a, b))
+    reps = [confs[i] for i in keep]
     return len(reps), sysm, reps
 
 
@@ -140,11 +138,7 @@ def test_locked_ring_gives_single_state():
         mol.GetConformer(c).GetPositions() for i, c in enumerate(cids) if energies[i] - emin < 0.5
     ]
     sysm = perceive_ring_systems(mol)[0]
-    reps = []
-    for cf in ground:
-        if all(ring_state_distance(sysm, cf, r) >= 0.20 for r in reps):
-            reps.append(cf)
-    assert len(reps) == 1
+    assert len(greedy_distinct(ground, 0.20, lambda a, b: ring_state_distance(sysm, a, b))) == 1
 
 
 def test_first_shell_detects_substituent_placement():

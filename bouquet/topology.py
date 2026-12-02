@@ -450,7 +450,6 @@ def stereo_signature(ref_mol, atoms: Atoms) -> StereoSignature:
     with the modern CIP algorithm, so it captures every real centre -- including ones the
     input SMILES left unspecified. ``ref_mol`` must carry explicit Hs (atom count matches).
     """
-    from rdkit import Chem
     from rdkit.Chem import rdCIPLabeler
     from rdkit.Geometry import Point3D
 
@@ -477,6 +476,12 @@ def stereo_retained(ref_mol, atoms: Atoms, reference: StereoSignature) -> bool:
     newly-flattened centre all count as a change and reject the structure.
     """
     return stereo_signature(ref_mol, atoms) == reference
+
+
+def heavy_atom_indices(mol: Chem.Mol) -> list[int]:
+    """Heavy-atom indices of ``mol`` for RMSD comparisons (all atoms if < 3 heavy)."""
+    heavy_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
+    return heavy_idx if len(heavy_idx) >= 3 else list(range(mol.GetNumAtoms()))
 
 
 def flex_ring_heavy_indices(mol) -> list[int]:

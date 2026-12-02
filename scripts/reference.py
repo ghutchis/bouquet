@@ -374,15 +374,9 @@ def _read_refined_xyz(path):
 
 def _dedup(pairs, rmsd_thr, e_tol_eV):
     """Deduplicate (atoms, E_eV) by energy-AND-geometry, keeping lowest energy."""
-    from bouquet.geometry import rmsd
+    from bouquet.geometry import dedup_conformers
 
-    pairs = sorted(pairs, key=lambda p: p[1])
-    uniq = []
-    for atoms, e in pairs:
-        if any(abs(e - ue) < e_tol_eV and rmsd(ua, atoms) < rmsd_thr for ua, ue in uniq):
-            continue
-        uniq.append((atoms, e))
-    return uniq
+    return dedup_conformers(sorted(pairs, key=lambda p: p[1]), rmsd_thr, e_tol_eV)
 
 
 # ---------------------------------------------------------------------------

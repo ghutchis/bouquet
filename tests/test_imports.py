@@ -44,4 +44,4 @@ def test_setup_shim_reexports_and_warns():
         setup = importlib.import_module("bouquet.setup")
     assert setup.detect_dihedrals is bouquet.topology.detect_dihedrals
     assert setup.get_initial_candidates is bouquet.structure.get_initial_candidates
-    assert callable(setup._kabsch_rmsd)
+    assert setup.mol_to_ase_atoms is bouquet.structure.mol_to_ase_atoms

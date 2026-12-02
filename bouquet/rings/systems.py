@@ -26,9 +26,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# Proper-rotation Kabsch RMSD, shared with the core package; used here for the cheap
-# coarse pre-dedup in harvest (where over-splitting is harmless) and as the iRMSD
-# fallback when the wheel is absent. Re-exported for harvest/mtd/select.
+# iRMSD when the wheel is installed; proper-rotation Kabsch RMSD as the fallback.
 from bouquet.geometry import HAVE_IRMSD, kabsch_rmsd, rmsd
 
 logger = logging.getLogger(__name__)
@@ -152,7 +150,7 @@ def ring_state_distance(system: RingSystem, coords_a: np.ndarray, coords_b: np.n
 
         a = Atoms(numbers=system.dedup_numbers, positions=coords_a[idx])
         b = Atoms(numbers=system.dedup_numbers, positions=coords_b[idx])
-        return rmsd(a, b)  # reuse ensemble's iRMSD wrapper (same backend used elsewhere)
+        return rmsd(a, b)  # geometry's iRMSD wrapper (same backend used elsewhere)
     global _WARNED_NO_IRMSD
     if not _WARNED_NO_IRMSD:
         logger.warning(

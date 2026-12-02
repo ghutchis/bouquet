@@ -156,9 +156,6 @@ unfixable = ["F401"]
 [tool.ruff.lint.per-file-ignores]
 # TYPE_CHECKING-only imports that expose the lazily loaded submodules to IDEs.
 "bouquet/__init__.py" = ["F401"]
-"bouquet/rings/__init__.py" = ["F401"]
-# Deprecated re-export shim (private helpers kept under their old names).
-"bouquet/setup.py" = ["F401"]
 # Analysis scripts insert the repo root on sys.path before importing bouquet.
 "scripts/*" = ["E402"]
 

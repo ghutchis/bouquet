@@ -56,21 +56,10 @@ def cip_from_graph(molh):
 
 
 def cip_from_3d(molh, atoms):
-    from rdkit import Chem
-    from rdkit.Chem import rdCIPLabeler
-    from rdkit.Geometry import Point3D
+    """E/Z labels of the stereo bonds perceived from ``atoms``' 3D geometry."""
+    from bouquet.topology import stereo_signature
 
-    from bouquet.topology import bond_key
-
-    m = Chem.Mol(molh)
-    conf = Chem.Conformer(m.GetNumAtoms())
-    for i, p in enumerate(atoms.get_positions()):
-        conf.SetAtomPosition(i, Point3D(*map(float, p)))
-    m.RemoveAllConformers()
-    m.AddConformer(conf, assignId=True)
-    Chem.AssignStereochemistryFrom3D(m)
-    rdCIPLabeler.AssignCIPLabels(m)
-    return {bond_key(b): b.GetProp("_CIPCode") for b in m.GetBonds() if b.HasProp("_CIPCode")}
+    return stereo_signature(molh, atoms)[1]
 
 
 def frames_with_energy(path: Path):

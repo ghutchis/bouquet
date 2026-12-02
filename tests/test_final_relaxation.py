@@ -18,7 +18,7 @@ from bouquet import solver  # noqa: E402
 from bouquet.assess import RELAX_FAILURE_ENERGY_EV  # noqa: E402
 from bouquet.calc_rdkit import RDKitMMFFCalculator  # noqa: E402
 from bouquet.structure import get_initial_structure  # noqa: E402
-from bouquet.topology import detect_dihedrals  # noqa: E402
+from bouquet.topology import detect_dihedrals, dihedral_angles  # noqa: E402
 
 
 @pytest.fixture
@@ -154,7 +154,7 @@ def _gauche_butane(state, dihedrals, calc):
     central = next(k for k, d in enumerate(dihedrals) if d.symmetry_order == 1)
     atoms = state.start_atoms.copy()
     atoms.set_constraint()
-    angles = [d.get_angle(atoms) for d in dihedrals]
+    angles = list(dihedral_angles(atoms, dihedrals))
     angles[central] = 65.0
     atoms.positions[:] = TorsionGeometry(atoms, dihedrals).build(angles)
     energy, atoms = solver.relax_structure(atoms, calc, calc, None)

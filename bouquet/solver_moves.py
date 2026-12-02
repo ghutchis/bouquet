@@ -42,7 +42,6 @@ from bouquet.config import (
 )
 from bouquet.geometry import (
     greedy_distinct,
-    heavy_atom_indices,
     kabsch_rmsd,
     periodic_torsion_rms_deg,
 )
@@ -55,6 +54,7 @@ from bouquet.topology import (
     dihedral_angles,
     flex_ring_heavy_indices,
     geometry_bond_set,
+    heavy_atom_indices,
 )
 
 if TYPE_CHECKING:
@@ -287,7 +287,7 @@ def _build_category_groups(category_assignments: dict | None, n_dihedrals: int) 
     sorted lists of indices, ordered by first member.
 
     ``category_assignments`` is the ``{dihedral_index: type_id}`` map from
-    :func:`bouquet.priors.assign_categories` (torlib SMARTS ids) -- independent of the
+    :func:`bouquet.torsion_types.assign_categories` (torlib SMARTS ids) -- independent of the
     fitted priors, so categories are available with PiBO steering off.
     """
     key_to_members: dict = {}
@@ -467,7 +467,7 @@ def _elite_basins_for_gc(
     if valid.size < 3:
         return np.empty((0, coords_deg.shape[1]), dtype=float)
     order = valid[np.argsort(rel_energies[valid])]
-    wrapped = [coords_deg[i] % periods_deg for i in order]
+    wrapped = list(coords_deg[order] % periods_deg)
     keep = greedy_distinct(
         wrapped,
         _GC_ELITE_SEP_DEG,

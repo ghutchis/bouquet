@@ -147,7 +147,7 @@ def _aimnet2(mol, num_threads, charge, multiplicity, solvent):
     # AIMNet2's ASE calculator takes the total charge in its constructor (it is a
     # charge-aware potential). Spin/multiplicity is not part of the documented
     # AIMNet2ASE API, so only charge is passed; the charge stamped on the Atoms by
-    # setup.apply_charge_spin is redundant here but harmless.
+    # structure.apply_charge_spin is redundant here but harmless.
     from aimnet.calculators import AIMNet2ASE
 
     return AIMNet2ASE("aimnet2", charge=charge)
@@ -157,7 +157,7 @@ def _xtb(method: str, supports_solvent: bool = True):
     # xtb's ASE calculator takes neither charge nor spin in its constructor -- it
     # reads them from each Atoms it evaluates (sum of initial charges / magnetic
     # moments). So the builder ignores the charge/multiplicity args; those are
-    # stamped on the Atoms instead (see setup.apply_charge_spin).
+    # stamped on the Atoms instead (see structure.apply_charge_spin).
     #
     # GFN0-xTB has no fitted GBSA/ALPB solvation parameters -- passing a solvent
     # reaches xtb's Fortran layer and fails there with an opaque

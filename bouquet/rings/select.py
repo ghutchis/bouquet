@@ -24,6 +24,8 @@ be fed in.
 
 from __future__ import annotations
 
+from bouquet.geometry import farthest_point_select, kabsch_rmsd
+
 RULES = ("energy", "coverage", "novelty", "diversity", "population", "geometry", "hybrid")
 
 
@@ -91,8 +93,6 @@ def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int
     if rule == "population":
         return sorted(range(n), key=lambda i: (-_population(seeds[i]), _energy(seeds[i])))[:k]
     if rule in ("geometry", "hybrid"):
-        from bouquet.geometry import farthest_point_select, kabsch_rmsd
-
         pts = [_ring_coords(seeds[i], ring_idx) for i in range(n)]
         # `hybrid` spends the first half of the budget on the energy ranking and the rest on
         # geometric spread. Pure `geometry` starts from the single lowest-energy seed and
@@ -101,9 +101,9 @@ def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int
         # Reserving half the budget for each keeps both kinds.
         n_energy = max(1, k // 2) if rule == "hybrid" else 1
         return farthest_point_select(
-            n,
+            pts,
             k,
-            lambda i, j: kabsch_rmsd(pts[i], pts[j]),
+            kabsch_rmsd,
             picked=by_energy[:n_energy],
             tiebreak=lambda j: -_energy(seeds[j]),
         )
@@ -112,14 +112,12 @@ def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int
     system_ids = sorted({sid for s in states for sid in s})
 
     if rule == "diversity":
-        from bouquet.geometry import farthest_point_select
-
         keys = [tuple(s.get(sid) for sid in system_ids) for s in states]
         # Farthest (Hamming) from everything picked so far; ties to lower energy.
         return farthest_point_select(
-            n,
+            keys,
             k,
-            lambda i, j: sum(x != y for x, y in zip(keys[i], keys[j])),
+            lambda a, b: sum(x != y for x, y in zip(a, b)),
             picked=[by_energy[0]],
             tiebreak=lambda j: -_energy(seeds[j]),
         )

@@ -7,7 +7,6 @@ ring-MTD tools and worker processes can use them without the BO stack.
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -17,9 +16,6 @@ from bouquet.config import KB_EV_PER_K
 
 if TYPE_CHECKING:
     from ase import Atoms
-    from rdkit import Chem
-
-logger = logging.getLogger(__name__)
 
 
 def kabsch_rmsd(p: np.ndarray, q: np.ndarray) -> float:
@@ -36,12 +32,6 @@ def kabsch_rmsd(p: np.ndarray, q: np.ndarray) -> float:
     r = vt.T @ s @ u.T
     diff = pc @ r.T - qc
     return float(np.sqrt(np.mean(np.sum(diff**2, axis=1))))
-
-
-def heavy_atom_indices(mol: Chem.Mol) -> list[int]:
-    """Heavy-atom indices of ``mol`` for RMSD comparisons (all atoms if < 3 heavy)."""
-    heavy_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
-    return heavy_idx if len(heavy_idx) >= 3 else list(range(mol.GetNumAtoms()))
 
 
 def greedy_distinct(
@@ -70,28 +60,33 @@ def greedy_distinct(
 
 
 def farthest_point_select(
-    n: int,
+    points,
     k: int,
     distance,
+    *,
     picked,
     tiebreak=None,
 ) -> list[int]:
-    """Extend ``picked`` to ``k`` of ``range(n)`` by farthest-point sampling.
+    """Extend the indices ``picked`` to ``k`` indices of ``points`` by farthest-point
+    sampling.
 
-    Each step adds the unpicked index farthest (by ``distance(i, j)``) from its
-    nearest picked index. Ties go to ``tiebreak(i)`` when given (larger wins), then
-    to the lower index.
+    Each step adds the unpicked point farthest (by ``distance(point, other)``) from
+    its nearest picked point. Ties go to ``tiebreak(index)`` when given (larger
+    wins), then to the lower index.
     """
+    n = len(points)
     picked = list(picked)
-    dist = [min(distance(i, p) for p in picked) for i in range(n)]
+    chosen = set(picked)
+    dist = [min(distance(points[i], points[p]) for p in picked) for i in range(n)]
     while len(picked) < min(k, n):
         i = max(
-            (j for j in range(n) if j not in picked),
+            (j for j in range(n) if j not in chosen),
             key=(lambda j: (dist[j], tiebreak(j))) if tiebreak else dist.__getitem__,
         )
         picked.append(i)
+        chosen.add(i)
         for j in range(n):
-            dist[j] = min(dist[j], distance(j, i))
+            dist[j] = min(dist[j], distance(points[j], points[i]))
     return picked
 
 
@@ -109,6 +104,10 @@ def periodic_torsion_rms_deg(
     return float(rms) if rms.ndim == 0 else rms
 
 
+# --------------------------------------------------------------------------- #
+# Harvest: structure comparison, deduplication, and populations
+# --------------------------------------------------------------------------- #
+
 # iRMSD (rotation- and permutation-invariant RMSD) is an optional dependency:
 # it ships binary wheels only for some platforms, so we use it when a real
 # install is present and otherwise fall back to a Kabsch-aligned RMSD. The
@@ -120,11 +119,6 @@ try:
 except ImportError:  # pragma: no cover - exercised only without irmsd installed
     _irmsd = None
     HAVE_IRMSD = False
-
-
-# --------------------------------------------------------------------------- #
-# Harvest: structure comparison, deduplication, and populations
-# --------------------------------------------------------------------------- #
 
 
 def rmsd(a: Atoms, b: Atoms) -> float:
@@ -146,14 +140,19 @@ def rmsd(a: Atoms, b: Atoms) -> float:
 
 
 def dedup_conformers(
-    pairs: list[tuple[Atoms, float]], rmsd_thr: float, e_tol_eV: float
+    pairs: list[tuple[Atoms, float]],
+    rmsd_thr: float,
+    e_tol_eV: float,
+    existing: list[tuple[Atoms, float]] = (),
 ) -> list[tuple[Atoms, float]]:
     """Deduplicate (atoms, energy_eV) pairs, assumed sorted by energy ascending.
 
     A structure is a duplicate iff it is BOTH energy-close AND geometry-close to
-    an already-kept structure.
+    an already-kept structure. ``existing`` members are kept as they are (never
+    merged with each other) and new pairs are checked against them too; the
+    result is ``existing`` followed by the kept new pairs.
     """
-    unique: list[tuple[Atoms, float]] = []
+    unique: list[tuple[Atoms, float]] = list(existing)
     for atoms, energy in pairs:
         if any(abs(energy - ue) < e_tol_eV and rmsd(ua, atoms) < rmsd_thr for ua, ue in unique):
             continue

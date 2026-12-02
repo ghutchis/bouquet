@@ -17,7 +17,7 @@ from bouquet.gradients import (
     project_torsion_gradient,
 )
 from bouquet.structure import get_initial_structure
-from bouquet.topology import detect_dihedrals
+from bouquet.topology import detect_dihedrals, dihedral_angles
 
 
 @pytest.fixture
@@ -236,7 +236,7 @@ class TestEvaluateEnergyWithGradient:
         calc = RDKitMMFFCalculator(mol)
 
         angle = atoms.get_dihedral(*di.chain) + 60.0  # away from the minimum
-        angles = [d.get_angle(atoms) for d in dihedrals]
+        angles = list(dihedral_angles(atoms, dihedrals))
         angles[0] = angle
 
         energy, relaxed, grad = evaluate_energy_with_gradient(
@@ -263,7 +263,7 @@ class TestEvaluateEnergyWithGradient:
             def get_potential_energy(self, atoms=None):
                 raise RuntimeError("calculation failed")
 
-        angles = [d.get_angle(atoms) for d in dihedrals]
+        angles = list(dihedral_angles(atoms, dihedrals))
         energy, _, grad = evaluate_energy_with_gradient(
             angles, atoms, dihedrals, BoomCalc(), BoomCalc(), relax=True
         )

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test the refactored bouquet/setup.py with RDKit"""
+"""Tests for structure building and dihedral detection (bouquet.structure / topology)."""
 
 import sys
 import tempfile

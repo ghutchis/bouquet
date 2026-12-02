@@ -4,8 +4,7 @@ This module provides:
 - Prior distributions for dihedral angles (univariate and bivariate)
 - JSON loading for custom fitted priors
 
-SMARTS-based type assignment lives in :mod:`bouquet.torsion_types` (torch-free);
-its public names are re-exported here for existing callers.
+SMARTS-based type assignment lives in :mod:`bouquet.torsion_types` (torch-free).
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ import torch.nn as nn
 from torch import Tensor
 from torch.distributions import Categorical, MixtureSameFamily, VonMises
 
+# Re-exported (``X as X``) for callers that imported the SMARTS types from here.
 from bouquet.torsion_types import BUILTIN_UNIVARIATE_SMARTS as BUILTIN_UNIVARIATE_SMARTS
 from bouquet.torsion_types import BivariateAssignment as BivariateAssignment
 from bouquet.torsion_types import BivariateSMARTS as BivariateSMARTS
@@ -30,10 +30,6 @@ from bouquet.torsion_types import BivariateTopology as BivariateTopology
 from bouquet.torsion_types import DihedralPriorMatcher as DihedralPriorMatcher
 from bouquet.torsion_types import PriorTypeId as PriorTypeId
 from bouquet.torsion_types import UnivariateSMARTS as UnivariateSMARTS
-from bouquet.torsion_types import assign_categories as assign_categories
-from bouquet.torsion_types import default_priors_path as default_priors_path
-from bouquet.torsion_types import default_torlib_path as default_torlib_path
-from bouquet.torsion_types import load_torlib_smarts as load_torlib_smarts
 
 if TYPE_CHECKING:
     from rdkit import Chem

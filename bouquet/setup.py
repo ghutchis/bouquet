@@ -7,23 +7,14 @@
 - :mod:`bouquet.geometry` -- Kabsch RMSD, greedy distinct selection and other
   torch-free structure comparisons.
 
-Every name is re-exported here (private helpers under their old names) so existing
-scripts keep working. Import from the new modules instead; this shim will be removed.
+The public names are re-exported here so existing scripts keep working. Import
+from the new modules instead; this shim will be removed.
 """
 
 from __future__ import annotations
 
 import warnings
 
-from bouquet.geometry import greedy_distinct as _greedy_distinct
-from bouquet.geometry import heavy_atom_indices as _heavy_atom_indices
-from bouquet.geometry import kabsch_rmsd as _kabsch_rmsd
-from bouquet.geometry import periodic_torsion_rms_deg as _periodic_torsion_rms_deg
-from bouquet.structure import _connectivity_graph as _connectivity_graph
-from bouquet.structure import _dedup_mmff_conformers as _dedup_mmff_conformers
-from bouquet.structure import _embed_mmff_pool as _embed_mmff_pool
-from bouquet.structure import _etkdg_params as _etkdg_params
-from bouquet.structure import _perceived_bonds as _perceived_bonds
 from bouquet.structure import align_conformers_to_mol as align_conformers_to_mol
 from bouquet.structure import apply_charge_spin as apply_charge_spin
 from bouquet.structure import default_multiplicity as default_multiplicity
@@ -39,7 +30,6 @@ from bouquet.structure import plan_etkdg_initial_points as plan_etkdg_initial_po
 from bouquet.structure import select_initial_structure as select_initial_structure
 from bouquet.topology import BOND_FORMATION_TOL as BOND_FORMATION_TOL
 from bouquet.topology import DihedralInfo as DihedralInfo
-from bouquet.topology import _side_symmetry_order as _side_symmetry_order
 from bouquet.topology import assign_dihedral_symmetries as assign_dihedral_symmetries
 from bouquet.topology import bonds_broken as bonds_broken
 from bouquet.topology import bonds_formed as bonds_formed

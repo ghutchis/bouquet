@@ -20,6 +20,7 @@ from bouquet.topology import (
     detect_dihedrals,
     dihedral_angles,
     geometry_bond_set,
+    mol_bond_set,
     species_changed,
 )
 
@@ -504,7 +505,7 @@ class TestConformerAlignment:
         perm = np.random.default_rng(0).permutation(len(atoms))
         out = align_conformers_to_mol([atoms[perm]], mol)
         assert list(out[0].get_atomic_numbers()) == list(atoms.get_atomic_numbers())
-        ref = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in mol.GetBonds()}
+        ref = mol_bond_set(mol)
         assert geometry_bond_set(out[0]) == ref
 
     def test_wrong_molecule_is_rejected(self):

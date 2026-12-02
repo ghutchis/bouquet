@@ -1486,7 +1486,7 @@ def run_optimization(
                            of the category-tied collective move (see
                            ``category_assignments``).
         category_assignments: Optional ``{dihedral_index: torlib category id}`` map
-                           (from :func:`bouquet.priors.assign_categories`) that ties
+                           (from :func:`bouquet.torsion_types.assign_categories`) that ties
                            chemically-equivalent rotors for the category-tied
                            collective move. Decoupled from ``prior_module`` so category
                            moves work with PiBO steering off. When ``None``, falls back
@@ -1627,7 +1627,7 @@ def run_optimization(
             raise ValueError(
                 "category_prob > 0 requires category_assignments: the torlib SMARTS "
                 "categories define which dihedrals are tied. Build them with "
-                "bouquet.priors.assign_categories (or pass a prior_module)."
+                "bouquet.torsion_types.assign_categories (or pass a prior_module)."
             )
 
     # Seed every RNG the run touches from `seed`, so a run is reproducible and the
