@@ -263,3 +263,12 @@ def test_unknown_exploration_mode_is_rejected():
     assert len(_exploration_plan("hybrid", 6, 0.01)) == 6
     with pytest.raises(ValueError, match="exploration mode"):
         _exploration_plan("boundary", 6, 0.01)
+
+
+def test_unknown_exploration_step_mode_is_rejected():
+    """_select_exploration_point used to run the level-set acquisition for any
+    mode other than "boundary"."""
+    from bouquet.solver_ensemble import _select_exploration_point
+
+    with pytest.raises(ValueError, match="step mode"):
+        _select_exploration_point(None, "hybrid", 0.0, 0.0, None, 0.0, None)
