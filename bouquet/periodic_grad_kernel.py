@@ -158,7 +158,7 @@ class PeriodicKernelGrad(PeriodicKernel):
         if diag:
             if not (n1 == n2 and torch.equal(x1, x2)):
                 raise RuntimeError("diag=True only works when x1 == x2")
-            # u = 0 along the diagonal: value 1, gradient variance D_m = 4 pi^2/(l^2 p^2).
+            # u = 0 along the diagonal: value 1, gradient variance D_m = 4 pi^2/(l p^2).
             value = torch.ones(*batch_shape, n1, device=x1.device, dtype=x1.dtype)
             D = (4.0 * PI**2) / (ell * period.pow(2))  # (..., 1, 1, ard); ard is 1 or d
             # Broadcast per-dim variances from ard (shared: 1, or ARD: d) to d.
