@@ -100,8 +100,9 @@ def run(args: argparse.Namespace) -> None:
         d = d_of(smiles)
         if d is None:  # unknown d -> let bouquet --auto pick the budget
             return None
-        return ceiling(d, args.ceiling_anchor, args.ceiling_p,
-                       args.ceiling_margin, args.ceiling_cap)
+        return ceiling(
+            d, args.ceiling_anchor, args.ceiling_p, args.ceiling_margin, args.ceiling_cap
+        )
 
     def mol_skip_fn(smiles: str, name: str):
         if args.max_dihedrals is None:
@@ -115,8 +116,12 @@ def run(args: argparse.Namespace) -> None:
     # high d exactly as production does -- that auto behavior is what we are calibrating,
     # so we must NOT pin them here. Surface defaults to gfn2/gfn2 (see main()) to match
     # the CREST reference; --priors bare uses the bundled gfn2_priors.json.
-    sc.run_sweep(args, {"grad": ["--use-gradients", "--priors"]},
-                 num_steps_fn=num_steps_fn, mol_skip_fn=mol_skip_fn)
+    sc.run_sweep(
+        args,
+        {"grad": ["--use-gradients", "--priors"]},
+        num_steps_fn=num_steps_fn,
+        mol_skip_fn=mol_skip_fn,
+    )
 
 
 def main() -> None:
@@ -131,20 +136,37 @@ def main() -> None:
     # GFN2 too (minima on the same PES). Override sweep_common's gfnff default; still
     # CLI-overridable and still a single surface (energy == optimizer under --relax).
     r.set_defaults(energy="gfn2", optimizer="gfn2")
-    r.add_argument("--ceiling-anchor", type=float, default=25.0,
-                   help="C(d) anchor: BO steps at d=3 before the margin (default 25, "
-                   "the auto-table value).")
-    r.add_argument("--ceiling-p", type=float, default=1.5,
-                   help="C(d) growth exponent in (d/3)**p (default 1.5, a conservative "
-                   "global-best envelope).")
-    r.add_argument("--ceiling-margin", type=float, default=3.0,
-                   help="C(d) safety margin multiplier to keep censoring rare "
-                   "(default 3).")
-    r.add_argument("--ceiling-cap", type=int, default=1500,
-                   help="Hard upper cap on C(d) regardless of d (default 1500).")
-    r.add_argument("--max-dihedrals", type=int, default=None,
-                   help="Skip molecules with more than this many rotatable dihedrals "
-                   "(e.g. 12). Off by default.")
+    r.add_argument(
+        "--ceiling-anchor",
+        type=float,
+        default=25.0,
+        help="C(d) anchor: BO steps at d=3 before the margin (default 25, the auto-table value).",
+    )
+    r.add_argument(
+        "--ceiling-p",
+        type=float,
+        default=1.5,
+        help="C(d) growth exponent in (d/3)**p (default 1.5, a conservative global-best envelope).",
+    )
+    r.add_argument(
+        "--ceiling-margin",
+        type=float,
+        default=3.0,
+        help="C(d) safety margin multiplier to keep censoring rare (default 3).",
+    )
+    r.add_argument(
+        "--ceiling-cap",
+        type=int,
+        default=1500,
+        help="Hard upper cap on C(d) regardless of d (default 1500).",
+    )
+    r.add_argument(
+        "--max-dihedrals",
+        type=int,
+        default=None,
+        help="Skip molecules with more than this many rotatable dihedrals "
+        "(e.g. 12). Off by default.",
+    )
     r.set_defaults(func=run)
 
     a = sub.add_parser("analyze", help="Summarize a sweep CSV (shared view)")

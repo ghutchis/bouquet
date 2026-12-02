@@ -43,7 +43,8 @@ class SliceSurface:
     def index(self, deg) -> np.ndarray:
         """Nearest grid index (periodic) for angle(s) ``deg``."""
         return np.rint(np.asarray(deg, dtype=float) % 360.0 / self.step).astype(int) % len(
-            self.grid_deg)
+            self.grid_deg
+        )
 
     def snap(self, deg) -> np.ndarray:
         """Snap angle(s) to the nearest grid point."""
@@ -73,13 +74,15 @@ def draw_molecule(surface: SliceSurface, size=(520, 400)) -> np.ndarray:
     built from that geometry (bond orders from ``rdDetermineBonds``) rather than
     from the SMILES, and hydrogens are removed while tracking original indices.
     """
-    import ase.io
     from io import BytesIO
+
+    import ase.io
+    import matplotlib.image as mpimg
     from rdkit import Chem
     from rdkit.Chem import AllChem
     from rdkit.Chem.Draw import rdMolDraw2D
+
     from bouquet.setup import get_initial_structure_from_file
-    import matplotlib.image as mpimg
 
     xyz = surface.path.with_name(f"{surface.mol_id}.xyz")
     clean = Path(tempfile.mkdtemp()) / xyz.name
@@ -108,15 +111,20 @@ def draw_molecule(surface: SliceSurface, size=(520, 400)) -> np.ndarray:
     opts.clearBackground = False
     opts.bondLineWidth = 2
     rdMolDraw2D.PrepareAndDrawMolecule(
-        drawer, heavy, highlightAtoms=hl_atoms, highlightBonds=hl_bonds,
-        highlightAtomColors=atom_cols, highlightBondColors=bond_cols,
+        drawer,
+        heavy,
+        highlightAtoms=hl_atoms,
+        highlightBonds=hl_bonds,
+        highlightAtomColors=atom_cols,
+        highlightBondColors=bond_cols,
     )
     drawer.FinishDrawing()
     return mpimg.imread(BytesIO(drawer.GetDrawingText()), format="png")
 
 
-def plot_convergence(histories: dict, out_path: Path, title: str, n0: int = 1,
-                     thr_kcal: float = 1.0):
+def plot_convergence(
+    histories: dict, out_path: Path, title: str, n0: int = 1, thr_kcal: float = 1.0
+):
     """Best-so-far energy gap vs evaluations, median + IQR over seeds, both arms.
 
     ``histories[name]`` is an (n_seeds, n_evals) array of best-so-far relative
@@ -126,8 +134,10 @@ def plot_convergence(histories: dict, out_path: Path, title: str, n0: int = 1,
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(5.6, 4.0), constrained_layout=True)
-    styles = {"no_gradients": (C_VALUE, "Value-only GP"),
-              "gradients": (C_GRAD, "Gradient-enhanced GP")}
+    styles = {
+        "no_gradients": (C_VALUE, "Value-only GP"),
+        "gradients": (C_GRAD, "Gradient-enhanced GP"),
+    }
     for name, H in histories.items():
         col, lab = styles[name]
         n = np.arange(n0, n0 + H.shape[1])
@@ -147,9 +157,12 @@ def plot_convergence(histories: dict, out_path: Path, title: str, n0: int = 1,
     plt.close(fig)
 
     for name, H in histories.items():
-        hit = [(np.flatnonzero(h <= thr_kcal)[0] + n0) if (h <= thr_kcal).any() else np.nan
-               for h in H]
+        hit = [
+            (np.flatnonzero(h <= thr_kcal)[0] + n0) if (h <= thr_kcal).any() else np.nan for h in H
+        ]
         hit = np.array(hit, dtype=float)
-        print(f"  {name:13s}: within {thr_kcal:g} kcal/mol in "
-              f"{np.sum(~np.isnan(hit))}/{len(hit)} seeds; "
-              f"median evals {np.nanmedian(hit) if (~np.isnan(hit)).any() else float('nan'):.0f}")
+        print(
+            f"  {name:13s}: within {thr_kcal:g} kcal/mol in "
+            f"{np.sum(~np.isnan(hit))}/{len(hit)} seeds; "
+            f"median evals {np.nanmedian(hit) if (~np.isnan(hit)).any() else float('nan'):.0f}"
+        )

@@ -45,6 +45,7 @@ Usage (repo root):
     pixi run python scripts/posthoc_polish.py ensemble \\
         --workdir ms_ensemble --methods hybrid,levelset,passive,seeded --workers 8
 """
+
 from __future__ import annotations
 
 import os
@@ -192,8 +193,9 @@ def polish_trail(task: dict) -> dict:
             tmp, new_atoms, comment=f"n_calls={n_calls} e_e0_eV={new_e_e0:.6f} kind=final"
         )
         tmp.replace(out)  # atomic: a killed worker never leaves a half-written trail
-        row.update(status="ok", e_e0_before=e_e0, e_e0_after=new_e_e0,
-                   gain_kcal=(e_e0 - new_e_e0) * KCAL)
+        row.update(
+            status="ok", e_e0_before=e_e0, e_e0_after=new_e_e0, gain_kcal=(e_e0 - new_e_e0) * KCAL
+        )
     except Exception as exc:  # keep the batch alive
         row["status"] = f"error: {exc!r}"[:200]
     row["t_s"] = round(time.time() - t0, 1)
@@ -207,8 +209,11 @@ def run_trails(a) -> None:
     done = set()
     if log_path.exists():
         with open(log_path) as fh:
-            done = {(r["config"], r["mol_id"], int(r["seed"]))
-                    for r in csv.DictReader(fh) if r["status"] == "ok"}
+            done = {
+                (r["config"], r["mol_id"], int(r["seed"]))
+                for r in csv.DictReader(fh)
+                if r["status"] == "ok"
+            }
     want = set(a.mols.split(",")) if a.mols else None
     tasks = []
     for p in sorted(glob.glob(str(a.geom_dir / "*_seed*.xyz"))):
@@ -218,13 +223,21 @@ def run_trails(a) -> None:
         config, mid, seed = parsed
         if (want and mid not in want) or (config, mid, seed) in done:
             continue
-        tasks.append(dict(path=p, config=config, mol_id=mid, seed=seed,
-                          smiles=smiles[mid], method=a.method, optimizer=a.optimizer,
-                          out_dir=str(a.out_geom_dir)))
+        tasks.append(
+            dict(
+                path=p,
+                config=config,
+                mol_id=mid,
+                seed=seed,
+                smiles=smiles[mid],
+                method=a.method,
+                optimizer=a.optimizer,
+                out_dir=str(a.out_geom_dir),
+            )
+        )
     print(f"{len(tasks)} trail(s) to polish ({len(done)} already done)", flush=True)
 
-    fields = ["config", "mol_id", "seed", "status", "e_e0_before", "e_e0_after",
-              "gain_kcal", "t_s"]
+    fields = ["config", "mol_id", "seed", "status", "e_e0_before", "e_e0_after", "gain_kcal", "t_s"]
     new = not log_path.exists()
     t0 = time.time()
     with open(log_path, "a", newline="") as fh, Pool(a.workers) as pool:
@@ -241,9 +254,11 @@ def run_trails(a) -> None:
         rows = list(csv.DictReader(fh))
     ok = [r for r in rows if r["status"] == "ok"]
     gained = [r for r in ok if float(r["gain_kcal"]) > 1e-6]
-    print(f"polished {len(ok)} trail(s); {len(gained)} improved "
-          f"(max {max((float(r['gain_kcal']) for r in gained), default=0):.2f} kcal/mol); "
-          f"other statuses: {sorted({r['status'] for r in rows} - {'ok'})}")
+    print(
+        f"polished {len(ok)} trail(s); {len(gained)} improved "
+        f"(max {max((float(r['gain_kcal']) for r in gained), default=0):.2f} kcal/mol); "
+        f"other statuses: {sorted({r['status'] for r in rows} - {'ok'})}"
+    )
 
     if a.summary_glob:
         _patch_summaries(a, ok)
@@ -257,15 +272,16 @@ def _summary_targets(a) -> list[tuple[str, Path]]:
     pairs = [(p, a.out_summary_dir / os.path.basename(p)) for p in sources]
     for p, dst in pairs:
         if dst.resolve() in src_resolved:
-            sys.exit(f"error: summary output {dst} would overwrite source {p}; "
-                     f"choose a different --out-summary-dir")
+            sys.exit(
+                f"error: summary output {dst} would overwrite source {p}; "
+                f"choose a different --out-summary-dir"
+            )
     return pairs
 
 
 def _patch_summaries(a, ok_rows) -> None:
     """Copies of the per-trial summary CSVs with e_e0_unconstrained = polished value."""
-    new_e = {(r["config"], r["mol_id"], int(r["seed"])): float(r["e_e0_after"])
-             for r in ok_rows}
+    new_e = {(r["config"], r["mol_id"], int(r["seed"])): float(r["e_e0_after"]) for r in ok_rows}
     a.out_summary_dir.mkdir(parents=True, exist_ok=True)
     n_files = n_rows = 0
     for p, dst in _summary_targets(a):
@@ -303,8 +319,15 @@ def polish_cell(task: dict) -> dict:
     import bench
 
     src, dst = Path(task["src"]), Path(task["dst"])
-    row = dict(mol=task["mol"], cell=src.name, status="", n_before=None, n_after=None,
-               gain_kcal=None, t_s=None)
+    row = dict(
+        mol=task["mol"],
+        cell=src.name,
+        status="",
+        n_before=None,
+        n_after=None,
+        gain_kcal=None,
+        t_s=None,
+    )
     t0 = time.time()
     try:
         raw = read(src / "raw.xyz", index=":")
@@ -330,16 +353,25 @@ def polish_cell(task: dict) -> dict:
         dst.mkdir(parents=True, exist_ok=True)
         write(dst / "raw.xyz", new_raw)
         charge, mult = bench._auto_charge_mult(task["smiles"])
-        refined = bench.refine_all(new_raw, 1, task["refine_workers"], charge, mult,
-                                   task.get("surface", "gfn2"))
+        refined = bench.refine_all(
+            new_raw, 1, task["refine_workers"], charge, mult, task.get("surface", "gfn2")
+        )
         bench._write_refined(dst / "refined.xyz", refined)
         meta = json.loads((src / "meta.json").read_text()) if (src / "meta.json").exists() else {}
-        meta.update(method=dst.name.rsplit("_", 1)[0], n_raw=len(new_raw),
-                    n_refined=len(refined), posthoc_polish_of=src.name,
-                    t_polish_s=round(time.time() - t0, 1))
+        meta.update(
+            method=dst.name.rsplit("_", 1)[0],
+            n_raw=len(new_raw),
+            n_refined=len(refined),
+            posthoc_polish_of=src.name,
+            t_polish_s=round(time.time() - t0, 1),
+        )
         (dst / "meta.json").write_text(json.dumps(meta, indent=2))
-        row.update(status="ok", n_before=len(ensemble), n_after=len(expanded),
-                   gain_kcal=(ensemble[0][1] - expanded[0][1]) * KCAL)
+        row.update(
+            status="ok",
+            n_before=len(ensemble),
+            n_after=len(expanded),
+            gain_kcal=(ensemble[0][1] - expanded[0][1]) * KCAL,
+        )
     except Exception as exc:
         row["status"] = f"error: {exc!r}"[:200]
     row["t_s"] = round(time.time() - t0, 1)
@@ -365,11 +397,19 @@ def run_ensemble(a) -> None:
                 dst = moldir / f"{method}{a.suffix}_{seed}"
                 if (dst / "refined.xyz").exists() and not a.force:
                     continue
-                tasks.append(dict(mol=moldir.name, src=str(src), dst=str(dst),
-                                  smiles=smi, method=a.method, optimizer=a.optimizer,
-                                  surface=a.method,
-                                  refine_workers=a.refine_workers,
-                                  bench_dir=str(a.bench_dir.resolve())))
+                tasks.append(
+                    dict(
+                        mol=moldir.name,
+                        src=str(src),
+                        dst=str(dst),
+                        smiles=smi,
+                        method=a.method,
+                        optimizer=a.optimizer,
+                        surface=a.method,
+                        refine_workers=a.refine_workers,
+                        bench_dir=str(a.bench_dir.resolve()),
+                    )
+                )
     print(f"{len(tasks)} ensemble cell(s) to polish", flush=True)
     log_path = a.workdir / "posthoc_polish_ensemble.csv"
     fields = ["mol", "cell", "status", "n_before", "n_after", "gain_kcal", "t_s"]
@@ -381,44 +421,68 @@ def run_ensemble(a) -> None:
         for i, row in enumerate(pool.imap_unordered(polish_cell, tasks), 1):
             w.writerow(row)
             fh.flush()
-            print(f"  {i}/{len(tasks)} {row['mol']}/{row['cell']}: {row['status']} "
-                  f"{row['n_before']}->{row['n_after']} gain {row['gain_kcal']}", flush=True)
-    print(f"log: {log_path}. Next: ensemble_bench/reanalyze.py + aggregate.py "
-          f"(new method(s): {', '.join(m + a.suffix for m in methods)})")
+            print(
+                f"  {i}/{len(tasks)} {row['mol']}/{row['cell']}: {row['status']} "
+                f"{row['n_before']}->{row['n_after']} gain {row['gain_kcal']}",
+                flush=True,
+            )
+    print(
+        f"log: {log_path}. Next: ensemble_bench/reanalyze.py + aggregate.py "
+        f"(new method(s): {', '.join(m + a.suffix for m in methods)})"
+    )
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = ap.add_subparsers(dest="mode", required=True)
 
     t = sub.add_parser("trails", help="polish final frames of single-best geometry trails")
     t.add_argument("--geom-dir", type=Path, required=True)
     t.add_argument("--manifest", type=Path, nargs="+", required=True)
     t.add_argument("--out-geom-dir", type=Path, required=True)
-    t.add_argument("--summary-glob", default=None,
-                   help="per-trial summary CSVs to copy with e_e0_unconstrained updated")
+    t.add_argument(
+        "--summary-glob",
+        default=None,
+        help="per-trial summary CSVs to copy with e_e0_unconstrained updated",
+    )
     t.add_argument("--out-summary-dir", type=Path, default=None)
     t.add_argument("--mols", default=None, help="comma-separated mol_id subset")
     t.add_argument("--method", default="gfn2", help="energy surface (match the run's --energy)")
-    t.add_argument("--optimizer", default=None,
-                   help="relaxation surface (match the run's --optimizer; default --method)")
+    t.add_argument(
+        "--optimizer",
+        default=None,
+        help="relaxation surface (match the run's --optimizer; default --method)",
+    )
     t.add_argument("--workers", type=int, default=8)
 
     e = sub.add_parser("ensemble", help="expand ensemble_bench bouquet cells")
     e.add_argument("--workdir", type=Path, required=True)
     e.add_argument("--methods", default="hybrid,levelset,passive,seeded")
-    e.add_argument("--manifest", type=Path, nargs="*", default=None,
-                   help="optional; SMILES otherwise read from <mol>/summary.json")
+    e.add_argument(
+        "--manifest",
+        type=Path,
+        nargs="*",
+        default=None,
+        help="optional; SMILES otherwise read from <mol>/summary.json",
+    )
     e.add_argument("--suffix", default="pol", help="new cell = <method><suffix>_<seed>")
     e.add_argument("--method", default="gfn2", help="energy surface (match the run's --energy)")
-    e.add_argument("--optimizer", default=None,
-                   help="relaxation surface (match the run's --optimizer; default --method)")
+    e.add_argument(
+        "--optimizer",
+        default=None,
+        help="relaxation surface (match the run's --optimizer; default --method)",
+    )
     e.add_argument("--workers", type=int, default=8)
     e.add_argument("--refine-workers", type=int, default=1)
     e.add_argument("--force", action="store_true")
-    e.add_argument("--bench-dir", type=Path, default=ROOT / "ensemble_bench",
-                   help="directory holding ensemble_bench's bench.py (refine_all)")
+    e.add_argument(
+        "--bench-dir",
+        type=Path,
+        default=ROOT / "ensemble_bench",
+        help="directory holding ensemble_bench's bench.py (refine_all)",
+    )
 
     a = ap.parse_args()
     if a.mode == "trails":

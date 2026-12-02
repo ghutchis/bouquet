@@ -50,21 +50,39 @@ def cells_on_disk(dirs, crest_glob: str) -> set[str]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--manifest", type=Path, required=True, help="CSV with a mol_id column")
-    ap.add_argument("--crest-dir", type=Path, nargs="+", default=[],
-                    help="dirs holding CREST cells (<dir>/<mol_id>/crest_*/refined.xyz)")
-    ap.add_argument("--reference", type=Path, nargs="+", default=[],
-                    help="reference.py output dirs holding <mol_id>.json")
+    ap.add_argument(
+        "--crest-dir",
+        type=Path,
+        nargs="+",
+        default=[],
+        help="dirs holding CREST cells (<dir>/<mol_id>/crest_*/refined.xyz)",
+    )
+    ap.add_argument(
+        "--reference",
+        type=Path,
+        nargs="+",
+        default=[],
+        help="reference.py output dirs holding <mol_id>.json",
+    )
     ap.add_argument("--crest-glob", default="crest_*/refined.xyz")
-    ap.add_argument("--out-dir", type=Path, default=None,
-                    help="write missing_crest_<group>.smi + rebuild_orthogonal.txt here")
-    ap.add_argument("--max-missing-frac", type=float, default=0.5,
-                    help="refuse to write a group's list if more than this fraction of it "
-                         "looks uncovered (default 0.5) -- see the guard note below")
-    ap.add_argument("--force", action="store_true",
-                    help="write the lists even if the guard trips")
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="write missing_crest_<group>.smi + rebuild_orthogonal.txt here",
+    )
+    ap.add_argument(
+        "--max-missing-frac",
+        type=float,
+        default=0.5,
+        help="refuse to write a group's list if more than this fraction of it "
+        "looks uncovered (default 0.5) -- see the guard note below",
+    )
+    ap.add_argument("--force", action="store_true", help="write the lists even if the guard trips")
     args = ap.parse_args()
 
     man = {r["mol_id"]: r["raw_smiles"] for r in csv.DictReader(open(args.manifest))}
@@ -83,7 +101,7 @@ def main() -> None:
         if mid not in cells:
             no_cell.append(mid)
         elif j is None:
-            no_ref.append(mid)            # cell present, reference not built yet
+            no_ref.append(mid)  # cell present, reference not built yet
         elif (j.get("n_crest") or 0) > 0:
             ok.append(mid)
         else:
@@ -100,20 +118,26 @@ def main() -> None:
         for mid in sorted(rejected):
             j = ref[mid]
             empty = (j.get("n_orth") or 0) == 0 and (j.get("n_bo") or 0) == 0
-            print(f"    {mid:<24} rej_conn={j.get('n_rej_crest')} "
-                  f"rej_species={j.get('n_species_rej_crest')} "
-                  f"n_orth={j.get('n_orth')} n_bo={j.get('n_bo')}"
-                  f"{'   <- EMPTY POOL, E* invalid' if empty else ''}")
+            print(
+                f"    {mid:<24} rej_conn={j.get('n_rej_crest')} "
+                f"rej_species={j.get('n_species_rej_crest')} "
+                f"n_orth={j.get('n_orth')} n_bo={j.get('n_bo')}"
+                f"{'   <- EMPTY POOL, E* invalid' if empty else ''}"
+            )
 
     if not args.out_dir:
         return
     args.out_dir.mkdir(parents=True, exist_ok=True)
     # Split the CREST work by which array job owns it: m### -> crest_fill.slurm
     # (stopbench-500), everything else -> autosteps_crest.slurm.
-    groups = {"stopbench": [m for m in no_cell if m.startswith("m")],
-              "autosteps": [m for m in no_cell if not m.startswith("m")]}
-    totals = {"stopbench": sum(1 for m in man if m.startswith("m")),
-              "autosteps": sum(1 for m in man if not m.startswith("m"))}
+    groups = {
+        "stopbench": [m for m in no_cell if m.startswith("m")],
+        "autosteps": [m for m in no_cell if not m.startswith("m")],
+    }
+    totals = {
+        "stopbench": sum(1 for m in man if m.startswith("m")),
+        "autosteps": sum(1 for m in man if not m.startswith("m")),
+    }
     # GUARD. "No cell on disk" is only meaningful where the cells actually live. Point
     # --crest-dir at the wrong tree (or run this on a box that does not have it) and every
     # molecule in that group reports missing -- a plausible-looking list that would queue
@@ -123,10 +147,12 @@ def main() -> None:
     for name, mols in groups.items():
         tot = totals[name]
         if tot and len(mols) / tot > args.max_missing_frac and not args.force:
-            print(f"\nREFUSING to write missing_crest_{name}.smi: {len(mols)}/{tot} "
-                  f"({len(mols)/tot:.0%}) of the group has no cell -- that usually means "
-                  f"--crest-dir is missing the tree holding this group's cells, not that "
-                  f"the work is undone. Check the paths, or pass --force if it is real.")
+            print(
+                f"\nREFUSING to write missing_crest_{name}.smi: {len(mols)}/{tot} "
+                f"({len(mols) / tot:.0%}) of the group has no cell -- that usually means "
+                f"--crest-dir is missing the tree holding this group's cells, not that "
+                f"the work is undone. Check the paths, or pass --force if it is real."
+            )
             continue
         p = args.out_dir / f"missing_crest_{name}.smi"
         with open(p, "w") as fh:
@@ -135,8 +161,10 @@ def main() -> None:
         print(f"\nwrote {p} ({len(mols)} molecules)")
     p = args.out_dir / "rebuild_orthogonal.txt"
     p.write_text(",".join(sorted(rejected)) + "\n" if rejected else "")
-    print(f"wrote {p} ({len(rejected)} molecules; feed to reference.py --mols, "
-          f"WITHOUT --no-orthogonal)")
+    print(
+        f"wrote {p} ({len(rejected)} molecules; feed to reference.py --mols, "
+        f"WITHOUT --no-orthogonal)"
+    )
 
 
 if __name__ == "__main__":

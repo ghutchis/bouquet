@@ -46,9 +46,7 @@ class TestTorsionGeometry:
             expected = atoms.copy()
             for ang, di in zip(angles, dihedrals):
                 expected.set_dihedral(*di.chain, ang, indices=di.group)
-            np.testing.assert_allclose(
-                tg.build(angles), expected.get_positions(), atol=1e-9
-            )
+            np.testing.assert_allclose(tg.build(angles), expected.get_positions(), atol=1e-9)
 
     def test_batch_matches_single(self, flexible):
         atoms, _mol, dihedrals = flexible
@@ -285,7 +283,6 @@ class TestInitialGuessScreening:
         kept = _screen_initial_guesses(state, guesses, rng_seed=6, label="test")
         assert kept == []
 
-
     def test_narrows_the_draw_until_the_quota_is_met(self, flexible):
         """A crowded molecule's feasible fraction collapses with perturbation width.
 
@@ -321,6 +318,7 @@ class TestInitialGuessScreening:
         guesses = list(np.random.default_rng(4).uniform(0, 360, size=(6, len(dihedrals))))
         kept = _screen_initial_guesses(state, guesses, rng_seed=4, label="test")
         np.testing.assert_allclose(np.asarray(kept), np.asarray(guesses))
+
 
 class TestCalculatorReset:
     """A bad geometry must not be allowed to poison later evaluations."""
@@ -383,9 +381,7 @@ class TestDegenerateDihedrals:
     @pytest.mark.parametrize("positions", [COLLINEAR, COINCIDENT])
     def test_flagged_build_reports_instead_of_raising(self, positions):
         atoms, dihedrals = _linear_chain(positions)
-        pos, degenerate = TorsionGeometry(atoms, dihedrals).build_batch_flagged(
-            np.array([[90.0]])
-        )
+        pos, degenerate = TorsionGeometry(atoms, dihedrals).build_batch_flagged(np.array([[90.0]]))
         assert degenerate.all()
         assert np.isfinite(pos).all()
 
@@ -403,9 +399,12 @@ class TestDegenerateDihedrals:
         """179.9 degrees is real chemistry (nitrile/alkyne), not a degeneracy."""
         angle = np.radians(179.9)
         atoms, dihedrals = _linear_chain(
-            [[0, 0, 0], [1.5, 0, 0],
-             [1.5 + 1.5 * np.cos(np.pi - angle), 1.5 * np.sin(np.pi - angle), 0],
-             [3.5, 1.0, 0.5]]
+            [
+                [0, 0, 0],
+                [1.5, 0, 0],
+                [1.5 + 1.5 * np.cos(np.pi - angle), 1.5 * np.sin(np.pi - angle), 0],
+                [3.5, 1.0, 0.5],
+            ]
         )
         built = TorsionGeometry(atoms, dihedrals).build(np.array([90.0]))
         assert np.isfinite(built).all()
@@ -423,13 +422,9 @@ class TestEvaluateEnergyUsesTorsionGeometry:
 
         atoms, mol, dihedrals = flexible
         calc = Stub()
-        angles = np.resize(
-            np.array([61.0, 175.0, 288.0, 44.0, 130.0, 205.0]), len(dihedrals)
-        )
+        angles = np.resize(np.array([61.0, 175.0, 288.0, 44.0, 130.0, 205.0]), len(dihedrals))
 
-        _e, built = evaluate_energy(
-            angles, atoms, dihedrals, calc, calc, relax=False
-        )
+        _e, built = evaluate_energy(angles, atoms, dihedrals, calc, calc, relax=False)
         expected = TorsionGeometry(atoms, dihedrals).build(angles)
         np.testing.assert_allclose(built.get_positions(), expected, atol=1e-10)
 
@@ -471,9 +466,7 @@ class TestEvaluateEnergyUsesTorsionGeometry:
         constrained.set_constraint(FixInternals(dihedrals_deg=old))
 
         angles = np.resize(np.array([15.0, 200.0, 95.0, 310.0]), len(dihedrals))
-        _e, built = evaluate_energy(
-            angles, constrained, dihedrals, Stub(), Stub(), relax=False
-        )
+        _e, built = evaluate_energy(angles, constrained, dihedrals, Stub(), Stub(), relax=False)
         np.testing.assert_allclose(
             built.get_positions(),
             TorsionGeometry(atoms, dihedrals).build(angles),
@@ -509,8 +502,7 @@ class TestConformerAlignment:
         perm = np.random.default_rng(0).permutation(len(atoms))
         out = align_conformers_to_mol([atoms[perm]], mol)
         assert list(out[0].get_atomic_numbers()) == list(atoms.get_atomic_numbers())
-        ref = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))
-               for b in mol.GetBonds()}
+        ref = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in mol.GetBonds()}
         assert geometry_bond_set(out[0]) == ref
 
     def test_wrong_molecule_is_rejected(self):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-from rdkit import Chem
 
 from bouquet.clash import build_feasibility
 from bouquet.config import DEFAULT_INIT_METHOD, auto_init_steps, etkdg_seed_pool_size
@@ -40,12 +39,8 @@ def test_plan_etkdg_initial_points_distinct_clash_free_and_deterministic():
     assert len(dihs) >= 5
 
     feas = build_feasibility(atoms, mol, dihs)
-    pts1 = plan_etkdg_initial_points(
-        mol, atoms, dihs, max_points=5, seed=7, feasible=feas
-    )
-    pts2 = plan_etkdg_initial_points(
-        mol, atoms, dihs, max_points=5, seed=7, feasible=feas
-    )
+    pts1 = plan_etkdg_initial_points(mol, atoms, dihs, max_points=5, seed=7, feasible=feas)
+    pts2 = plan_etkdg_initial_points(mol, atoms, dihs, max_points=5, seed=7, feasible=feas)
 
     assert pts1.shape == (5, len(dihs))
     assert np.allclose(pts1, pts2)
@@ -89,13 +84,9 @@ def test_cli_init_method_default_and_choices():
     parser = build_parser()
     assert parser.parse_args(["--smiles", "CCCC"]).init_method == "etkdg"
     assert (
-        parser.parse_args(["--smiles", "CCCC", "--init-method", "random"]).init_method
-        == "random"
+        parser.parse_args(["--smiles", "CCCC", "--init-method", "random"]).init_method == "random"
     )
-    assert (
-        parser.parse_args(["--smiles", "CCCC", "--init-method", "peaks"]).init_method
-        == "peaks"
-    )
+    assert parser.parse_args(["--smiles", "CCCC", "--init-method", "peaks"]).init_method == "peaks"
     assert parser.parse_args(["--smiles", "CCCC"]).init_steps is None
     assert parser.parse_args(["--smiles", "CCCC", "--init-steps", "7"]).init_steps == 7
 
@@ -109,9 +100,7 @@ def test_unified_pool_dedups_rings_and_reuses_conformers_without_reembedding(
     from bouquet.setup import get_initial_candidates, num_initial_embeddings
 
     smiles = "O[C@@H]1CCCC[C@H]1CCC(=O)Nc1ccccc1"
-    candidates, mol = get_initial_candidates(
-        smiles, seed=5, max_confs=16, pool_size=64
-    )
+    candidates, mol = get_initial_candidates(smiles, seed=5, max_confs=16, pool_size=64)
     n_score = num_initial_embeddings(mol, 16)
     assert mol.GetNumConformers() == 64
     assert 1 <= len(candidates) <= n_score

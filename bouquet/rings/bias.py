@@ -92,8 +92,9 @@ class RMSDBias(Calculator):
 
     implemented_properties = ["energy", "forces"]
 
-    def __init__(self, groups, k: float = 0.5 * KCAL_TO_EV,
-                 alpha=8.0, max_refs: int = 25, **kwargs):
+    def __init__(
+        self, groups, k: float = 0.5 * KCAL_TO_EV, alpha=8.0, max_refs: int = 25, **kwargs
+    ):
         super().__init__(**kwargs)
         self.groups = [np.asarray(g, dtype=int) for g in groups]
         if np.isscalar(alpha):
@@ -119,8 +120,7 @@ class RMSDBias(Calculator):
         """Number of stored references per group (for diagnostics/provenance)."""
         return [len(r) for r in self.refs]
 
-    def calculate(self, atoms=None, properties=("energy",),
-                  system_changes=all_changes) -> None:
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes) -> None:
         super().calculate(atoms, properties, system_changes)
         pos = self.atoms.get_positions()
         energy = 0.0
@@ -136,7 +136,7 @@ class RMSDBias(Calculator):
                 rmsd2, grad = rmsd_sq_and_grad(X, Y)
                 w = self.k * np.exp(-a * rmsd2)
                 energy += w
-                dV_dX += (-a * w) * grad     # d/dX [ k exp(-a RMSD^2) ] = -a w * dRMSD2/dX
-            forces[idx] += -dV_dX            # F = -dV/dX
+                dV_dX += (-a * w) * grad  # d/dX [ k exp(-a RMSD^2) ] = -a w * dRMSD2/dX
+            forces[idx] += -dV_dX  # F = -dV/dX
         self.results["energy"] = energy
         self.results["forces"] = forces

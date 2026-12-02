@@ -50,21 +50,38 @@ def load(bench: Path, seeds_dir: Path, tol_col: str):
         if not 0 <= hit_rank < len(seeds):
             print(f"  {r['mol_id']}: hit rank {hit_rank} outside {len(seeds)} seeds, skipping")
             continue
-        out.append({"mol_id": r["mol_id"], "ring_class": r.get("ring_class", ""),
-                    "seeds": seeds, "hit": hit_rank, "ring_idx": ring_idx,
-                    "n_systems": int(r.get("mtd_n_ring_systems") or 1)})
+        out.append(
+            {
+                "mol_id": r["mol_id"],
+                "ring_class": r.get("ring_class", ""),
+                "seeds": seeds,
+                "hit": hit_rank,
+                "ring_idx": ring_idx,
+                "n_systems": int(r.get("mtd_n_ring_systems") or 1),
+            }
+        )
     return out
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bench", type=Path, required=True, action="append",
-                    help="ring_mtd_bench CSV (repeatable; pair each with a --seeds-dir)")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--bench",
+        type=Path,
+        required=True,
+        action="append",
+        help="ring_mtd_bench CSV (repeatable; pair each with a --seeds-dir)",
+    )
     ap.add_argument("--seeds-dir", type=Path, required=True, action="append")
     ap.add_argument("--budgets", default="4,8,12")
-    ap.add_argument("--tol", choices=["125", "250"], default="125",
-                    help="score against hits at 0.125 A (default) or 0.25 A")
+    ap.add_argument(
+        "--tol",
+        choices=["125", "250"],
+        default="125",
+        help="score against hits at 0.125 A (default) or 0.25 A",
+    )
     args = ap.parse_args()
     if len(args.bench) != len(args.seeds_dir):
         ap.error("--bench and --seeds-dir must be given the same number of times")
@@ -80,8 +97,10 @@ def main() -> None:
     if not mols:
         raise SystemExit("no scorable molecules (no hits, or no seed files)")
 
-    print(f"\nScoring {len(mols)} hit-carrying molecule(s). A rule 'keeps' a hit if the "
-          f"hitting seed is inside its first k.\n")
+    print(
+        f"\nScoring {len(mols)} hit-carrying molecule(s). A rule 'keeps' a hit if the "
+        f"hitting seed is inside its first k.\n"
+    )
     header = f"{'rule':<12}" + "".join(f"{'k=' + str(k):>10}" for k in budgets)
     print(header)
     print("-" * len(header))
@@ -89,8 +108,7 @@ def main() -> None:
     for rule in RULES:
         row = []
         for k in budgets:
-            kept = sum(m["hit"] in select_seeds(m["seeds"], k, rule, m["ring_idx"])
-                       for m in mols)
+            kept = sum(m["hit"] in select_seeds(m["seeds"], k, rule, m["ring_idx"]) for m in mols)
             row.append(kept)
         results[rule] = row
         print(f"{rule:<12}" + "".join(f"{v:>7}/{len(mols):<3}" for v in row))
@@ -100,16 +118,19 @@ def main() -> None:
     k = budgets[min(1, len(budgets) - 1)]
     print(f"\nPer molecule at k={k} (energy rank of the hitting seed -> kept by which rules):")
     for m in sorted(mols, key=lambda m: -m["hit"]):
-        keep = [r for r in RULES
-                if m["hit"] in select_seeds(m["seeds"], k, r, m["ring_idx"])]
-        print(f"  {m['mol_id']:<12} {m['ring_class']:<13} rank {m['hit']:>3} of "
-              f"{len(m['seeds']):<3} systems={m['n_systems']}  -> {', '.join(keep) or 'NONE'}")
+        keep = [r for r in RULES if m["hit"] in select_seeds(m["seeds"], k, r, m["ring_idx"])]
+        print(
+            f"  {m['mol_id']:<12} {m['ring_class']:<13} rank {m['hit']:>3} of "
+            f"{len(m['seeds']):<3} systems={m['n_systems']}  -> {', '.join(keep) or 'NONE'}"
+        )
 
     base = results["energy"]
     best = max(RULES, key=lambda r: (results[r][min(1, len(budgets) - 1)], -RULES.index(r)))
     i = min(1, len(budgets) - 1)
-    print(f"\nAt k={budgets[i]}: energy keeps {base[i]}/{len(mols)}, "
-          f"best rule '{best}' keeps {results[best][i]}/{len(mols)}.")
+    print(
+        f"\nAt k={budgets[i]}: energy keeps {base[i]}/{len(mols)}, "
+        f"best rule '{best}' keeps {results[best][i]}/{len(mols)}."
+    )
     if results[best][i] == base[i]:
         print("No rule beats energy ranking on this data.")
 

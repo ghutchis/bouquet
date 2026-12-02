@@ -75,9 +75,7 @@ def _periodic_min_dist(
     dihedrals and the min over the ``m`` basins. Returns shape ``(...)``.
     Requires ``m >= 1``.
     """
-    return torch.sqrt(
-        _periodic_min_dist_sq(x_deg, minima_deg, periods_deg).clamp_min(0.0)
-    )
+    return torch.sqrt(_periodic_min_dist_sq(x_deg, minima_deg, periods_deg).clamp_min(0.0))
 
 
 def _diversity_factor(
@@ -121,9 +119,7 @@ class _DiversityAcquisition(AnalyticAcquisitionFunction):
     ) -> None:
         self.diversity_lambda = float(diversity_lambda)
         self._penalize = (
-            minima_deg is not None
-            and minima_deg.shape[0] > 0
-            and self.diversity_lambda > 0
+            minima_deg is not None and minima_deg.shape[0] > 0 and self.diversity_lambda > 0
         )
         if self._penalize:
             self.register_buffer("minima_deg", minima_deg)
@@ -231,9 +227,7 @@ def _resolve_ensemble_budget(ensemble_steps: int, n_dihedrals: int) -> int:
     return int(min(250, max(25, 15 * n_dihedrals)))  # auto (-1)
 
 
-def _exploration_plan(
-    mode: str, budget: int, delta_eV: float
-) -> list[tuple[str, float, float]]:
+def _exploration_plan(mode: str, budget: int, delta_eV: float) -> list[tuple[str, float, float]]:
     """Per-step exploration schedule as ``(step_mode, offset_eV, kappa)``.
 
     ``levelset`` holds a fixed level-set threshold every step; ``hybrid`` runs
@@ -288,10 +282,7 @@ def _dedup(
     """
     unique: list[tuple[Atoms, float]] = []
     for atoms, energy in pairs:
-        if any(
-            abs(energy - ue) < e_tol_eV and _rmsd(ua, atoms) < rmsd_thr
-            for ua, ue in unique
-        ):
+        if any(abs(energy - ue) < e_tol_eV and _rmsd(ua, atoms) < rmsd_thr for ua, ue in unique):
             continue
         unique.append((atoms, energy))
     return unique

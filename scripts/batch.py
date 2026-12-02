@@ -66,9 +66,7 @@ def parse_log_output(log_text: str) -> dict:
         results["good_step"] = int(match.group(1))
 
     # Parse E-E0 with dihedral constraints
-    match = re.search(
-        r"with dihedral constraints\. E: [^\s]+\. E-E0: ([-\d.eE]+)", log_text
-    )
+    match = re.search(r"with dihedral constraints\. E: [^\s]+\. E-E0: ([-\d.eE]+)", log_text)
     if match:
         results["e_e0_constrained"] = float(match.group(1))
 
@@ -114,7 +112,7 @@ def run_single(
         "--auto",
         "--relax",
         "--priors",
-        "__bundled__"
+        "__bundled__",
     ]
 
     if energy_method:
@@ -180,10 +178,7 @@ def process_molecule(
                     ]
                     e_e0 = results["e_e0_unconstrained"]
                     e_e0_str = f"{e_e0:.4f}" if e_e0 is not None else "N/A"
-                    print(
-                        f"done (best step: {results['best_step']}, "
-                        f"E-E0: {e_e0_str})"
-                    )
+                    print(f"done (best step: {results['best_step']}, E-E0: {e_e0_str})")
                 else:
                     seed_results[seed] = ["", "", "", "", ""]
                     print("FAILED")
@@ -241,9 +236,7 @@ def process_molecule(
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Batch process molecules with multiple seeds"
-    )
+    parser = argparse.ArgumentParser(description="Batch process molecules with multiple seeds")
     parser.add_argument(
         "--input",
         required=True,
@@ -340,9 +333,11 @@ def main():
         data_rows = rows[1:]
     else:
         # No header - assume column 0 is SMILES, column 1 is name
-        header = [args.smiles_column, args.name_column] + [f"col{i}" for i in range(2, len(first_row))]
+        header = [args.smiles_column, args.name_column] + [
+            f"col{i}" for i in range(2, len(first_row))
+        ]
         data_rows = rows
-        print(f"No header row detected. Assuming column 0 is SMILES, column 1 is name.")
+        print("No header row detected. Assuming column 0 is SMILES, column 1 is name.")
 
     molecules = []
     for row in data_rows:
@@ -377,10 +372,10 @@ def main():
         name = mol[args.name_column]
 
         if name in processed_names:
-            print(f"[{i+1}/{len(molecules)}] Skipping {name} (already processed)")
+            print(f"[{i + 1}/{len(molecules)}] Skipping {name} (already processed)")
             continue
 
-        print(f"[{i+1}/{len(molecules)}] Processing {name}...")
+        print(f"[{i + 1}/{len(molecules)}] Processing {name}...")
 
         start_time = time.time()
         row = process_molecule(
@@ -403,7 +398,7 @@ def main():
         # Update summary statistics
         # best_step values are at indices 3, 8, 13, ... (3 + 5*i for each seed)
         # (after smiles, name, num_dihedrals)
-        for j, seed in enumerate(seeds):
+        for j, _seed in enumerate(seeds):
             best_step_idx = 3 + 5 * j
             best_step = row[best_step_idx]
             if best_step != "":  # successful trial

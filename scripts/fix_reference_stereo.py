@@ -50,8 +50,11 @@ def cip_from_graph(molh):
     m = Chem.Mol(molh)
     Chem.AssignStereochemistry(m, cleanIt=True, force=True)
     rdCIPLabeler.AssignCIPLabels(m)
-    return {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-            for b in m.GetBonds() if b.HasProp("_CIPCode")}
+    return {
+        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
+        for b in m.GetBonds()
+        if b.HasProp("_CIPCode")
+    }
 
 
 def cip_from_3d(molh, atoms):
@@ -67,8 +70,11 @@ def cip_from_3d(molh, atoms):
     m.AddConformer(conf, assignId=True)
     Chem.AssignStereochemistryFrom3D(m)
     rdCIPLabeler.AssignCIPLabels(m)
-    return {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-            for b in m.GetBonds() if b.HasProp("_CIPCode")}
+    return {
+        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
+        for b in m.GetBonds()
+        if b.HasProp("_CIPCode")
+    }
 
 
 def frames_with_energy(path: Path):
@@ -78,9 +84,11 @@ def frames_with_energy(path: Path):
     fr = read(str(path), index=":")
     if not isinstance(fr, list):
         fr = [fr]
-    es = [float(m.group(1))
-          for ln in path.read_text().splitlines()
-          if (m := re.search(r"E_rel_kcal=([-\d.eE+]+)", ln))]
+    es = [
+        float(m.group(1))
+        for ln in path.read_text().splitlines()
+        if (m := re.search(r"E_rel_kcal=([-\d.eE+]+)", ln))
+    ]
     return list(zip(fr, es)) if len(es) == len(fr) else [(f, None) for f in fr]
 
 
@@ -96,7 +104,7 @@ def audit_one(mid, smiles, refdir: Path):
     molh = Chem.AddHs(mol)
     want = cip_from_graph(molh)
     if not want:
-        return None                                  # nothing stereo-specified to enforce
+        return None  # nothing stereo-specified to enforce
     frames = frames_with_energy(xyz)
     if not frames or len(frames[0][0]) != molh.GetNumAtoms():
         return None
@@ -112,21 +120,31 @@ def audit_one(mid, smiles, refdir: Path):
     corrected = min(good) if good else None
     # The stored minima are energy-sorted, so "the global min is fine" means frame 0 survived.
     flipped = corrected is None or corrected > gmin + 1e-6
-    return {"mol_id": mid, "n_frames": len(frames), "gmin_kcal": gmin,
-            "corrected_kcal": corrected, "flipped": flipped,
-            "n_valid": len(good), "shift_kcal": None if corrected is None else corrected - gmin}
+    return {
+        "mol_id": mid,
+        "n_frames": len(frames),
+        "gmin_kcal": gmin,
+        "corrected_kcal": corrected,
+        "flipped": flipped,
+        "n_valid": len(good),
+        "shift_kcal": None if corrected is None else corrected - gmin,
+    }
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--reference-dir", type=Path, required=True)
     ap.add_argument("--report", action="store_true", help="print the audit (default)")
-    ap.add_argument("--write", action="store_true",
-                    help="rewrite affected <mol_id>.json: E_star_crest/E_star/E_star_nonBO "
-                         "re-derived from the correct isomer, or the molecule marked "
-                         "no_valid_reference when the whole pool is isomerised")
+    ap.add_argument(
+        "--write",
+        action="store_true",
+        help="rewrite affected <mol_id>.json: E_star_crest/E_star/E_star_nonBO "
+        "re-derived from the correct isomer, or the molecule marked "
+        "no_valid_reference when the whole pool is isomerised",
+    )
     ap.add_argument("--out", type=Path, default=None, help="write the audit as CSV")
     args = ap.parse_args()
 
@@ -145,22 +163,27 @@ def main() -> None:
 
     print(f"{len(rows)} molecules with a stereo-specified double bond and a reference")
     print(f"  reference global minimum is the WRONG isomer: {len(flipped)}")
-    print(f"  ... repairable from frames already on disk:   {len(flipped)-len(unfixable)}")
-    print(f"  ... NO valid-isomer structure anywhere:       {len(unfixable)}  "
-          f"(no usable reference; drop from the benchmark)")
+    print(f"  ... repairable from frames already on disk:   {len(flipped) - len(unfixable)}")
+    print(
+        f"  ... NO valid-isomer structure anywhere:       {len(unfixable)}  "
+        f"(no usable reference; drop from the benchmark)"
+    )
     if flipped:
         print(f"\n  {'mol':<12}{'bad gmin':>10}{'corrected':>11}{'shift':>8}{'valid/frames':>14}")
         for r in flipped:
             c = f"{r['corrected_kcal']:.2f}" if r["corrected_kcal"] is not None else "--"
             s = f"{r['shift_kcal']:+.2f}" if r["shift_kcal"] is not None else "n/a"
-            print(f"  {r['mol_id']:<12}{r['gmin_kcal']:>10.2f}{c:>11}{s:>8}"
-                  f"{str(r['n_valid'])+'/'+str(r['n_frames']):>14}")
+            print(
+                f"  {r['mol_id']:<12}{r['gmin_kcal']:>10.2f}{c:>11}{s:>8}"
+                f"{str(r['n_valid']) + '/' + str(r['n_frames']):>14}"
+            )
 
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with open(args.out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-            w.writeheader(); w.writerows(rows)
+            w.writeheader()
+            w.writerows(rows)
         print(f"\nwrote audit to {args.out}")
 
     if not args.write:
@@ -173,9 +196,12 @@ def main() -> None:
             continue
         shutil.copy(jf, jf.with_suffix(".json.bak"))
         d = json.loads(jf.read_text())
-        d["stereo_audit"] = {"reference_gmin_was_wrong_isomer": True,
-                             "shift_kcal": r["shift_kcal"], "n_valid": r["n_valid"],
-                             "n_frames": r["n_frames"]}
+        d["stereo_audit"] = {
+            "reference_gmin_was_wrong_isomer": True,
+            "shift_kcal": r["shift_kcal"],
+            "n_valid": r["n_valid"],
+            "n_frames": r["n_frames"],
+        }
         if r["corrected_kcal"] is None:
             # Every pooled structure is the wrong isomer: there is no reference to correct to.
             d["ok"] = False

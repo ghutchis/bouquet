@@ -27,7 +27,7 @@ RDKit force fields all return them), so the torsion gradient is essentially a
 free by-product of the energy call.
 """
 
-from typing import List, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 from ase import Atoms
@@ -59,15 +59,14 @@ def _torsion_axis(positions: np.ndarray, chain: Sequence[int]) -> tuple:
     norm = float(np.linalg.norm(axis))
     if norm < 1e-9:
         raise ValueError(
-            f"Degenerate torsion axis for chain {tuple(chain)}: "
-            "the two central atoms coincide."
+            f"Degenerate torsion axis for chain {tuple(chain)}: the two central atoms coincide."
         )
     return axis / norm, positions[a2]
 
 
 def project_torsion_gradient(
     positions: np.ndarray,
-    dihedrals: List[DihedralInfo],
+    dihedrals: list[DihedralInfo],
     forces: np.ndarray,
     per_degree: bool = False,
 ) -> np.ndarray:
@@ -110,7 +109,7 @@ def project_torsion_gradient(
 
 def compute_torsion_gradient(
     atoms: Atoms,
-    dihedrals: List[DihedralInfo],
+    dihedrals: list[DihedralInfo],
     calc: Calculator,
     per_degree: bool = False,
 ) -> np.ndarray:
@@ -136,6 +135,4 @@ def compute_torsion_gradient(
     work.set_constraint()  # drop FixInternals so forces are unconstrained
     work.calc = calc
     forces = work.get_forces()
-    return project_torsion_gradient(
-        work.get_positions(), dihedrals, forces, per_degree=per_degree
-    )
+    return project_torsion_gradient(work.get_positions(), dihedrals, forces, per_degree=per_degree)

@@ -40,12 +40,17 @@ def build_configurations() -> dict:
     return {
         "base": ["--lengthscale-prior", "none", "--lowmode-prob", "0"],
         "prior": ["--lengthscale-prior", "dim_scaled", "--lowmode-prob", "0"],
-        "prior_lm": ["--lengthscale-prior", "dim_scaled",
-                     "--lowmode-prob", "0.5", "--lowmode-warmup", "20"],
+        "prior_lm": [
+            "--lengthscale-prior",
+            "dim_scaled",
+            "--lowmode-prob",
+            "0.5",
+            "--lowmode-warmup",
+            "20",
+        ],
     }
 
 
 if __name__ == "__main__":
     # No gradients here, so no single-surface requirement.
-    sc.run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL,
-                     description=__doc__)
+    sc.run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL, description=__doc__)

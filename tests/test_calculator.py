@@ -1,7 +1,8 @@
 """Unit tests for bouquet.calculator module."""
 
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import Configuration
@@ -88,6 +89,7 @@ class TestCalculatorFactory:
         (like a plain "solvent" kwarg) into any actual psi4 call, so this must
         go through the _SolvatedPsi4 subclass's calculate() override."""
         from ase import Atoms
+
         from bouquet.calculator import _psi4_calculator
 
         mock_psi4 = MagicMock()
@@ -95,8 +97,12 @@ class TestCalculatorFactory:
 
         with patch.dict("sys.modules", {"psi4": mock_psi4}):
             calc = _psi4_calculator(
-                "b3lyp-d4", basis="def2-svp", num_threads=1,
-                charge=0, multiplicity=1, solvent="water",
+                "b3lyp-d4",
+                basis="def2-svp",
+                num_threads=1,
+                charge=0,
+                multiplicity=1,
+                solvent="water",
             )
             atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
             calc.calculate(atoms=atoms, properties=["energy"])
@@ -111,8 +117,11 @@ class TestCalculatorFactory:
 
         with patch.dict("sys.modules", {"psi4": mock_psi4}):
             calc = _psi4_calculator(
-                "b3lyp-d4", basis="def2-svp", num_threads=1,
-                charge=0, multiplicity=1,
+                "b3lyp-d4",
+                basis="def2-svp",
+                num_threads=1,
+                charge=0,
+                multiplicity=1,
             )
 
         assert type(calc).__name__ == "Psi4"
@@ -172,7 +181,7 @@ class TestCalculatorFactory:
             mock_calc = MagicMock()
             mock_create.return_value = mock_calc
 
-            calc = CalculatorFactory.from_config(config, for_optimizer=False)
+            CalculatorFactory.from_config(config, for_optimizer=False)
 
             mock_create.assert_called_once_with(
                 method="gfn2",
@@ -195,7 +204,7 @@ class TestCalculatorFactory:
             mock_calc = MagicMock()
             mock_create.return_value = mock_calc
 
-            calc = CalculatorFactory.from_config(config, for_optimizer=True)
+            CalculatorFactory.from_config(config, for_optimizer=True)
 
             mock_create.assert_called_once_with(
                 method="gfnff",

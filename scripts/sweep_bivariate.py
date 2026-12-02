@@ -65,9 +65,14 @@ import sweep_common as sc  # noqa: E402
 # the only difference between them is the correlated term.
 KAPPA_CAP = "500"
 
-_BASE = ["--prior-max-concentration", KAPPA_CAP,
-         "--prior-background-weight", "0",
-         "--prior-exponent", "0.5"]
+_BASE = [
+    "--prior-max-concentration",
+    KAPPA_CAP,
+    "--prior-background-weight",
+    "0",
+    "--prior-exponent",
+    "0.5",
+]
 
 # Label -> extra args. "univariate" and "bivariate" both get --priors added by
 # build_configurations; only "bivariate" additionally gets --bivariate-priors.
@@ -96,18 +101,23 @@ def build_configurations(priors_file: str, bivariate_file: str) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the sweep")
     sc.add_run_args(r, list(CONFIGURATIONS), gradients_default=True)
-    r.add_argument("--bivariate-file", required=True,
-                   help="JSON of correlated priors (build_bivariate_priors.py). "
-                        "Fit it at the same cap passed to "
-                        "--prior-max-concentration.")
-    r.set_defaults(func=lambda a: sc.run_sweep(
-        a, build_configurations(a.priors_file, a.bivariate_file)))
+    r.add_argument(
+        "--bivariate-file",
+        required=True,
+        help="JSON of correlated priors (build_bivariate_priors.py). "
+        "Fit it at the same cap passed to "
+        "--prior-max-concentration.",
+    )
+    r.set_defaults(
+        func=lambda a: sc.run_sweep(a, build_configurations(a.priors_file, a.bivariate_file))
+    )
 
     a = sub.add_parser("analyze", help="Summarize a sweep CSV")
     sc.add_analyze_args(a)

@@ -1,14 +1,13 @@
-from argparse import BooleanOptionalAction, SUPPRESS, ArgumentParser
 import secrets
+from argparse import SUPPRESS, ArgumentParser, BooleanOptionalAction
 from pathlib import Path
-from typing import Optional
 
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import (
-    DEFAULT_CLASH_RATIO,
     ACQ_NUM_RESTARTS,
     ACQ_RAW_SAMPLES,
     DEFAULT_CERTIFICATE_BETAS,
+    DEFAULT_CLASH_RATIO,
     DEFAULT_ENERGY_METHOD,
     DEFAULT_ENSEMBLE_DIVERSITY,
     DEFAULT_ENSEMBLE_EXPLORE_MODE,
@@ -30,8 +29,8 @@ from bouquet.config import (
     GRADIENT_MATRIX_CAP,
     GRADIENT_WINDOW_MIN,
     INIT_METHODS,
-    MAX_AUTO_INIT_STEPS,
     KERNEL_ARMS,
+    MAX_AUTO_INIT_STEPS,
     Configuration,
     RunOptions,
     format_certificate_betas,
@@ -39,7 +38,7 @@ from bouquet.config import (
 )
 
 
-def _resolve_priors_arg(value: Optional[str]) -> Optional[Path]:
+def _resolve_priors_arg(value: str | None) -> Path | None:
     """Resolve the ``--priors`` argument to a JSON path (or ``None`` = priors off).
 
     ``None`` (flag omitted) leaves PiBO steering off. The bare-flag sentinel selects
@@ -58,9 +57,7 @@ def build_parser() -> ArgumentParser:
     """Build the bouquet CLI argument parser (kept free of heavy imports)."""
     available_methods = CalculatorFactory.available_methods()
 
-    parser = ArgumentParser(
-        description="Optimize molecular conformers using Bayesian optimization"
-    )
+    parser = ArgumentParser(description="Optimize molecular conformers using Bayesian optimization")
     parser.add_argument(
         "--list-methods",
         action="store_true",
@@ -72,12 +69,8 @@ def build_parser() -> ArgumentParser:
         default=None,
         help="Random seed (default: cryptographically random)",
     )
-    parser.add_argument(
-        "--smiles", type=str, help="SMILES string of molecule to optimize"
-    )
-    parser.add_argument(
-        "--file", type=str, help="File containing the structure to optimize"
-    )
+    parser.add_argument("--smiles", type=str, help="SMILES string of molecule to optimize")
+    parser.add_argument("--file", type=str, help="File containing the structure to optimize")
     parser.add_argument(
         "--name", type=str, help="Output name (defaults to SMILES or input file name)"
     )
@@ -301,7 +294,7 @@ def build_parser() -> ArgumentParser:
     # "Kick-direction source for low-mode moves: 'pca' (data-derived position "
     # "PCA of the low-energy set) or 'enm' (data-independent elastic-network soft "
     # "modes -- global bend/compaction = folding, projected to torsion space). "
-    #"Default 'pca'."
+    # "Default 'pca'."
     parser.add_argument(
         "--lowmode-kick-dir",
         choices=["pca", "enm"],
@@ -316,12 +309,7 @@ def build_parser() -> ArgumentParser:
     #    "--priors is given and the molecule is large with real repeat structure -- "
     #    "n_dihedrals > 14 and max category > 4 -- else 0). Set 0 to disable, or a "
     #    "probability in (0, 1]. Takes precedence over a low-mode move on a shared step.",
-    parser.add_argument(
-        "--category-prob",
-        type=float,
-        default=None,
-        help=SUPPRESS
-    )
+    parser.add_argument("--category-prob", type=float, default=None, help=SUPPRESS)
     # "With --category-prob, only start category moves after this many "
     # "evaluations (default 20); the incumbent anchors each move."
     parser.add_argument(
@@ -431,7 +419,7 @@ def build_parser() -> ArgumentParser:
     )
     # "Path to write a per-BO-step stopping-rule certificate CSV "
     # "(mu_min/lb/alpha_max + e_eval/e_best/n_calls/wall_s). Used by the "
-    #"various benchmarks; off by default."
+    # "various benchmarks; off by default."
     parser.add_argument(
         "--certificate-log",
         type=str,
@@ -613,9 +601,7 @@ def main(argv=None):
     if args.energy is None:
         args.energy = args.method if args.method is not None else DEFAULT_ENERGY_METHOD
     if args.optimizer is None:
-        args.optimizer = (
-            args.method if args.method is not None else DEFAULT_OPTIMIZER_METHOD
-        )
+        args.optimizer = args.method if args.method is not None else DEFAULT_OPTIMIZER_METHOD
 
     # Multiplicity (2S+1) must be a positive integer; anything <= 0 yields an
     # invalid unpaired-electron count (uhf = multiplicity - 1) when stamped onto
@@ -687,9 +673,7 @@ def main(argv=None):
             solvent=args.solvent,
             seed=args.seed,
             priors_file=_resolve_priors_arg(args.priors),
-            bivariate_priors_file=(
-                Path(args.bivariate_priors) if args.bivariate_priors else None
-            ),
+            bivariate_priors_file=(Path(args.bivariate_priors) if args.bivariate_priors else None),
             prior_max_concentration=args.prior_max_concentration,
             prior_background_weight=args.prior_background_weight,
             ensemble=args.ensemble,
@@ -795,9 +779,7 @@ def main(argv=None):
         # --init-method etkdg BO cluster seeding share the exact same embeddings
         # without re-running RDKit twice. A conformer file supplies its own
         # starting points, so it needs neither.
-        candidate_cap = (
-            1 if config.conformer_file is not None else config.init_conformer_cap
-        )
+        candidate_cap = 1 if config.conformer_file is not None else config.init_conformer_cap
         pool_size = (
             initial_pool_size(
                 config.smiles,
@@ -830,8 +812,7 @@ def main(argv=None):
     # (all candidates share composition, so the multiplicity is the same).
     config.charge = args.charge if args.charge is not None else Chem.GetFormalCharge(mol)
     config.multiplicity = (
-        args.spin if args.spin is not None
-        else default_multiplicity(candidates[0], config.charge)
+        args.spin if args.spin is not None else default_multiplicity(candidates[0], config.charge)
     )
     for cand in candidates:
         apply_charge_spin(cand, config.charge, config.multiplicity)
@@ -857,8 +838,11 @@ def main(argv=None):
             max_conformers=config.max_conformers,
             select_rule=config.max_conformer_rule,
         )
-        picked = (f" (capped at {config.max_conformers} by '{config.max_conformer_rule}')"
-                  if config.max_conformers else "")
+        picked = (
+            f" (capped at {config.max_conformers} by '{config.max_conformer_rule}')"
+            if config.max_conformers
+            else ""
+        )
         logger.info(
             f"Loaded {len(initial_conformers)} conformers from {config.conformer_file}{picked}"
         )
@@ -872,19 +856,13 @@ def main(argv=None):
     # Create prior module if priors file provided. This drives PiBO acquisition
     # steering and is only built when --priors is given.
     prior_module = None
-    if dihedrals and (
-        config.priors_file is not None or config.bivariate_priors_file is not None
-    ):
+    if dihedrals and (config.priors_file is not None or config.bivariate_priors_file is not None):
         from bouquet.priors import create_prior_module
 
         # Get dihedral atom tuples
         dihedral_tuples = [d.chain for d in dihedrals]
         # <=0 disables the cap (use the raw fitted concentrations).
-        max_conc = (
-            config.prior_max_concentration
-            if config.prior_max_concentration > 0
-            else None
-        )
+        max_conc = config.prior_max_concentration if config.prior_max_concentration > 0 else None
         prior_module = create_prior_module(
             mol=mol,
             dihedrals=dihedral_tuples,
@@ -894,9 +872,7 @@ def main(argv=None):
             background_weight=config.prior_background_weight,
         )
         sources = [
-            str(f)
-            for f in (config.priors_file, config.bivariate_priors_file)
-            if f is not None
+            str(f) for f in (config.priors_file, config.bivariate_priors_file) if f is not None
         ]
         logger.info(f"Created prior module from {', '.join(sources)}")
         logger.info(prior_module.describe())
@@ -909,8 +885,7 @@ def main(argv=None):
 
     category_assignments = assign_categories(mol, [d.chain for d in dihedrals])
     logger.info(
-        f"Assigned torlib categories to {len(category_assignments)} of "
-        f"{len(dihedrals)} dihedrals"
+        f"Assigned torlib categories to {len(category_assignments)} of {len(dihedrals)} dihedrals"
     )
 
     # Plan initial guesses from ETKDG+MMFF94 distinct clusters (default) or
@@ -964,9 +939,7 @@ def main(argv=None):
 
         planning_module = prior_module
         if planning_module is None:
-            planning_module = create_prior_module(
-                mol=mol, dihedrals=[d.chain for d in dihedrals]
-            )
+            planning_module = create_prior_module(mol=mol, dihedrals=[d.chain for d in dihedrals])
         start_coords = np.array([d.get_angle(init_atoms) for d in dihedrals])
         # The grid is best-first, so the --auto cap keeps the most probable mode
         # combinations.
@@ -984,8 +957,11 @@ def main(argv=None):
         logger.info(
             f"Planned {len(initial_dihedrals)} prior-peak initial guesses "
             f"(grid budget {config.init_grid_budget}"
-            + (f", capped at {max_init} to keep >= {DEFAULT_MIN_AUTO_BO_STEPS} "
-               f"BO steps" if max_init is not None else "")
+            + (
+                f", capped at {max_init} to keep >= {DEFAULT_MIN_AUTO_BO_STEPS} BO steps"
+                if max_init is not None
+                else ""
+            )
             + ")"
         )
 

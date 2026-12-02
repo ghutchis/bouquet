@@ -112,30 +112,48 @@ def run(args: argparse.Namespace) -> None:
     pair rather than letting every gradient trial crash.
     """
     sc.require_single_surface(args.energy, args.optimizer)
-    sc.run_sweep(args, build_configurations(
-        args.grad_switch_step, args.grad_refit_dense_until, args.grad_cadence_stride,
-    ))
+    sc.run_sweep(
+        args,
+        build_configurations(
+            args.grad_switch_step,
+            args.grad_refit_dense_until,
+            args.grad_cadence_stride,
+        ),
+    )
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the sweep")
     sc.add_run_args(r, CONFIG_NAMES)
-    r.add_argument("--grad-switch-step", type=int, default=50,
-                   help="For the 'gradhybrid' arm: BO step at which to switch from "
-                   "the gradient-enhanced GP to the value-only GP (default 50). "
-                   "Molecules whose budget is below this never switch.")
-    r.add_argument("--grad-refit-dense-until", type=int, default=20,
-                   help="For the 'gradfreeze'/'gradcadence' arms: number of leading "
-                   "BO steps with a cold full hyperparameter fit before freezing "
-                   "(default 20, matching the bouquet default).")
-    r.add_argument("--grad-cadence-stride", type=int, default=10,
-                   help="For the 'gradcadence' arm only: cold-refresh the frozen "
-                   "hyperparameters every N post-dense steps (default 10). "
-                   "'gradfreeze' never refreshes.")
+    r.add_argument(
+        "--grad-switch-step",
+        type=int,
+        default=50,
+        help="For the 'gradhybrid' arm: BO step at which to switch from "
+        "the gradient-enhanced GP to the value-only GP (default 50). "
+        "Molecules whose budget is below this never switch.",
+    )
+    r.add_argument(
+        "--grad-refit-dense-until",
+        type=int,
+        default=20,
+        help="For the 'gradfreeze'/'gradcadence' arms: number of leading "
+        "BO steps with a cold full hyperparameter fit before freezing "
+        "(default 20, matching the bouquet default).",
+    )
+    r.add_argument(
+        "--grad-cadence-stride",
+        type=int,
+        default=10,
+        help="For the 'gradcadence' arm only: cold-refresh the frozen "
+        "hyperparameters every N post-dense steps (default 10). "
+        "'gradfreeze' never refreshes.",
+    )
     r.set_defaults(func=run)
 
     a = sub.add_parser("analyze", help="Summarize a sweep CSV")

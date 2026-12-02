@@ -101,9 +101,7 @@ class TestRmsdAndDedup:
         unique = _dedup([(a, 0.0), (b, 5.0 * KCAL_TO_EV)], rmsd_thr=0.125, e_tol_eV=e_tol)
         assert len(unique) == 2
 
-    @pytest.mark.skipif(
-        not _HAVE_IRMSD, reason="permutation invariance requires the iRMSD backend"
-    )
+    @pytest.mark.skipif(not _HAVE_IRMSD, reason="permutation invariance requires the iRMSD backend")
     def test_rmsd_is_permutation_invariant(self):
         # Swapping two symmetry-equivalent hydrogens leaves the molecule
         # physically unchanged. iRMSD canonicalizes atom ordering and reports
@@ -135,9 +133,7 @@ class TestSelectEnsembleCandidates:
 
     def test_failure_sentinel_excluded(self):
         # One observation is a failed-eval sentinel (~1000 eV relative).
-        energies = torch.tensor(
-            [0.0, 0.01, 0.02, 1000.0, 0.03, 0.05], dtype=torch.float64
-        )
+        energies = torch.tensor([0.0, 0.01, 0.02, 1000.0, 0.03, 0.05], dtype=torch.float64)
         coords = self._coords(6)
         atoms = [_h2(1.0 + 0.01 * i) for i in range(6)]
         state = _make_state(energies, coords, atoms)

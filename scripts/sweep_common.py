@@ -38,13 +38,14 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
 
 # Reuse the log parser from batch.py (same directory).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from batch import parse_log_output  # noqa: E402
+
 from bouquet.calculator import CalculatorFactory  # noqa: E402
 
 # Energy/optimizer choices come from the calculator registry (installed subset),
@@ -73,10 +74,10 @@ TRAJ_FIELDNAMES = [
     "name",
     "seed",
     "num_dihedrals",
-    "eval_index",      # 0 = start point, then 1..K in evaluation order
-    "phase",           # start | init | bo
-    "e_e0",            # this evaluation's relative energy (eV)
-    "best_so_far",     # running min of e_e0 up to and including this evaluation
+    "eval_index",  # 0 = start point, then 1..K in evaluation order
+    "phase",  # start | init | bo
+    "e_e0",  # this evaluation's relative energy (eV)
+    "best_so_far",  # running min of e_e0 up to and including this evaluation
     "n_search_evals",  # K: total init+BO evaluations in this trial
 ]
 
@@ -96,8 +97,8 @@ _EVAL_RE = re.compile(
 
 
 def subprocess_run(
-    cmd: List[str], timeout: Optional[float] = None, env: Optional[dict] = None
-) -> Tuple[str, int]:
+    cmd: list[str], timeout: float | None = None, env: dict | None = None
+) -> tuple[str, int]:
     """Run a command, returning (combined stdout+stderr, returncode).
 
     Logging may go to either stream, so both are combined for parsing. If
@@ -117,8 +118,12 @@ def subprocess_run(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-            timeout=timeout, env=env,
+            cmd,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            env=env,
         )
         return result.stdout + "\n" + result.stderr, result.returncode
     except subprocess.TimeoutExpired as e:
@@ -147,69 +152,85 @@ def single_thread_env() -> dict:
     )
 
 
-def require_single_surface(energy: Optional[str], optimizer: Optional[str]) -> None:
+def require_single_surface(energy: str | None, optimizer: str | None) -> None:
     """Exit unless ``energy == optimizer``. ``--use-gradients`` with ``--relax``
     needs a single surface so the projected torsion gradient equals dE*/dtheta at the
     constrained minimum of the energy calculator (see bouquet.cli)."""
     if energy != optimizer:
-        sys.exit(f"--use-gradients with --relax requires --energy == --optimizer "
-                 f"(got {energy} / {optimizer}); the torsion gradient is only "
-                 "dE*/dtheta at a constrained minimum of the energy calculator.")
+        sys.exit(
+            f"--use-gradients with --relax requires --energy == --optimizer "
+            f"(got {energy} / {optimizer}); the torsion gradient is only "
+            "dE*/dtheta at a constrained minimum of the energy calculator."
+        )
 
 
-def parse_trajectory(log_text: str) -> List[Tuple[str, float]]:
+def parse_trajectory(log_text: str) -> list[tuple[str, float]]:
     """Return per-evaluation ``(phase, e_e0)`` in evaluation order (search only).
 
     ``phase`` is ``"bo"`` for Bayesian-optimization steps and ``"init"`` for
     initial guesses (random/peaks/conformer).
     """
-    traj: List[Tuple[str, float]] = []
+    traj: list[tuple[str, float]] = []
     for m in _EVAL_RE.finditer(log_text):
         phase = "bo" if m.group(1) == "energy in step" else "init"
         traj.append((phase, float(m.group(2))))
     return traj
 
 
-def build_traj_rows(
-    config: str, name: str, seed: int, num_dihedrals, log_text: str
-) -> List[Dict]:
+def build_traj_rows(config: str, name: str, seed: int, num_dihedrals, log_text: str) -> list[dict]:
     """Build trajectory rows (running best-so-far) for one trial's log."""
     traj = parse_trajectory(log_text)
     k = len(traj)
     nd = num_dihedrals if num_dihedrals is not None else ""
     # eval 0: the start point, which is evaluated with E-E0 = 0 by definition.
-    rows = [{
-        "config": config, "name": name, "seed": seed, "num_dihedrals": nd,
-        "eval_index": 0, "phase": "start", "e_e0": 0.0,
-        "best_so_far": 0.0, "n_search_evals": k,
-    }]
+    rows = [
+        {
+            "config": config,
+            "name": name,
+            "seed": seed,
+            "num_dihedrals": nd,
+            "eval_index": 0,
+            "phase": "start",
+            "e_e0": 0.0,
+            "best_so_far": 0.0,
+            "n_search_evals": k,
+        }
+    ]
     best = 0.0
     for i, (phase, e) in enumerate(traj, start=1):
         best = min(best, e)
-        rows.append({
-            "config": config, "name": name, "seed": seed, "num_dihedrals": nd,
-            "eval_index": i, "phase": phase, "e_e0": e,
-            "best_so_far": best, "n_search_evals": k,
-        })
+        rows.append(
+            {
+                "config": config,
+                "name": name,
+                "seed": seed,
+                "num_dihedrals": nd,
+                "eval_index": i,
+                "phase": phase,
+                "e_e0": e,
+                "best_so_far": best,
+                "n_search_evals": k,
+            }
+        )
     return rows
 
 
 def run_one(
     config: str,
-    extra_args: List[str],
+    extra_args: list[str],
     smiles: str,
     name: str,
     seed: int,
-    energy_method: Optional[str],
-    optimizer_method: Optional[str],
-    timeout: Optional[float] = None,
-    fail_log_dir: Optional[Path] = None,
-    env: Optional[dict] = None,
-    num_steps: Optional[int] = None,
-    cert_dir: Optional[Path] = None,
-    cert_betas: Optional[str] = None,
-    geom_dir: Optional[Path] = None,
-) -> Tuple[Dict, List[Dict], List[Dict]]:
+    energy_method: str | None,
+    optimizer_method: str | None,
+    timeout: float | None = None,
+    fail_log_dir: Path | None = None,
+    env: dict | None = None,
+    num_steps: int | None = None,
+    cert_dir: Path | None = None,
+    cert_betas: str | None = None,
+    geom_dir: Path | None = None,
+) -> tuple[dict, list[dict], list[dict]]:
     """Run a single (config, molecule, seed) trial.
 
     Returns ``(summary_row, traj_rows, cert_rows)``: the tidy summary dict, the
@@ -228,10 +249,15 @@ def run_one(
     ``cert_betas`` is the comma-separated beta grid passed to ``--certificate-betas``.
     """
     cmd = [
-        sys.executable, "-m", "bouquet.cli",
-        "--smiles", smiles,
-        "--name", name,
-        "--seed", str(seed),
+        sys.executable,
+        "-m",
+        "bouquet.cli",
+        "--smiles",
+        smiles,
+        "--name",
+        name,
+        "--seed",
+        str(seed),
         "--relax",
     ]
     # Budget: --auto (tiered table) by default, or an explicit per-molecule cap.
@@ -282,8 +308,10 @@ def run_one(
         fail_log_dir.mkdir(parents=True, exist_ok=True)
         log_path = fail_log_dir / f"{config}_{_safe_filename(name)}_seed{seed}.log"
         with open(log_path, "w") as f:
-            f.write(f"# cmd: {' '.join(cmd)}\n# returncode: {returncode}"
-                    f"{'  (124 = timeout)' if returncode == 124 else ''}\n\n")
+            f.write(
+                f"# cmd: {' '.join(cmd)}\n# returncode: {returncode}"
+                f"{'  (124 = timeout)' if returncode == 124 else ''}\n\n"
+            )
             f.write(proc)
 
     # Only emit trajectory rows for cleanly-exited runs; a crashed process may
@@ -301,7 +329,7 @@ def run_one(
     # budget. Each row is stamped ``censored`` so the replay treats it correctly.
     # A crash (other returncodes) may leave a truncated line, so guard the read and
     # drop a trailing partial row defensively.
-    cert_rows: List[Dict] = []
+    cert_rows: list[dict] = []
     if cert_file is not None and returncode in (0, 124) and cert_file.exists():
         nd = parsed["num_dihedrals"] if parsed["num_dihedrals"] is not None else ""
         censored = int(returncode == 124)
@@ -311,13 +339,19 @@ def run_one(
             raw = raw[:-1]  # drop a half-written final row from the kill
         for crow in raw:
             cert_rows.append(
-                {"config": config, "name": name, "seed": seed,
-                 "num_dihedrals": nd, "censored": censored, **crow}
+                {
+                    "config": config,
+                    "name": name,
+                    "seed": seed,
+                    "num_dihedrals": nd,
+                    "censored": censored,
+                    **crow,
+                }
             )
     return row, traj_rows, cert_rows
 
 
-def predict_bo_budget(smiles: str) -> Optional[int]:
+def predict_bo_budget(smiles: str) -> int | None:
     """Predict how many BO steps ``bouquet --auto`` will run for ``smiles``.
 
     Uses bouquet's own dihedral detection and tiered ``--auto`` budget so the
@@ -337,7 +371,7 @@ def predict_bo_budget(smiles: str) -> Optional[int]:
         return None
 
 
-def dihedral_count(smiles: str) -> Optional[int]:
+def dihedral_count(smiles: str) -> int | None:
     """Number of rotatable dihedrals bouquet detects for ``smiles`` (None if it
     can't be computed -- bad SMILES, import failure -- so callers can decline to
     skip and just run it).
@@ -348,6 +382,7 @@ def dihedral_count(smiles: str) -> Optional[int]:
     """
     try:
         from rdkit import Chem
+
         from bouquet.setup import detect_dihedrals
     except ImportError:
         return None
@@ -358,7 +393,7 @@ def dihedral_count(smiles: str) -> Optional[int]:
     return len(detect_dihedrals(Chem.AddHs(mol)))
 
 
-def max_dihedral_skip(max_dihedrals: Optional[int]):
+def max_dihedral_skip(max_dihedrals: int | None):
     """Build a ``mol_skip_fn`` (for ``run_sweep``) dropping molecules with more
     than ``max_dihedrals`` rotatable dihedrals; returns None when the cap is None
     (skip nothing). A molecule whose count can't be determined is kept and run.
@@ -378,7 +413,7 @@ def max_dihedral_skip(max_dihedrals: Optional[int]):
     return skip
 
 
-def _flag_int(extra_args: List[str], flag: str) -> Optional[int]:
+def _flag_int(extra_args: list[str], flag: str) -> int | None:
     """The int value following ``flag`` in a CLI-arg list, or None if the flag is
     absent or its value can't be parsed."""
     if flag in extra_args:
@@ -389,7 +424,7 @@ def _flag_int(extra_args: List[str], flag: str) -> Optional[int]:
     return None
 
 
-def arm_gradient_steps(extra_args: List[str], budget: int) -> int:
+def arm_gradient_steps(extra_args: list[str], budget: int) -> int:
     """Number of BO steps this arm would run the *gradient-enhanced* GP for, given
     a molecule's BO ``budget``.
 
@@ -404,7 +439,7 @@ def arm_gradient_steps(extra_args: List[str], budget: int) -> int:
     return min(cap, budget) if cap and cap > 0 else budget
 
 
-def arm_freezes_hypers(extra_args: List[str]) -> bool:
+def arm_freezes_hypers(extra_args: list[str]) -> bool:
     """True if the gradient arm uses the freeze schedule, so its whole-run gradient
     GP is tractable and the predictive skip should leave it in.
 
@@ -415,9 +450,7 @@ def arm_freezes_hypers(extra_args: List[str]) -> bool:
     return _flag_int(extra_args, "--grad-refit-dense-until") != 0
 
 
-def load_molecules(
-    input_path: Path, smiles_col: str, name_col: str
-) -> List[Tuple[str, str]]:
+def load_molecules(input_path: Path, smiles_col: str, name_col: str) -> list[tuple[str, str]]:
     """Load (smiles, name) pairs from a CSV/TSV with or without a header."""
     with open(input_path, newline="") as f:
         sample = f.read()
@@ -452,9 +485,7 @@ def load_done_keys(output_path: Path) -> set:
     return done
 
 
-def drop_failed(
-    output_path: Path, traj_path: Path, cert_path: Optional[Path] = None
-) -> set:
+def drop_failed(output_path: Path, traj_path: Path, cert_path: Path | None = None) -> set:
     """Remove every failed (``success != 1``) trial from the summary CSV and purge
     its rows from the trajectory CSV (and certificate CSV, if given). Returns the
     set of removed (config, name, seed) keys so a ``--resume`` afterwards re-runs
@@ -469,14 +500,12 @@ def drop_failed(
     with open(output_path, newline="") as f:
         rows = list(csv.DictReader(f))
     failed = {
-        (r["config"], r["name"], str(r["seed"]))
-        for r in rows if str(r.get("success")) != "1"
+        (r["config"], r["name"], str(r["seed"])) for r in rows if str(r.get("success")) != "1"
     }
     if not failed:
         return failed
 
-    kept = [r for r in rows
-            if (r["config"], r["name"], str(r["seed"])) not in failed]
+    kept = [r for r in rows if (r["config"], r["name"], str(r["seed"])) not in failed]
     with open(output_path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDNAMES)
         w.writeheader()
@@ -485,8 +514,7 @@ def drop_failed(
     if traj_path.exists():
         with open(traj_path, newline="") as f:
             trows = list(csv.DictReader(f))
-        tkept = [r for r in trows
-                 if (r["config"], r["name"], str(r["seed"])) not in failed]
+        tkept = [r for r in trows if (r["config"], r["name"], str(r["seed"])) not in failed]
         if len(tkept) != len(trows):
             with open(traj_path, "w", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=TRAJ_FIELDNAMES)
@@ -500,8 +528,7 @@ def drop_failed(
             reader = csv.DictReader(f)
             cfields = reader.fieldnames
             crows = list(reader)
-        ckept = [r for r in crows
-                 if (r["config"], r["name"], str(r["seed"])) not in failed]
+        ckept = [r for r in crows if (r["config"], r["name"], str(r["seed"])) not in failed]
         if len(ckept) != len(crows):
             with open(cert_path, "w", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=cfields)
@@ -512,7 +539,7 @@ def drop_failed(
 
 def run_sweep(
     args: argparse.Namespace,
-    configurations: Dict[str, List[str]],
+    configurations: dict[str, list[str]],
     num_steps_fn=None,
     mol_skip_fn=None,
 ) -> None:
@@ -603,12 +630,17 @@ def run_sweep(
     # recorded trials, failures included.
     if getattr(args, "retry_failed", False):
         removed = drop_failed(args.output, traj_path, cert_path)
-        print(f"--retry-failed: removed {len(removed)} failed trial(s); they will be "
-              f"re-run, successful trials skipped.")
+        print(
+            f"--retry-failed: removed {len(removed)} failed trial(s); they will be "
+            f"re-run, successful trials skipped."
+        )
 
     # Build the full task list, then drop any already-done (resume).
-    done = load_done_keys(args.output) if (args.resume or
-                                           getattr(args, "retry_failed", False)) else set()
+    done = (
+        load_done_keys(args.output)
+        if (args.resume or getattr(args, "retry_failed", False))
+        else set()
+    )
     if not args.output.exists():
         with open(args.output, "w", newline="") as f:
             csv.DictWriter(f, fieldnames=FIELDNAMES).writeheader()
@@ -631,8 +663,10 @@ def run_sweep(
                 # appending in ITS layout (the extra keys are dropped by the
                 # extrasaction="ignore" writer below) rather than refusing to resume.
                 cert_fieldnames = legacy
-                print(f"{cert_path}: pre-diagnostics certificate header; resuming "
-                      "without the t_cert/t_prior/acq_* columns.")
+                print(
+                    f"{cert_path}: pre-diagnostics certificate header; resuming "
+                    "without the t_cert/t_prior/acq_* columns."
+                )
             elif existing_header != cert_fieldnames:
                 raise SystemExit(
                     f"{cert_path} header does not match the current certificate schema "
@@ -645,7 +679,7 @@ def run_sweep(
     # molecules run for hours and time out). Estimated from dihedral count up front
     # so we never pay the wall-clock to discover it. 0 disables.
     skip_thresh = getattr(args, "skip_grad_above_steps", 0) or 0
-    budget_cache: Dict[str, Optional[int]] = {}
+    budget_cache: dict[str, int | None] = {}
     skipped = []
 
     def predicted_skip(config: str, smiles: str, name: str) -> bool:
@@ -668,9 +702,9 @@ def run_sweep(
         return False
 
     # Per-molecule budget override (e.g. the ceiling C(d)); cached per smiles.
-    num_steps_cache: Dict[str, Optional[int]] = {}
+    num_steps_cache: dict[str, int | None] = {}
 
-    def steps_for(smiles: str) -> Optional[int]:
+    def steps_for(smiles: str) -> int | None:
         if num_steps_fn is None:
             return None
         if smiles not in num_steps_cache:
@@ -680,7 +714,7 @@ def run_sweep(
     # Molecule-level skip (e.g. d above a cap): drop the molecule for all configs
     # and seeds before the run. Cached by name so the predicate runs once each.
     mol_skipped = []
-    skip_cache: Dict[str, bool] = {}
+    skip_cache: dict[str, bool] = {}
 
     def mol_skip(smiles: str, name: str) -> bool:
         if mol_skip_fn is None:
@@ -702,20 +736,21 @@ def run_sweep(
                 tasks.append((config, smiles, name, seed, steps_for(smiles)))
 
     if mol_skipped:
-        print(f"Skipped {len(mol_skipped)} molecule(s) via mol_skip_fn "
-              f"(e.g. above the dihedral cap).")
+        print(
+            f"Skipped {len(mol_skipped)} molecule(s) via mol_skip_fn (e.g. above the dihedral cap)."
+        )
 
     if skipped:
-        print(f"\nPredictively skipped {len(skipped)} (config, molecule) cell(s) "
-              f"with > {skip_thresh} gradient-GP steps (all seeds each):")
+        print(
+            f"\nPredictively skipped {len(skipped)} (config, molecule) cell(s) "
+            f"with > {skip_thresh} gradient-GP steps (all seeds each):"
+        )
         for config, name, gsteps, budget in skipped:
-            print(f"  SKIP {config:<16} {name:<20} "
-                  f"({gsteps} grad steps of {budget}-step budget)")
+            print(f"  SKIP {config:<16} {name:<20} ({gsteps} grad steps of {budget}-step budget)")
         print()
 
     total = len(tasks)
-    print(f"{total} trials to run ({len(done)} already done)"
-          f"{' [DRY RUN]' if args.dry_run else ''}")
+    print(f"{total} trials to run ({len(done)} already done){' [DRY RUN]' if args.dry_run else ''}")
     if args.dry_run or total == 0:
         return
 
@@ -728,27 +763,38 @@ def run_sweep(
     # Failed-trial logs land in <output stem>_failed/ by default; --no-fail-logs off.
     fail_log_dir = None
     if not getattr(args, "no_fail_logs", False):
-        fail_log_dir = args.fail_log_dir or args.output.with_name(
-            f"{args.output.stem}_failed"
-        )
+        fail_log_dir = args.fail_log_dir or args.output.with_name(f"{args.output.stem}_failed")
 
     # Pin BLAS threads to 1 for bit-reproducible runs (real common-random-number
     # pairing) at the cost of speed. On by default; --no-single-thread opts out.
     env = single_thread_env() if getattr(args, "single_thread", True) else None
     if env is not None:
-        print("Single-threaded (OMP/MKL/OPENBLAS=1): runs are seed-reproducible for "
-              "clean paired comparison. Pass --no-single-thread for raw speed.")
+        print(
+            "Single-threaded (OMP/MKL/OPENBLAS=1): runs are seed-reproducible for "
+            "clean paired comparison. Pass --no-single-thread for raw speed."
+        )
     else:
-        print("WARNING: --no-single-thread: multi-threaded BLAS is non-deterministic; "
-              "the paired comparison carries a ~0.02 eV run-to-run noise floor.")
+        print(
+            "WARNING: --no-single-thread: multi-threaded BLAS is non-deterministic; "
+            "the paired comparison carries a ~0.02 eV run-to-run noise floor."
+        )
 
     def submit(task):
         config, smiles, name, seed, num_steps = task
         return run_one(
-            config, configurations[config], smiles, name, seed,
-            args.energy, args.optimizer, timeout=timeout, fail_log_dir=fail_log_dir,
-            env=env, num_steps=num_steps,
-            cert_dir=cert_dir if cert_enabled else None, cert_betas=cert_betas,
+            config,
+            configurations[config],
+            smiles,
+            name,
+            seed,
+            args.energy,
+            args.optimizer,
+            timeout=timeout,
+            fail_log_dir=fail_log_dir,
+            env=env,
+            num_steps=num_steps,
+            cert_dir=cert_dir if cert_enabled else None,
+            cert_betas=cert_betas,
             geom_dir=geom_dir,
         )
 
@@ -762,8 +808,9 @@ def run_sweep(
             except Exception as e:  # keep the sweep alive on a single failure
                 config, smiles, name, seed, _ = task
                 row = {f: "" for f in FIELDNAMES}
-                row.update({"config": config, "name": name, "smiles": smiles,
-                            "seed": seed, "success": 0})
+                row.update(
+                    {"config": config, "name": name, "smiles": smiles, "seed": seed, "success": 0}
+                )
                 traj_rows = []
                 cert_rows = []
                 print(f"  ERROR {config}/{name}/{seed}: {e}")
@@ -783,8 +830,10 @@ def run_sweep(
             e = row.get("e_e0_unconstrained", "")
             bs = row.get("best_step", "")
             tag = "" if row.get("success") else "  FAILED (crash/timeout)"
-            print(f"[{n}/{total}] {row['config']:<16} {row['name']:<16} "
-                  f"seed={row['seed']:<7} best_step={bs} E-E0={e}{tag}")
+            print(
+                f"[{n}/{total}] {row['config']:<16} {row['name']:<16} "
+                f"seed={row['seed']:<7} best_step={bs} E-E0={e}{tag}"
+            )
 
     prog = Path(sys.argv[0]).name
     print(f"\nDone in {time.time() - t0:.0f}s. Wrote {args.output} and {traj_path}")
@@ -835,17 +884,22 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
     df["physical"] = df["e_e0_unconstrained"].abs() <= args.max_abs_e
     n_out = int((~df["physical"]).sum())
     if n_out:
-        print(f"\n=== Outliers (|E-E0| > {args.max_abs_e} eV; excluded from energy "
-              f"stats): {n_out} of {len(df)} trials ===")
+        print(
+            f"\n=== Outliers (|E-E0| > {args.max_abs_e} eV; excluded from energy "
+            f"stats): {n_out} of {len(df)} trials ==="
+        )
         print(df.loc[~df["physical"], "config"].value_counts().to_string())
         worst = df.nsmallest(min(10, n_out), "e_e0_unconstrained")
         print("worst trials (likely broken geometries -- check solutions/):")
-        print(worst[["config", "name", "seed", "best_step",
-                     "e_e0_unconstrained"]].to_string(index=False))
+        print(
+            worst[["config", "name", "seed", "best_step", "e_e0_unconstrained"]].to_string(
+                index=False
+            )
+        )
 
-    df["improved_init"] = df["e_e0_unconstrained"] < -tol   # better than start geom
-    df["bo_improved"] = df["best_step"] > 1                  # BO beat the first guess
-    df["stuck_step1"] = df["best_step"] == 1                 # best came from step 1
+    df["improved_init"] = df["e_e0_unconstrained"] < -tol  # better than start geom
+    df["bo_improved"] = df["best_step"] > 1  # BO beat the first guess
+    df["stuck_step1"] = df["best_step"] == 1  # best came from step 1
 
     # Step/trapping summary over ALL successful trials (energy magnitude irrelevant).
     print("\n=== Per-config step/trapping summary (all successful trials) ===")
@@ -879,8 +933,10 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
     common = set(counts[counts == n_cfg].index)
     dropped = sorted(set(best["name"]) - common)
     best = best[best["name"].isin(common)]
-    print(f"\n=== Best-of-seeds per molecule (common set: {len(common)} molecules "
-          f"present in all {n_cfg} configs) ===")
+    print(
+        f"\n=== Best-of-seeds per molecule (common set: {len(common)} molecules "
+        f"present in all {n_cfg} configs) ==="
+    )
     if dropped:
         print(f"dropped (missing/all-broken in some config): {', '.join(dropped)}")
     per_mol = best.groupby("config").agg(
@@ -904,12 +960,8 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
 
     # One column per arm; rows are (name, seed). dropna keeps only pairs where both
     # arms ran and were physical for that exact seed.
-    wide = dfp.pivot_table(
-        index=["name", "seed"], columns="config", values="e_e0_unconstrained"
-    )
-    ndih = (
-        dfp.dropna(subset=["num_dihedrals"]).groupby("name")["num_dihedrals"].median()
-    )
+    wide = dfp.pivot_table(index=["name", "seed"], columns="config", values="e_e0_unconstrained")
+    ndih = dfp.dropna(subset=["num_dihedrals"]).groupby("name")["num_dihedrals"].median()
 
     def paired_deltas(config: str) -> "pd.DataFrame":
         """Per-(name, seed) delta = baseline - config (>0 => config lower/better)."""
@@ -920,8 +972,9 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
         d["num_dihedrals"] = d["name"].map(ndih)
         return d
 
-    print(f"\n=== Paired vs '{baseline}', paired by (molecule, seed) "
-          f"(win = lower by > {tol} eV) ===")
+    print(
+        f"\n=== Paired vs '{baseline}', paired by (molecule, seed) (win = lower by > {tol} eV) ==="
+    )
     rows = []
     deltas_by_config = {}
     for config in sorted(c for c in wide.columns if c != baseline):
@@ -932,21 +985,25 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
         # several seeds of one molecule are correlated, so testing every pair would
         # pseudo-replicate. CRN keeps each molecule's mean delta low-variance.
         per_mol = d.groupby("name")["delta"].mean()
-        rows.append({
-            "config": config,
-            "n_pairs": len(delta),
-            "n_mols": int(per_mol.size),
-            "wins": int((delta > tol).sum()),
-            "ties": int((delta.abs() <= tol).sum()),
-            "losses": int((delta < -tol).sum()),
-            "median_gain_eV": float(delta.median()) if len(delta) else float("nan"),
-            "mean_gain_eV": float(delta.mean()) if len(delta) else float("nan"),
-            "wilcoxon_p_permol": _wilcoxon_p(per_mol.to_numpy()),
-        })
+        rows.append(
+            {
+                "config": config,
+                "n_pairs": len(delta),
+                "n_mols": int(per_mol.size),
+                "wins": int((delta > tol).sum()),
+                "ties": int((delta.abs() <= tol).sum()),
+                "losses": int((delta < -tol).sum()),
+                "median_gain_eV": float(delta.median()) if len(delta) else float("nan"),
+                "mean_gain_eV": float(delta.mean()) if len(delta) else float("nan"),
+                "wilcoxon_p_permol": _wilcoxon_p(per_mol.to_numpy()),
+            }
+        )
     print(pd.DataFrame(rows).round(4).to_string(index=False))
-    print("(wins/ties/losses count all (molecule, seed) pairs; wilcoxon_p_permol "
-          "tests the per-molecule mean paired Δ vs 0 with n=molecules. "
-          "p > ~0.05 => not distinguishable from noise.)")
+    print(
+        "(wins/ties/losses count all (molecule, seed) pairs; wilcoxon_p_permol "
+        "tests the per-molecule mean paired Δ vs 0 with n=molecules. "
+        "p > ~0.05 => not distinguishable from noise.)"
+    )
 
     # Stratify the per-(molecule, seed) paired gain by a molecule-level covariate and
     # report a per-config Spearman rho(gain, covariate): positive => the config helps more
@@ -979,41 +1036,43 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
             print(f"  {config:<24} rho={rho:+.3f}  p={p:.3f}  (n={len(g)})")
 
     strat_dfs = [d.assign(config=c) for c, d in deltas_by_config.items() if not d.empty]
-    strat = (
-        pd.concat(strat_dfs, ignore_index=True)
-        if strat_dfs else pd.DataFrame()
-    )
+    strat = pd.concat(strat_dfs, ignore_index=True) if strat_dfs else pd.DataFrame()
     if not strat.empty:
-        _strat_rho(strat, "num_dihedrals",
-                   [float(x) for x in args.dihedral_bins.split(",")],
-                   "positive => the config helps more on larger molecules")
+        _strat_rho(
+            strat,
+            "num_dihedrals",
+            [float(x) for x in args.dihedral_bins.split(",")],
+            "positive => the config helps more on larger molecules",
+        )
         # max_spec (repeat structure) from the optional suitability manifest.
         if getattr(args, "suitability", None) is not None:
             man = (
-                pd.read_csv(args.suitability)
-                .drop_duplicates("name").set_index("name")["max_spec"]
+                pd.read_csv(args.suitability).drop_duplicates("name").set_index("name")["max_spec"]
             )
-            _strat_rho(strat.assign(max_spec=strat["name"].map(man)), "max_spec",
-                       [float(x) for x in args.maxspec_bins.split(",")],
-                       "positive => the config helps more where there is real repeat structure")
+            _strat_rho(
+                strat.assign(max_spec=strat["name"].map(man)),
+                "max_spec",
+                [float(x) for x in args.maxspec_bins.split(",")],
+                "positive => the config helps more where there is real repeat structure",
+            )
 
     # Noise floor: how much does a single molecule's best E-E0 move between seeds?
     # If this dwarfs the config gains above, the comparison is seed-noise-limited and
     # needs more molecules/seeds rather than more tuning.
-    seed_spread = (
-        dfp.groupby(["config", "name"])["e_e0_unconstrained"].std().dropna()
-    )
+    seed_spread = dfp.groupby(["config", "name"])["e_e0_unconstrained"].std().dropna()
     if len(seed_spread):
-        print(f"\nNoise floor: median seed-to-seed std of best E-E0 = "
-              f"{seed_spread.median():.4f} eV "
-              f"(compare to |median_gain_eV| above).")
+        print(
+            f"\nNoise floor: median seed-to-seed std of best E-E0 = "
+            f"{seed_spread.median():.4f} eV "
+            f"(compare to |median_gain_eV| above)."
+        )
 
     if args.summary_out:
         per_trial.to_csv(args.summary_out)
         print(f"\nWrote per-config summary to {args.summary_out}")
 
 
-def _config_order(present, baseline: str) -> List[str]:
+def _config_order(present, baseline: str) -> list[str]:
     """Baseline first, then the remaining configs sorted alphabetically."""
     others = sorted(c for c in present if c != baseline)
     return ([baseline] if baseline in present else []) + others
@@ -1039,8 +1098,7 @@ def trajectory(args: argparse.Namespace, baseline: str) -> None:
     baseline = getattr(args, "baseline", None) or baseline
     trial_keys = ["config", "name", "seed"]
     df = pd.read_csv(args.input)
-    for c in ["eval_index", "e_e0", "best_so_far", "n_search_evals",
-              "num_dihedrals", "seed"]:
+    for c in ["eval_index", "e_e0", "best_so_far", "n_search_evals", "num_dihedrals", "seed"]:
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df = df[df["n_search_evals"] > 0].copy()
     if df.empty:
@@ -1054,8 +1112,10 @@ def trajectory(args: argparse.Namespace, baseline: str) -> None:
     final_best = df.sort_values("eval_index").groupby(trial_keys)["best_so_far"].last()
     bad = set(final_best[final_best < -args.max_abs_e].index)
     if bad:
-        print(f"Dropping {len(bad)} broken trial(s) (final best_so_far < "
-              f"-{args.max_abs_e} eV): {', '.join(sorted({n for _, n, _ in bad}))}")
+        print(
+            f"Dropping {len(bad)} broken trial(s) (final best_so_far < "
+            f"-{args.max_abs_e} eV): {', '.join(sorted({n for _, n, _ in bad}))}"
+        )
         df = df[~df.set_index(trial_keys).index.isin(bad)].copy()
 
     checkpoints = [float(x) for x in args.checkpoints.split(",")]
@@ -1070,29 +1130,30 @@ def trajectory(args: argparse.Namespace, baseline: str) -> None:
     rows = []
     for (cfg, name, seed), g in df.groupby(trial_keys):
         for f, v in zip(checkpoints, interp_trial(g, checkpoints)):
-            rows.append({"config": cfg, "name": name, "seed": seed,
-                         "frac": f, "best_so_far": v})
+            rows.append({"config": cfg, "name": name, "seed": seed, "frac": f, "best_so_far": v})
     chk = pd.DataFrame(rows)
 
     # Per-molecule reference = lowest energy seen by ANY arm/seed (common target).
     best_known = df.groupby("name")["best_so_far"].min()  # most negative
     chk["captured"] = chk.apply(
-        lambda r: r["best_so_far"] / best_known[r["name"]]
-        if best_known[r["name"]] < 0 else np.nan, axis=1
+        lambda r: r["best_so_far"] / best_known[r["name"]] if best_known[r["name"]] < 0 else np.nan,
+        axis=1,
     )
 
     tol = args.tol
-    print(f"\n=== Anytime performance vs budget fraction "
-          f"({len(best_known)} molecules, paired by (molecule, seed) vs '{baseline}') ===")
-    print("E = median best_so_far over trials; cap = median captured = "
-          "best_so_far / best_known (1.00 = matches the best conformer found by "
-          "any arm/seed); paired Δ = baseline - cfg (>0 => cfg lower/better); "
-          "p = two-sided Wilcoxon signed-rank on per-molecule mean Δ.")
+    print(
+        f"\n=== Anytime performance vs budget fraction "
+        f"({len(best_known)} molecules, paired by (molecule, seed) vs '{baseline}') ==="
+    )
+    print(
+        "E = median best_so_far over trials; cap = median captured = "
+        "best_so_far / best_known (1.00 = matches the best conformer found by "
+        "any arm/seed); paired Δ = baseline - cfg (>0 => cfg lower/better); "
+        "p = two-sided Wilcoxon signed-rank on per-molecule mean Δ."
+    )
     for f in checkpoints:
         sub = chk[chk["frac"] == f]
-        base_pairs = (
-            sub[sub["config"] == baseline].set_index(["name", "seed"])["best_so_far"]
-        )
+        base_pairs = sub[sub["config"] == baseline].set_index(["name", "seed"])["best_so_far"]
         print(f"  budget {f * 100:4.0f}%:")
         for cfg in configs:
             g = sub[sub["config"] == cfg]
@@ -1106,8 +1167,10 @@ def trajectory(args: argparse.Namespace, baseline: str) -> None:
                 d = (base_pairs - cur).dropna()  # >0 => cfg lower (better)
                 tag = f"  vs {baseline}: {_paired_summary(d, tol)}"
             print(f"      {cfg:<24} E={med_e:+.4f} cap={med_cap:.2f}{tag}")
-    print("(a config should lead the baseline at low budget if it helps; parity at "
-          "100% is expected -- full budget tends to converge.)")
+    print(
+        "(a config should lead the baseline at low budget if it helps; parity at "
+        "100% is expected -- full budget tends to converge.)"
+    )
 
     # Threshold-free integrated anytime metric: per-trial mean best_so_far over
     # frac in [0, 1] (area under best-so-far curve; lower is faster/better).
@@ -1120,8 +1183,10 @@ def trajectory(args: argparse.Namespace, baseline: str) -> None:
     auc_df = pd.DataFrame(auc_rows)
     base_auc = auc_df[auc_df["config"] == baseline].set_index(["name", "seed"])["auc_eV"]
     if not base_auc.empty:
-        print(f"\n=== Integrated anytime AUC (mean best_so_far over budget [0, 1], "
-              f"paired vs '{baseline}') ===")
+        print(
+            f"\n=== Integrated anytime AUC (mean best_so_far over budget [0, 1], "
+            f"paired vs '{baseline}') ==="
+        )
         for cfg in configs:
             g = auc_df[auc_df["config"] == cfg]
             if g.empty:
@@ -1132,8 +1197,10 @@ def trajectory(args: argparse.Namespace, baseline: str) -> None:
                 continue
             cur = g.set_index(["name", "seed"])["auc_eV"]
             d = (base_auc - cur).dropna()  # >0 => cfg lower/faster on average
-            print(f"      {cfg:<24} medAUC={med_auc:+.4f} eV  vs {baseline}: "
-                  f"{_paired_summary(d, tol, with_mean=True)}")
+            print(
+                f"      {cfg:<24} medAUC={med_auc:+.4f} eV  vs {baseline}: "
+                f"{_paired_summary(d, tol, with_mean=True)}"
+            )
 
     if not args.no_plot:
         _plot_trajectories(df, best_known, configs, baseline, args.plot_dir)
@@ -1159,8 +1226,7 @@ def _paired_summary(d, tol: float, with_mean: bool = False) -> str:
     if with_mean:
         mean_g = float(d.mean()) if len(d) else float("nan")
         mean_str = f" meanΔ={mean_g:+.4f}"
-    return (f"+{w}/={t}/-{ls} medΔ={med_g:+.4f}{mean_str} "
-            f"p={p_str} (n={len(d)}, m={len(per_mol)})")
+    return f"+{w}/={t}/-{ls} medΔ={med_g:+.4f}{mean_str} p={p_str} (n={len(d)}, m={len(per_mol)})"
 
 
 def _plot_trajectories(df, best_known, configs, baseline, plot_dir) -> None:
@@ -1169,6 +1235,7 @@ def _plot_trajectories(df, best_known, configs, baseline, plot_dir) -> None:
 
     try:
         import matplotlib
+
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
     except ImportError:
@@ -1242,10 +1309,10 @@ def _plot_trajectories(df, best_known, configs, baseline, plot_dir) -> None:
             )
             n_seeds = g["seed"].nunique()
             ls = "--" if cfg == baseline else "-"
-            ax.plot(stats.index, stats["med"], color=colors[cfg], ls=ls,
-                    label=f"{cfg} (n={n_seeds})")
-            ax.fill_between(stats.index, stats["lo"], stats["hi"],
-                            color=colors[cfg], alpha=0.15)
+            ax.plot(
+                stats.index, stats["med"], color=colors[cfg], ls=ls, label=f"{cfg} (n={n_seeds})"
+            )
+            ax.fill_between(stats.index, stats["lo"], stats["hi"], color=colors[cfg], alpha=0.15)
             drew = True
         if not drew:
             plt.close(fig)
@@ -1266,19 +1333,25 @@ def _plot_trajectories(df, best_known, configs, baseline, plot_dir) -> None:
 # ---------------------------------------------------------------------------
 
 
-def add_run_args(parser, config_names, priors_default=PRIORS_FILE_DEFAULT,
-                 gradients_default=None) -> None:
+def add_run_args(
+    parser, config_names, priors_default=PRIORS_FILE_DEFAULT, gradients_default=None
+) -> None:
     """Shared 'run' arguments. ``gradients_default``: if not None, add a
     --use-gradients/--no-use-gradients flag with that default; when set, every arm
     gets --use-gradients appended (single-surface check enforced). Sweeps that vary
     gradients per-arm (sweep_gradient) leave it None and manage their own arms."""
     parser.add_argument("--input", required=True, type=Path, help="CSV with smiles,name")
     parser.add_argument("--output", required=True, type=Path, help="Tidy output CSV")
-    parser.add_argument("--traj-output", type=Path, default=None,
-                        help="Per-evaluation trajectory CSV (default: <output>_traj.csv)")
+    parser.add_argument(
+        "--traj-output",
+        type=Path,
+        default=None,
+        help="Per-evaluation trajectory CSV (default: <output>_traj.csv)",
+    )
     parser.add_argument("--seeds", default="1234,12345,3141,314159,42")
-    parser.add_argument("--configs", default=None,
-                        help=f"Comma-separated subset of: {', '.join(config_names)}")
+    parser.add_argument(
+        "--configs", default=None, help=f"Comma-separated subset of: {', '.join(config_names)}"
+    )
     parser.add_argument("--priors-file", default=priors_default)
     # Default both methods to gfnff: it is fast and, being a single surface, satisfies
     # the gradient single-surface requirement (energy == optimizer under --relax), so
@@ -1288,75 +1361,120 @@ def add_run_args(parser, config_names, priors_default=PRIORS_FILE_DEFAULT,
     parser.add_argument("--smiles-column", default="smiles")
     parser.add_argument("--name-column", default="name")
     parser.add_argument("--workers", "-w", type=int, default=1)
-    parser.add_argument("--timeout", type=float, default=1800.0,
-                        help="Per-trial wall-clock limit in seconds; a trial that "
-                        "exceeds it is killed and recorded as a failure (some large, "
-                        "flexible molecules never converge). 0 disables (default 1800).")
-    parser.add_argument("--resume", action="store_true",
-                        help="Skip (config, molecule, seed) trials already in the "
-                        "output CSV, successes and failures alike")
-    parser.add_argument("--retry-failed", action="store_true",
-                        help="Re-run only the trials previously recorded as failures: "
-                        "drop their rows from the summary + trajectory CSVs, then "
-                        "resume (successful trials are still skipped). Use after a "
-                        "sweep where some trials timed out or crashed.")
-    parser.add_argument("--fail-log-dir", type=Path, default=None,
-                        help="Directory for captured logs of FAILED trials "
-                        "(default: <output stem>_failed/). One file per trial; "
-                        "returncode 124 means it hit --timeout.")
-    parser.add_argument("--no-fail-logs", action="store_true",
-                        help="Do not save logs for failed trials")
-    parser.add_argument("--single-thread", action=argparse.BooleanOptionalAction,
-                        default=True,
-                        help="Pin BLAS/OpenMP to 1 thread per trial so each run is "
-                        "bit-reproducible from its seed (DEFAULT: on). Multi-threaded "
-                        "BLAS is non-deterministic and the chaotic BO search amplifies "
-                        "it (~0.02 eV run-to-run), which breaks the paired (CRN) "
-                        "comparison and inflates the noise floor. Pass "
-                        "--no-single-thread for raw speed when reproducibility isn't "
-                        "needed; recover throughput with more --workers.")
-    parser.add_argument("--skip-grad-above-steps", type=int, default=0,
-                        help="Predictively skip any --use-gradients arm whose "
-                        "gradient-GP phase would run more than this many BO steps "
-                        "for a molecule (estimated from its dihedral count and the "
-                        "--auto budget), instead of grinding to a timeout. The "
-                        "gradient GP's per-step cost grows steeply, so large "
-                        "molecules can run for hours. A --gradient-steps N cap "
-                        "counts only N, so capped arms (e.g. gradhybrid) stay in. "
-                        "0 (default) disables.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=1800.0,
+        help="Per-trial wall-clock limit in seconds; a trial that "
+        "exceeds it is killed and recorded as a failure (some large, "
+        "flexible molecules never converge). 0 disables (default 1800).",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip (config, molecule, seed) trials already in the "
+        "output CSV, successes and failures alike",
+    )
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="Re-run only the trials previously recorded as failures: "
+        "drop their rows from the summary + trajectory CSVs, then "
+        "resume (successful trials are still skipped). Use after a "
+        "sweep where some trials timed out or crashed.",
+    )
+    parser.add_argument(
+        "--fail-log-dir",
+        type=Path,
+        default=None,
+        help="Directory for captured logs of FAILED trials "
+        "(default: <output stem>_failed/). One file per trial; "
+        "returncode 124 means it hit --timeout.",
+    )
+    parser.add_argument(
+        "--no-fail-logs", action="store_true", help="Do not save logs for failed trials"
+    )
+    parser.add_argument(
+        "--single-thread",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Pin BLAS/OpenMP to 1 thread per trial so each run is "
+        "bit-reproducible from its seed (DEFAULT: on). Multi-threaded "
+        "BLAS is non-deterministic and the chaotic BO search amplifies "
+        "it (~0.02 eV run-to-run), which breaks the paired (CRN) "
+        "comparison and inflates the noise floor. Pass "
+        "--no-single-thread for raw speed when reproducibility isn't "
+        "needed; recover throughput with more --workers.",
+    )
+    parser.add_argument(
+        "--skip-grad-above-steps",
+        type=int,
+        default=0,
+        help="Predictively skip any --use-gradients arm whose "
+        "gradient-GP phase would run more than this many BO steps "
+        "for a molecule (estimated from its dihedral count and the "
+        "--auto budget), instead of grinding to a timeout. The "
+        "gradient GP's per-step cost grows steeply, so large "
+        "molecules can run for hours. A --gradient-steps N cap "
+        "counts only N, so capped arms (e.g. gradhybrid) stay in. "
+        "0 (default) disables.",
+    )
     if gradients_default is not None:
-        parser.add_argument("--use-gradients", action=argparse.BooleanOptionalAction,
-                            default=gradients_default,
-                            help="Append --use-gradients to every arm (gradient-enhanced "
-                            f"GP; freeze schedule by bouquet default). Default: "
-                            f"{'on' if gradients_default else 'off'}. Requires "
-                            "--energy == --optimizer (single surface); --no-use-gradients "
-                            "runs the value-only GP everywhere.")
-    parser.add_argument("--certificate", action="store_true",
-                        help="Log the per-BO-step stopping-rule certificate "
-                        "(mu_min/alpha_max/lb-grid + e_eval/e_best/n_calls/wall_s) "
-                        "for every trial and aggregate it into a master CSV "
-                        "(--certificate-output). Used by the stopping-rule "
-                        "calibration benchmark.")
-    parser.add_argument("--certificate-betas", default=None,
-                        help="Comma-separated beta grid for the certificate lower "
-                        "bound (default: bouquet's DEFAULT_CERTIFICATE_BETAS). One "
-                        "lb_b<beta> column is logged per value.")
-    parser.add_argument("--certificate-output", type=Path, default=None,
-                        help="Master certificate CSV (default <output stem>_cert.csv).")
-    parser.add_argument("--certificate-dir", type=Path, default=None,
-                        help="Directory for per-trial certificate CSVs "
-                        "(default <output stem>_certfiles/).")
-    parser.add_argument("--geometry", action="store_true",
-                        help="Also save, per trial, the geometry at each best-so-far "
-                        "improvement plus the final relaxed best (multi-frame XYZ "
-                        "under --geometry-dir), for the RMSD-identity / "
-                        "distinct-conformer analysis.")
-    parser.add_argument("--geometry-dir", type=Path, default=None,
-                        help="Directory for per-trial geometry XYZs "
-                        "(default <output stem>_geom/).")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Print the plan and trial count, then exit")
+        parser.add_argument(
+            "--use-gradients",
+            action=argparse.BooleanOptionalAction,
+            default=gradients_default,
+            help="Append --use-gradients to every arm (gradient-enhanced "
+            f"GP; freeze schedule by bouquet default). Default: "
+            f"{'on' if gradients_default else 'off'}. Requires "
+            "--energy == --optimizer (single surface); --no-use-gradients "
+            "runs the value-only GP everywhere.",
+        )
+    parser.add_argument(
+        "--certificate",
+        action="store_true",
+        help="Log the per-BO-step stopping-rule certificate "
+        "(mu_min/alpha_max/lb-grid + e_eval/e_best/n_calls/wall_s) "
+        "for every trial and aggregate it into a master CSV "
+        "(--certificate-output). Used by the stopping-rule "
+        "calibration benchmark.",
+    )
+    parser.add_argument(
+        "--certificate-betas",
+        default=None,
+        help="Comma-separated beta grid for the certificate lower "
+        "bound (default: bouquet's DEFAULT_CERTIFICATE_BETAS). One "
+        "lb_b<beta> column is logged per value.",
+    )
+    parser.add_argument(
+        "--certificate-output",
+        type=Path,
+        default=None,
+        help="Master certificate CSV (default <output stem>_cert.csv).",
+    )
+    parser.add_argument(
+        "--certificate-dir",
+        type=Path,
+        default=None,
+        help="Directory for per-trial certificate CSVs (default <output stem>_certfiles/).",
+    )
+    parser.add_argument(
+        "--geometry",
+        action="store_true",
+        help="Also save, per trial, the geometry at each best-so-far "
+        "improvement plus the final relaxed best (multi-frame XYZ "
+        "under --geometry-dir), for the RMSD-identity / "
+        "distinct-conformer analysis.",
+    )
+    parser.add_argument(
+        "--geometry-dir",
+        type=Path,
+        default=None,
+        help="Directory for per-trial geometry XYZs (default <output stem>_geom/).",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print the plan and trial count, then exit"
+    )
 
 
 def accept_multi_input(parser) -> None:
@@ -1392,53 +1510,91 @@ def concat_sweep_csvs(paths, drop_traj: bool = True) -> Path:
 
 def add_analyze_args(parser) -> None:
     parser.add_argument("input", type=Path, help="Tidy sweep CSV from 'run'")
-    parser.add_argument("--baseline", default=None,
-                        help="Override the baseline config label for paired comparisons")
-    parser.add_argument("--tol", type=float, default=1e-3,
-                        help="Energy tolerance (eV) for win/improvement (default 1e-3)")
-    parser.add_argument("--max-abs-e", type=float, default=5.0,
-                        help="Exclude trials with |E-E0| above this many eV from energy "
-                        "stats as broken geometries (default 5.0)")
-    parser.add_argument("--dihedral-bins", default="3,6",
-                        help="Comma-separated upper edges for num_dihedrals strata; "
-                        "'3,6' => bins (0,3], (3,6], (6,inf) (default '3,6')")
-    parser.add_argument("--suitability", type=Path, default=None,
-                        help="Optional manifest CSV (name,max_spec,...) from "
-                        "scripts/cat_suitability.py. When given, the paired gain is also "
-                        "stratified by max_spec (repeat structure) with a parallel "
-                        "Spearman rho(gain, max_spec) per config -- the axis that "
-                        "predicts the category move's win (vs raw num_dihedrals).")
-    parser.add_argument("--maxspec-bins", default="4,7",
-                        help="Comma-separated upper edges for max_spec strata (with "
-                        "--suitability); '4,7' => (0,4], (4,7], (7,inf) (default '4,7')")
-    parser.add_argument("--summary-out", type=Path, default=None,
-                        help="Optional path to write the per-config summary CSV")
+    parser.add_argument(
+        "--baseline", default=None, help="Override the baseline config label for paired comparisons"
+    )
+    parser.add_argument(
+        "--tol",
+        type=float,
+        default=1e-3,
+        help="Energy tolerance (eV) for win/improvement (default 1e-3)",
+    )
+    parser.add_argument(
+        "--max-abs-e",
+        type=float,
+        default=5.0,
+        help="Exclude trials with |E-E0| above this many eV from energy "
+        "stats as broken geometries (default 5.0)",
+    )
+    parser.add_argument(
+        "--dihedral-bins",
+        default="3,6",
+        help="Comma-separated upper edges for num_dihedrals strata; "
+        "'3,6' => bins (0,3], (3,6], (6,inf) (default '3,6')",
+    )
+    parser.add_argument(
+        "--suitability",
+        type=Path,
+        default=None,
+        help="Optional manifest CSV (name,max_spec,...) from "
+        "scripts/cat_suitability.py. When given, the paired gain is also "
+        "stratified by max_spec (repeat structure) with a parallel "
+        "Spearman rho(gain, max_spec) per config -- the axis that "
+        "predicts the category move's win (vs raw num_dihedrals).",
+    )
+    parser.add_argument(
+        "--maxspec-bins",
+        default="4,7",
+        help="Comma-separated upper edges for max_spec strata (with "
+        "--suitability); '4,7' => (0,4], (4,7], (7,inf) (default '4,7')",
+    )
+    parser.add_argument(
+        "--summary-out",
+        type=Path,
+        default=None,
+        help="Optional path to write the per-config summary CSV",
+    )
 
 
 def add_traj_args(parser) -> None:
     parser.add_argument("input", type=Path, help="Trajectory CSV from 'run' (..._traj.csv)")
-    parser.add_argument("--baseline", default=None,
-                        help="Override the baseline config label for paired comparisons")
-    parser.add_argument("--tol", type=float, default=1e-3,
-                        help="Energy tolerance (eV) for a paired win (default 1e-3)")
-    parser.add_argument("--max-abs-e", type=float, default=5.0,
-                        help="Drop trials whose final best_so_far < -this (eV) as broken "
-                        "geometries (default 5.0)")
-    parser.add_argument("--checkpoints", default="0.25,0.5,0.75,1.0",
-                        help="Comma-separated budget fractions for the table "
-                        "(default '0.25,0.5,0.75,1.0')")
-    parser.add_argument("--plot-dir", type=Path, default=Path("."),
-                        help="Directory for output PDFs: traj_aggregate.pdf plus "
-                        "per_molecule/traj_<name>.pdf (default '.')")
-    parser.add_argument("--no-plot", action="store_true",
-                        help="Skip the PDFs; print the checkpoint table only")
+    parser.add_argument(
+        "--baseline", default=None, help="Override the baseline config label for paired comparisons"
+    )
+    parser.add_argument(
+        "--tol",
+        type=float,
+        default=1e-3,
+        help="Energy tolerance (eV) for a paired win (default 1e-3)",
+    )
+    parser.add_argument(
+        "--max-abs-e",
+        type=float,
+        default=5.0,
+        help="Drop trials whose final best_so_far < -this (eV) as broken geometries (default 5.0)",
+    )
+    parser.add_argument(
+        "--checkpoints",
+        default="0.25,0.5,0.75,1.0",
+        help="Comma-separated budget fractions for the table (default '0.25,0.5,0.75,1.0')",
+    )
+    parser.add_argument(
+        "--plot-dir",
+        type=Path,
+        default=Path("."),
+        help="Directory for output PDFs: traj_aggregate.pdf plus "
+        "per_molecule/traj_<name>.pdf (default '.')",
+    )
+    parser.add_argument(
+        "--no-plot", action="store_true", help="Skip the PDFs; print the checkpoint table only"
+    )
 
 
 def run_sweep_cli(
-    config_names: List[str],
-    build_configurations: Callable[[], Dict[str, List[str]]],
+    config_names: list[str],
+    build_configurations: Callable[[], dict[str, list[str]]],
     baseline_label: str,
-    description: Optional[str] = None,
+    description: str | None = None,
     single_surface: bool = False,
 ) -> None:
     """Full run/analyze/traj command-line front-end for a sweep script.
@@ -1454,6 +1610,7 @@ def run_sweep_cli(
             run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL,
                           description=__doc__, single_surface=True)
     """
+
     def _run(args: argparse.Namespace) -> None:
         if single_surface:
             require_single_surface(args.energy, args.optimizer)

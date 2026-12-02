@@ -15,8 +15,13 @@ from rdkit import Chem  # noqa: E402
 from rdkit.Chem import AllChem  # noqa: E402
 
 from bouquet.rings.harvest import (  # noqa: E402
-    cluster_ring_states, coarse_prefilter, harvest, rank_and_window, stereo_retained,
-    stereo_signature, topology_retained,
+    cluster_ring_states,
+    coarse_prefilter,
+    harvest,
+    rank_and_window,
+    stereo_retained,
+    stereo_signature,
+    topology_retained,
 )
 from bouquet.rings.systems import _kabsch_rmsd, perceive_ring_systems  # noqa: E402
 from bouquet.setup import mol_to_ase_atoms  # noqa: E402
@@ -24,7 +29,8 @@ from bouquet.setup import mol_to_ase_atoms  # noqa: E402
 
 def _embed(smiles, seed=1):
     mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
-    params = AllChem.ETKDGv3(); params.randomSeed = seed
+    params = AllChem.ETKDGv3()
+    params.randomSeed = seed
     AllChem.EmbedMolecule(mol, params)
     AllChem.MMFFOptimizeMolecule(mol)
     return mol
@@ -32,12 +38,14 @@ def _embed(smiles, seed=1):
 
 def _mirror(atoms):
     a = atoms.copy()
-    p = a.get_positions(); p[:, 0] *= -1
+    p = a.get_positions()
+    p[:, 0] *= -1
     a.set_positions(p)
     return a
 
 
 # --- atom stereo -----------------------------------------------------------------
+
 
 def test_stereo_retained_for_same_geometry():
     mol = _embed("N[C@@H]1CCC2(CCNC2)C1")
@@ -64,7 +72,8 @@ def test_atom_inversion_rejected():
 def test_second_conformer_same_stereo_is_retained():
     """A different conformer (same molecule/stereo) passes the filter."""
     mol = Chem.AddHs(Chem.MolFromSmiles("N[C@@H]1CCC2(CCNC2)C1"))
-    p = AllChem.ETKDGv3(); p.randomSeed = 7
+    p = AllChem.ETKDGv3()
+    p.randomSeed = 7
     cids = AllChem.EmbedMultipleConfs(mol, numConfs=5, params=p)
     AllChem.MMFFOptimizeMoleculeConfs(mol)
     ref = stereo_signature(mol, mol_to_ase_atoms(mol, cids[0]))
@@ -73,6 +82,7 @@ def test_second_conformer_same_stereo_is_retained():
 
 
 # --- bond stereo -----------------------------------------------------------------
+
 
 def test_bond_ez_retained_and_flip_rejected():
     """E reference: an E geometry passes, a Z geometry (same atom order) is rejected."""
@@ -88,12 +98,14 @@ def test_bond_ez_retained_and_flip_rejected():
 
 # --- topology --------------------------------------------------------------------
 
+
 def test_topology_retained_and_broken():
     mol = _embed("C1CCCCC1")
     atoms = mol_to_ase_atoms(mol, 0)
     assert topology_retained(mol, atoms)
     broken = atoms.copy()
-    p = broken.get_positions(); p[0] += np.array([6.0, 0.0, 0.0])  # yank an atom out
+    p = broken.get_positions()
+    p[0] += np.array([6.0, 0.0, 0.0])  # yank an atom out
     broken.set_positions(p)
     assert not topology_retained(mol, broken)
 
@@ -111,11 +123,11 @@ def test_topology_rejects_a_formed_bond():
 
 def test_quench_rejects_an_unconverged_run():
     """An LBFGS run that hits its step cap is not a minimum and must not be kept."""
+    from ase.build import molecule
     from ase.calculators.emt import EMT
 
     from bouquet.rings.harvest import quench
 
-    from ase.build import molecule
     atoms = molecule("CH4")
     atoms.rattle(0.2, seed=1)
     assert quench(atoms, EMT(), fmax=1e-6, steps=1) is None
@@ -125,9 +137,11 @@ def test_quench_rejects_an_unconverged_run():
 
 # --- ring-state clustering + ranking ---------------------------------------------
 
+
 def test_cluster_ring_states_labels_and_ranks():
     mol = Chem.AddHs(Chem.MolFromSmiles("CC1CCCCC1"))  # methylcyclohexane -> several states
-    p = AllChem.ETKDGv3(); p.randomSeed = 7
+    p = AllChem.ETKDGv3()
+    p.randomSeed = 7
     cids = AllChem.EmbedMultipleConfs(mol, numConfs=40, params=p)
     energies = [e for _, e in AllChem.MMFFOptimizeMoleculeConfs(mol)]
     systems = perceive_ring_systems(mol)
@@ -136,18 +150,18 @@ def test_cluster_ring_states_labels_and_ranks():
     clusters = cluster_ring_states(entries, systems, tol=0.30)
     assert len(clusters) >= 2
     sid = systems[0].id
-    for atoms, energy, ring_state, size in clusters:
-        assert sid in ring_state                 # per-system state label present
+    for _atoms, _energy, ring_state, _size in clusters:
+        assert sid in ring_state  # per-system state label present
         assert isinstance(ring_state[sid], int)
 
     seeds = rank_and_window(clusters, temperature=298.15, energy_window_kcal=12.0)
     assert seeds
     assert seeds[0].rel_energy_kcal == pytest.approx(0.0, abs=1e-9)  # sorted, min first
-    assert abs(sum(s.weight for s in seeds) - 1.0) < 1e-9            # Boltzmann normalised
-
+    assert abs(sum(s.weight for s in seeds) - 1.0) < 1e-9  # Boltzmann normalised
 
 
 # --- coarse pre-dedup: tolerance is correctness, budget is cost -------------------
+
 
 def test_coarse_tol_stays_below_fine_tol():
     """The pre-filter may only discard what the classifier would certainly merge.
@@ -158,6 +172,7 @@ def test_coarse_tol_stays_below_fine_tol():
     0.20 A the 5-ring molecules harvested ONE state from 404 frames.
     """
     from inspect import signature
+
     from bouquet.rings.mtd import RingMTDConfig
 
     cfg = RingMTDConfig()
@@ -171,7 +186,7 @@ def test_coarse_prefilter_tolerance_separates_close_frames():
     rng = np.random.default_rng(0)
     a = rng.normal(size=(6, 3))
     b = a.copy()
-    b[0] += 0.30                       # one atom displaced -> ~0.12 A ring RMSD
+    b[0] += 0.30  # one atom displaced -> ~0.12 A ring RMSD
     ring_idx = np.arange(6)
     sep = _kabsch_rmsd(a[ring_idx], b[ring_idx])
     assert len(coarse_prefilter([a, b], ring_idx, coarse_tol=sep * 0.5)) == 2
@@ -211,14 +226,23 @@ def test_harvest_stamps_charge_and_spin_before_quench(monkeypatch):
     seen = []
 
     def fake_quench(cand, calc, fmax=0.02, steps=300):
-        seen.append((
-            float(cand.get_initial_charges().sum()),
-            float(cand.get_initial_magnetic_moments().sum()),
-        ))
+        seen.append(
+            (
+                float(cand.get_initial_charges().sum()),
+                float(cand.get_initial_magnetic_moments().sum()),
+            )
+        )
         return cand, -1.0
 
     monkeypatch.setattr(harvest_mod, "quench", fake_quench)
-    res = harvest([atoms.get_positions()], mol, systems, calc=None,
-                  start_signature=ref, charge=1, multiplicity=2)
+    res = harvest(
+        [atoms.get_positions()],
+        mol,
+        systems,
+        calc=None,
+        start_signature=ref,
+        charge=1,
+        multiplicity=2,
+    )
     assert len(res.seeds) == 1
     assert seen == [(1.0, 1.0)]

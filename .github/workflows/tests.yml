@@ -1,0 +1,41 @@
+name: Tests
+
+# Runs the default test suite (no --slow) in the pixi environment pinned by
+# pixi.lock, so CI exercises the same xtb/tblite/SciPy stack used for development.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: pytest (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.81.0
+          # Fail if pixi.lock is out of date with pyproject.toml instead of re-solving.
+          locked: true
+          cache: true
+          # Only main writes the cache; PRs restore it read-only.
+          cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Run tests
+        run: pixi run pytest -ra

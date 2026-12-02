@@ -141,9 +141,7 @@ class TestLevelSetAcquisition:
         acqf = _LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
         bounds = torch.zeros(2, 2, dtype=torch.float64)
         bounds[1, :] = 1.0
-        cand, _ = optimize_acqf(
-            acqf, bounds=bounds, q=1, num_restarts=4, raw_samples=32
-        )
+        cand, _ = optimize_acqf(acqf, bounds=bounds, q=1, num_restarts=4, raw_samples=32)
         assert cand.shape == (1, 2)
         assert torch.all((cand >= 0) & (cand <= 1))
 
@@ -157,9 +155,7 @@ class TestFitSelectionGpValid:
         assert gp is None and e_min is None
 
     def test_fits_and_reports_min_dropping_sentinels(self):
-        energies = torch.tensor(
-            [0.2, 0.0, 1000.0, 0.1, 0.3], dtype=torch.float64
-        )
+        energies = torch.tensor([0.2, 0.0, 1000.0, 0.1, 0.3], dtype=torch.float64)
         rng = np.random.RandomState(1)
         coords = torch.tensor(rng.uniform(0, 360, (5, 2)), dtype=torch.float64)
         state = _make_state(energies, coords, [_h2(1.0 + 0.01 * i) for i in range(5)])

@@ -44,18 +44,15 @@ import argparse
 import math
 import sys
 from pathlib import Path
-from typing import List, Tuple
 
+import matplotlib
 import numpy as np
 import torch
 
-import matplotlib
-
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.gridspec import GridSpec
-
 from botorch.acquisition.analytic import LogExpectedImprovement
+from matplotlib.gridspec import GridSpec
 
 from bouquet.config import ENERGY_CLIP_OFFSET
 from bouquet.surrogate import _fit_gradient_gp, _fit_value_gp, make_covar_module
@@ -253,13 +250,26 @@ def plot_frame(
     # observations; split initial vs BO-acquired for a subtle visual cue
     init_mask = np.arange(len(obs_deg)) < n_init
     ax.scatter(
-        obs_deg[init_mask], obs_k[init_mask], s=55, color=C_OBS, zorder=5,
-        edgecolors="white", linewidths=0.6, label="Initial points",
+        obs_deg[init_mask],
+        obs_k[init_mask],
+        s=55,
+        color=C_OBS,
+        zorder=5,
+        edgecolors="white",
+        linewidths=0.6,
+        label="Initial points",
     )
     if (~init_mask).any():
         ax.scatter(
-            obs_deg[~init_mask], obs_k[~init_mask], s=55, color=C_OBS, zorder=5,
-            marker="o", edgecolors="white", linewidths=0.6, label="Acquired points",
+            obs_deg[~init_mask],
+            obs_k[~init_mask],
+            s=55,
+            color=C_OBS,
+            zorder=5,
+            marker="o",
+            edgecolors="white",
+            linewidths=0.6,
+            label="Acquired points",
         )
 
     # gradient ticks: short segments with the observed dE/dtheta slope
@@ -270,7 +280,10 @@ def plot_frame(
             ax.plot(
                 [xd - dx, xd + dx],
                 [yk - slope_k_per_deg * dx, yk + slope_k_per_deg * dx],
-                color=C_NEXT, lw=1.6, alpha=0.85, zorder=4,
+                color=C_NEXT,
+                lw=1.6,
+                alpha=0.85,
+                zorder=4,
             )
 
     if show_next:
@@ -283,7 +296,7 @@ def plot_frame(
     plt.setp(ax.get_xticklabels(), visible=False)
 
     arm = "Gradient-enhanced GP" if use_gradients else "Value-only GP"
-    ax.set_title(f"{arm}   —   {n_obs} evaluations   (best: {res.best_eV*EV2KCAL:.2f} kcal/mol)")
+    ax.set_title(f"{arm}   —   {n_obs} evaluations   (best: {res.best_eV * EV2KCAL:.2f} kcal/mol)")
     ax.legend(loc="upper center", ncol=3, columnspacing=1.2, handletextpad=0.5)
 
     # --- bottom: acquisition ---
@@ -293,8 +306,16 @@ def plot_frame(
     axa.plot(grid_deg, ei_plot, color=C_ACQ, lw=1.6)
     if show_next:
         axa.axvline(res.next_deg, color=C_NEXT, ls=":", lw=1.6, alpha=0.9)
-        axa.scatter([res.next_deg], [1.0], marker="v", s=60, color=C_NEXT,
-                    zorder=6, clip_on=False, label="Next point")
+        axa.scatter(
+            [res.next_deg],
+            [1.0],
+            marker="v",
+            s=60,
+            color=C_NEXT,
+            zorder=6,
+            clip_on=False,
+            label="Next point",
+        )
         axa.legend(loc="upper right")
     axa.set_ylim(0, 1.08)
     axa.set_yticks([])
@@ -305,8 +326,6 @@ def plot_frame(
 
     fig.savefig(out_path)
     plt.close(fig)
-
-
 
 
 def plot_composite(
@@ -328,7 +347,11 @@ def plot_composite(
     names = [("no_gradients", "Value-only GP"), ("gradients", "Gradient-enhanced GP")]
     ncol = len(show_n) + (1 if mol_img is not None else 0)
     fig, axes = plt.subplots(
-        2, ncol, figsize=(3.3 * ncol, 5.6), constrained_layout=True, squeeze=False,
+        2,
+        ncol,
+        figsize=(3.3 * ncol, 5.6),
+        constrained_layout=True,
+        squeeze=False,
         gridspec_kw={"width_ratios": ([1.15] if mol_img is not None else []) + [1] * len(show_n)},
     )
     c0 = 0
@@ -350,26 +373,40 @@ def plot_composite(
             res = f["res"]
             mean_k = res.mean_eV * EV2KCAL
             sig_k = res.sigma_eV * EV2KCAL
-            ax.fill_between(grid_deg, mean_k - 2 * sig_k, mean_k + 2 * sig_k,
-                            color=C_BAND, alpha=0.18, lw=0)
+            ax.fill_between(
+                grid_deg, mean_k - 2 * sig_k, mean_k + 2 * sig_k, color=C_BAND, alpha=0.18, lw=0
+            )
             ax.plot(grid_deg, true_k, color=C_TRUE, ls="--", lw=1.4)
             ax.plot(grid_deg, mean_k, color=C_MEAN, lw=1.6)
             obs_k = f["obs_eV"] * EV2KCAL
-            ax.scatter(f["obs_deg"], obs_k, s=28, color=C_OBS, zorder=5,
-                       edgecolors="white", linewidths=0.5)
+            ax.scatter(
+                f["obs_deg"], obs_k, s=28, color=C_OBS, zorder=5, edgecolors="white", linewidths=0.5
+            )
             if name == "gradients":
                 dx = 11.0
                 for xd, yk, g in zip(f["obs_deg"], obs_k, f["obs_grad"]):
                     s = g * EV2KCAL * DEG2RAD
-                    ax.plot([xd - dx, xd + dx], [yk - s * dx, yk + s * dx],
-                            color=C_NEXT, lw=1.3, alpha=0.85, zorder=4)
+                    ax.plot(
+                        [xd - dx, xd + dx],
+                        [yk - s * dx, yk + s * dx],
+                        color=C_NEXT,
+                        lw=1.3,
+                        alpha=0.85,
+                        zorder=4,
+                    )
             if n < max(by_n):
                 ax.axvline(res.next_deg, color=C_NEXT, ls=":", lw=1.3)
             ax.set_xlim(0, 360)
             ax.set_ylim(*ylim)
             ax.set_xticks(np.arange(0, 361, 90))
-            ax.text(0.03, 0.96, f"n = {n}\nbest {res.best_eV * EV2KCAL:.2f}",
-                    transform=ax.transAxes, va="top", fontsize=9)
+            ax.text(
+                0.03,
+                0.96,
+                f"n = {n}\nbest {res.best_eV * EV2KCAL:.2f}",
+                transform=ax.transAxes,
+                va="top",
+                fontsize=9,
+            )
             if r == 0:
                 ax.set_title(f"{n} evaluations", fontsize=11)
                 plt.setp(ax.get_xticklabels(), visible=False)
@@ -416,13 +453,24 @@ def run_arm(
         n = len(obs_deg)
         res = fit_arm(obs_deg, obs_eV, obs_grad, use_gradients, grid_deg)
         history.append((n, res.best_eV))
-        frames.append(dict(n=n, res=res, obs_deg=obs_deg.copy(), obs_eV=obs_eV.copy(),
-                           obs_grad=obs_grad.copy()))
+        frames.append(
+            dict(
+                n=n, res=res, obs_deg=obs_deg.copy(), obs_eV=obs_eV.copy(), obs_grad=obs_grad.copy()
+            )
+        )
         last = n >= n_total
         if out_dir is not None:
             plot_frame(
-                grid_deg, true_eV, res, obs_deg, obs_eV, obs_grad,
-                use_gradients, n, n_init, ylim,
+                grid_deg,
+                true_eV,
+                res,
+                obs_deg,
+                obs_eV,
+                obs_grad,
+                use_gradients,
+                n,
+                n_init,
+                ylim,
                 out_dir / f"frame_{n:02d}.pdf",
                 show_next=not last,
             )
@@ -438,29 +486,52 @@ def run_arm(
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--out", default="figures/bo_1d", help="output directory")
     ap.add_argument("--n-total", type=int, default=20, help="total evaluations per arm")
     ap.add_argument(
-        "--init", type=float, nargs="+", default=None,
+        "--init",
+        type=float,
+        nargs="+",
+        default=None,
         help="initial dihedral angles (degrees); both arms share these "
-             "(default: 60 150; with --slice, snapped to the slice grid)",
+        "(default: 60 150; with --slice, snapped to the slice grid)",
     )
-    ap.add_argument("--slice", default=None,
-                    help="real-molecule slice .npz from scripts/build_bo_slice.py")
-    ap.add_argument("--y-max", type=float, default=None,
-                    help="upper energy axis limit, kcal/mol (default: surface max + 4)")
-    ap.add_argument("--composite", type=int, nargs="+", default=None,
-                    help="evaluation counts to show in composite.pdf")
-    ap.add_argument("--seeds", type=int, default=0,
-                    help="also run this many random initial designs -> convergence.pdf")
-    ap.add_argument("--seed-n-init", type=int, default=2,
-                    help="initial points per random design (--seeds)")
-    ap.add_argument("--seed-min-kcal", type=float, default=1.0,
-                    help="random designs draw initial points only where E exceeds this "
-                         "(kcal/mol above the minimum), so no design starts already within "
-                         "the 1 kcal/mol success threshold")
+    ap.add_argument(
+        "--slice", default=None, help="real-molecule slice .npz from scripts/build_bo_slice.py"
+    )
+    ap.add_argument(
+        "--y-max",
+        type=float,
+        default=None,
+        help="upper energy axis limit, kcal/mol (default: surface max + 4)",
+    )
+    ap.add_argument(
+        "--composite",
+        type=int,
+        nargs="+",
+        default=None,
+        help="evaluation counts to show in composite.pdf",
+    )
+    ap.add_argument(
+        "--seeds",
+        type=int,
+        default=0,
+        help="also run this many random initial designs -> convergence.pdf",
+    )
+    ap.add_argument(
+        "--seed-n-init", type=int, default=2, help="initial points per random design (--seeds)"
+    )
+    ap.add_argument(
+        "--seed-min-kcal",
+        type=float,
+        default=1.0,
+        help="random designs draw initial points only where E exceeds this "
+        "(kcal/mol above the minimum), so no design starts already within "
+        "the 1 kcal/mol success threshold",
+    )
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -496,8 +567,10 @@ def main():
 
     out_root = Path(args.out).expanduser()
     where = f" [{surface.label()}]" if surface else ""
-    print(f"Global minimum near {grid_deg[int(true_eV.argmin())]:.1f} deg "
-          f"(0.00 kcal/mol){where}; initial points at {init} deg\n")
+    print(
+        f"Global minimum near {grid_deg[int(true_eV.argmin())]:.1f} deg "
+        f"(0.00 kcal/mol){where}; initial points at {init} deg\n"
+    )
 
     hist, frames = {}, {}
     for use_grad, name in [(False, "no_gradients"), (True, "gradients")]:
@@ -505,8 +578,15 @@ def main():
         torch.manual_seed(args.seed)
         np.random.seed(args.seed)
         hist[name], frames[name] = run_arm(
-            use_grad, list(init), args.n_total, grid_deg, true_eV, ylim,
-            out_root / name, energy_fn, grad_fn,
+            use_grad,
+            list(init),
+            args.n_total,
+            grid_deg,
+            true_eV,
+            ylim,
+            out_root / name,
+            energy_fn,
+            grad_fn,
         )
         print(f"[{name}] wrote {len(hist[name])} frames to {out_root / name}")
 
@@ -525,8 +605,16 @@ def main():
         if surface:
             from bo_slice_common import draw_molecule
         mol_img = draw_molecule(surface) if surface else None
-        plot_composite(grid_deg, true_eV, frames, args.composite, len(init), ylim,
-                       out_root / "composite.pdf", mol_img=mol_img)
+        plot_composite(
+            grid_deg,
+            true_eV,
+            frames,
+            args.composite,
+            len(init),
+            ylim,
+            out_root / "composite.pdf",
+            mol_img=mol_img,
+        )
         print(f"\nwrote {out_root / 'composite.pdf'}")
 
     if args.seeds:
@@ -536,21 +624,34 @@ def main():
         H = {"no_gradients": [], "gradients": []}
         designs = []
         for s in range(args.seeds):
-            init_s = list(rng.choice(grid_deg[true_k > args.seed_min_kcal],
-                                     size=args.seed_n_init, replace=False))
+            init_s = list(
+                rng.choice(
+                    grid_deg[true_k > args.seed_min_kcal], size=args.seed_n_init, replace=False
+                )
+            )
             designs.append(init_s)
             for use_grad, name in [(False, "no_gradients"), (True, "gradients")]:
                 torch.manual_seed(args.seed + s)
-                h, _ = run_arm(use_grad, init_s, args.n_total, grid_deg, true_eV, ylim,
-                               None, energy_fn, grad_fn)
+                h, _ = run_arm(
+                    use_grad,
+                    init_s,
+                    args.n_total,
+                    grid_deg,
+                    true_eV,
+                    ylim,
+                    None,
+                    energy_fn,
+                    grad_fn,
+                )
                 H[name].append([b * EV2KCAL for _, b in h])
         H = {k: np.array(v) for k, v in H.items()}
         np.savez(out_root / "convergence.npz", designs_deg=np.array(designs), **H)
         title = surface.label() if surface else "Synthetic 1D surface"
-        print(f"\nConvergence over {args.seeds} random designs "
-              f"(n_init={args.seed_n_init}, initial E > {args.seed_min_kcal:g} kcal/mol):")
-        plot_convergence(H, out_root / "convergence.pdf", f"1D: {title}",
-                         n0=args.seed_n_init)
+        print(
+            f"\nConvergence over {args.seeds} random designs "
+            f"(n_init={args.seed_n_init}, initial E > {args.seed_min_kcal:g} kcal/mol):"
+        )
+        plot_convergence(H, out_root / "convergence.pdf", f"1D: {title}", n0=args.seed_n_init)
         print(f"wrote {out_root / 'convergence.pdf'}")
 
 

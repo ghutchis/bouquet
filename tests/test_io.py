@@ -2,19 +2,15 @@
 
 import json
 import logging
-from pathlib import Path
-
-import pytest
-from ase import Atoms
 
 from bouquet.io import (
-    setup_logging,
+    atoms_to_xyz_string,
     create_output_directory,
+    create_structure_logger,
+    initialize_structure_log,
     save_run_parameters,
     save_structure,
-    atoms_to_xyz_string,
-    initialize_structure_log,
-    create_structure_logger,
+    setup_logging,
 )
 
 
@@ -23,7 +19,7 @@ class TestSetupLogging:
 
     def test_creates_log_file(self, temp_dir):
         """Test that setup_logging creates a runtime.log file."""
-        logger = setup_logging(temp_dir)
+        setup_logging(temp_dir)
         log_file = temp_dir / "runtime.log"
         assert log_file.exists()
 
@@ -98,7 +94,7 @@ class TestCreateOutputDirectory:
         monkeypatch.chdir(temp_dir)
 
         args_dict = {"test": "value"}
-        out_dir = create_output_directory("test", 1, "gfn2", args_dict)
+        create_output_directory("test", 1, "gfn2", args_dict)
 
         assert (temp_dir / "solutions").exists()
 
@@ -258,6 +254,7 @@ class TestCreateStructureLogger:
     def test_multiple_entries(self, temp_dir, simple_atoms):
         """Test logging multiple entries."""
         import csv
+
         import numpy as np
 
         log_path, ens_path = initialize_structure_log(temp_dir)

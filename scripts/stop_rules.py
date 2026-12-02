@@ -75,6 +75,7 @@ def load_reference(path: Path) -> dict:
     out = {}
     if path.is_dir():
         import json
+
         for f in path.glob("*.json"):
             o = json.loads(f.read_text())
             if o.get("ok") and o.get("E_star") is not None:
@@ -97,6 +98,7 @@ def crest_coverage(path: Path) -> tuple[int, int]:
     n_total = n_crest = 0
     if path.is_dir():
         import json
+
         for f in path.glob("*.json"):
             o = json.loads(f.read_text())
             if o.get("ok") and o.get("E_star") is not None:
@@ -126,6 +128,7 @@ def load_reference_abs(path: Path) -> dict:
     out = {}
     if path.is_dir():
         import json
+
         for f in path.glob("*.json"):
             o = json.loads(f.read_text())
             if o.get("ok") and o.get("E_star") is not None and o.get("E_start_eV") is not None:
@@ -149,6 +152,7 @@ def _reopt_curve_worker(task: dict):
     are dropped, mirroring the reference build and the solver's final-relax guard."""
     import reference as ref  # same scripts/ dir; reuses the reference build machinery
     from rdkit import Chem
+
     from bouquet.setup import connectivity_changed
 
     name = task["name"]
@@ -183,8 +187,8 @@ def _reopt_curves_for(df: pd.DataFrame, args) -> pd.DataFrame:
     and return their curves (name, seed, d, n_calls, e_abs). Trials whose molecule lacks
     a manifest row or a reference E* are skipped (they cannot be scored). Prints a
     progress line at ~5% increments with a running ETA."""
-    from concurrent.futures import ProcessPoolExecutor
     import time
+    from concurrent.futures import ProcessPoolExecutor
 
     man = pd.read_csv(args.manifest).set_index("mol_id")
     ref_abs = load_reference_abs(args.reference)
@@ -192,31 +196,50 @@ def _reopt_curves_for(df: pd.DataFrame, args) -> pd.DataFrame:
     for (name, seed), _g in df.groupby(["name", "seed"]):
         if name not in man.index or name not in ref_abs:
             continue
-        tasks.append({
-            "name": name, "seed": int(seed), "d": int(_g["d"].iloc[0]),
-            "config": _g["config"].iloc[0], "smiles": man.loc[name, "raw_smiles"],
-            "geom_dir": str(args.geom_dir), "method": args.reopt_method,
-            "conn_tol": args.conn_tol,
-        })
+        tasks.append(
+            {
+                "name": name,
+                "seed": int(seed),
+                "d": int(_g["d"].iloc[0]),
+                "config": _g["config"].iloc[0],
+                "smiles": man.loc[name, "raw_smiles"],
+                "geom_dir": str(args.geom_dir),
+                "method": args.reopt_method,
+                "conn_tol": args.conn_tol,
+            }
+        )
     cols = ["name", "seed", "d", "n_calls", "e_abs"]
     ntask = len(tasks)
     if ntask == 0:
         return pd.DataFrame(columns=cols)
-    print(f"Re-optimizing trajectory geometries for {ntask} trials "
-          f"({args.reopt_method}, {args.workers} workers)...", flush=True)
+    print(
+        f"Re-optimizing trajectory geometries for {ntask} trials "
+        f"({args.reopt_method}, {args.workers} workers)...",
+        flush=True,
+    )
     rows = []
     t0 = time.time()
-    step = max(1, ntask // 20)              # ~5% increments (log-friendly, no \r)
+    step = max(1, ntask // 20)  # ~5% increments (log-friendly, no \r)
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         for i, o in enumerate(ex.map(_reopt_curve_worker, tasks), 1):
             for n_calls, e_abs in o["curve"]:
-                rows.append({"name": o["name"], "seed": o["seed"], "d": o["d"],
-                             "n_calls": n_calls, "e_abs": e_abs})
+                rows.append(
+                    {
+                        "name": o["name"],
+                        "seed": o["seed"],
+                        "d": o["d"],
+                        "n_calls": n_calls,
+                        "e_abs": e_abs,
+                    }
+                )
             if i % step == 0 or i == ntask:
                 el = time.time() - t0
                 eta = el / i * (ntask - i)
-                print(f"  reopt {i}/{ntask} ({100*i//ntask}%)  "
-                      f"elapsed {el:.0f}s  eta ~{eta:.0f}s", flush=True)
+                print(
+                    f"  reopt {i}/{ntask} ({100 * i // ntask}%)  "
+                    f"elapsed {el:.0f}s  eta ~{eta:.0f}s",
+                    flush=True,
+                )
     return pd.DataFrame(rows, columns=cols)
 
 
@@ -230,19 +253,24 @@ def build_events_reopt(df: pd.DataFrame, args) -> pd.DataFrame:
     ``--reopt-incremental`` reuses the cache and computes only the (name, seed) trials
     missing from it, appending them (ideal as the benchmark grows). The default reuses
     the cache and DROPS any trial missing from it (fast, for a frozen cache)."""
-    from concurrent.futures import ProcessPoolExecutor
 
     # All three inputs are consumed below (reference even on the cache path, via
     # load_reference_abs), so validate up front for a clear message rather than a
     # raw crash inside load_reference_abs / _trail_full.
     missing_opts = [
-        opt for opt, val in (("--manifest", args.manifest),
-                             ("--geom-dir", args.geom_dir),
-                             ("--reference", args.reference)) if not val
+        opt
+        for opt, val in (
+            ("--manifest", args.manifest),
+            ("--geom-dir", args.geom_dir),
+            ("--reference", args.reference),
+        )
+        if not val
     ]
     if missing_opts:
-        sys.exit(f"--reopt needs {', '.join(missing_opts)} "
-                 "(--manifest SMILES, --geom-dir trajectories, --reference with E_start_eV)")
+        sys.exit(
+            f"--reopt needs {', '.join(missing_opts)} "
+            "(--manifest SMILES, --geom-dir trajectories, --reference with E_start_eV)"
+        )
 
     cache = out_cache = getattr(args, "reopt_cache", None)
     refresh = getattr(args, "reopt_refresh", False)
@@ -257,8 +285,11 @@ def build_events_reopt(df: pd.DataFrame, args) -> pd.DataFrame:
             # Compute ONLY the trials absent from the cache, then append them.
             key = list(zip(df["name"].astype(str), df["seed"].astype(int)))
             miss_df = df[pd.Series([k in missing for k in key], index=df.index)]
-            print(f"Incremental reopt: {len(cache_pairs)} trial(s) reused from cache, "
-                  f"{len(missing)} new to compute.", flush=True)
+            print(
+                f"Incremental reopt: {len(cache_pairs)} trial(s) reused from cache, "
+                f"{len(missing)} new to compute.",
+                flush=True,
+            )
             new = _reopt_curves_for(miss_df, args)
             curves = pd.concat([cached, new], ignore_index=True)
             if out_cache:
@@ -268,10 +299,12 @@ def build_events_reopt(df: pd.DataFrame, args) -> pd.DataFrame:
             print(f"Reusing cached reopt curves: {cache}")
             curves = cached
             if missing:
-                print(f"WARNING: {len(missing)} current trial(s) from {args.cert} are "
-                      f"missing from cached reopt curves {cache} and will be dropped; "
-                      f"re-run with --reopt-incremental (compute+append the new trials) "
-                      f"or --reopt-refresh (rebuild from scratch).")
+                print(
+                    f"WARNING: {len(missing)} current trial(s) from {args.cert} are "
+                    f"missing from cached reopt curves {cache} and will be dropped; "
+                    f"re-run with --reopt-incremental (compute+append the new trials) "
+                    f"or --reopt-refresh (rebuild from scratch)."
+                )
     else:
         curves = _reopt_curves_for(df, args)
         if out_cache:
@@ -294,12 +327,18 @@ def build_events_reopt(df: pd.DataFrame, args) -> pd.DataFrame:
         hit = bool(hit_mask.any())
         ncalls_hit = int(g["n_calls"].to_numpy()[hit_mask][0]) if hit else np.nan
         key = (name, seed)
-        rows.append({
-            "name": name, "seed": seed, "d": int(g["d"].iloc[0]),
-            "estar": estar_abs * KCAL, "hit": hit, "ncalls_hit": ncalls_hit,
-            "ncalls_max": int(horizon.get(key, g["n_calls"].max())),
-            "run_censored": int(cens.get(key, 0)),
-        })
+        rows.append(
+            {
+                "name": name,
+                "seed": seed,
+                "d": int(g["d"].iloc[0]),
+                "estar": estar_abs * KCAL,
+                "hit": hit,
+                "ncalls_hit": ncalls_hit,
+                "ncalls_max": int(horizon.get(key, g["n_calls"].max())),
+                "run_censored": int(cens.get(key, 0)),
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -318,8 +357,7 @@ def add_estar(df: pd.DataFrame, ref_map: dict | None = None) -> pd.DataFrame:
 
 
 def beta_columns(df: pd.DataFrame):
-    cols = sorted((c for c in df.columns if c.startswith("lb_b")),
-                  key=lambda c: float(c[4:]))
+    cols = sorted((c for c in df.columns if c.startswith("lb_b")), key=lambda c: float(c[4:]))
     return cols, [float(c[4:]) for c in cols]
 
 
@@ -342,13 +380,18 @@ def build_events(df: pd.DataFrame, eps: float) -> pd.DataFrame:
         hit_mask = g["e_best"] - estar <= eps
         hit = bool(hit_mask.any())
         ncalls_hit = int(g.loc[hit_mask, "n_calls"].iloc[0]) if hit else np.nan
-        rows.append({
-            "name": name, "seed": seed, "d": int(g["d"].iloc[0]),
-            "estar": estar, "hit": hit,
-            "ncalls_hit": ncalls_hit,
-            "ncalls_max": int(g["n_calls"].iloc[-1]),
-            "run_censored": int(g["censored"].iloc[-1]),
-        })
+        rows.append(
+            {
+                "name": name,
+                "seed": seed,
+                "d": int(g["d"].iloc[0]),
+                "estar": estar,
+                "hit": hit,
+                "ncalls_hit": ncalls_hit,
+                "ncalls_max": int(g["n_calls"].iloc[-1]),
+                "run_censored": int(g["censored"].iloc[-1]),
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -388,8 +431,8 @@ def rule_stall(g: pd.DataFrame, delta: float, k: int):
     eb = g["e_best"].to_numpy()
     if len(eb) <= k:
         return None
-    improved = eb[:-k] - eb[k:]            # improvement from i to i+k (>=0)
-    pos = _first_true(improved < delta)    # first window with < delta improvement
+    improved = eb[:-k] - eb[k:]  # improvement from i to i+k (>=0)
+    pos = _first_true(improved < delta)  # first window with < delta improvement
     return None if pos is None else pos + k
 
 
@@ -425,7 +468,7 @@ def km_quantiles(times, events, rhos=RHOS):
         d = int(events[times == t].sum())
         c = int((times == t).sum())
         if at_risk > 0 and d > 0:
-            surv *= (1 - d / at_risk)
+            surv *= 1 - d / at_risk
         at_risk -= c
         F = 1 - surv
         for r in sorted(remaining):
@@ -460,13 +503,17 @@ def nstar_table(ev: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     for d, g in ev.groupby("d"):
         times = np.where(g.hit, g.ncalls_hit, g.ncalls_max).astype(float)
         q = km_quantiles(times, g.hit.astype(int).to_numpy())
-        rec = {"d": int(d), "n_trials": len(g), "n_hit": int(g.hit.sum()),
-               "reliability": g.hit.mean()}
+        rec = {
+            "d": int(d),
+            "n_trials": len(g),
+            "n_hit": int(g.hit.sum()),
+            "reliability": g.hit.mean(),
+        }
         for r in RHOS:
             lo, hi = bootstrap_nstar(g, r, n_boot, rng)
-            rec[f"nstar_{int(r*100)}"] = q[r]
-            rec[f"nstar_{int(r*100)}_lo"] = lo
-            rec[f"nstar_{int(r*100)}_hi"] = hi
+            rec[f"nstar_{int(r * 100)}"] = q[r]
+            rec[f"nstar_{int(r * 100)}_lo"] = lo
+            rec[f"nstar_{int(r * 100)}_hi"] = hi
         rows.append(rec)
     return pd.DataFrame(rows).sort_values("d").reset_index(drop=True)
 
@@ -497,15 +544,14 @@ def fit_scaling(d, y, through_origin=True, pmax=SCALING_PMAX):
     if len(d) < 3:
         return None
     best = None
-    for p in np.linspace(SCALING_PMIN, pmax,
-                         int(round((pmax - SCALING_PMIN) / 0.025)) + 1):
+    for p in np.linspace(SCALING_PMIN, pmax, int(round((pmax - SCALING_PMIN) / 0.025)) + 1):
         if through_origin:
-            X = (d ** p)[:, None]
+            X = (d**p)[:, None]
             b = np.linalg.lstsq(X, y, rcond=None)[0]
             coef = (0.0, float(b[0]))
             pred = X @ b
         else:
-            X = np.column_stack([np.ones_like(d), d ** p])
+            X = np.column_stack([np.ones_like(d), d**p])
             c = np.linalg.lstsq(X, y, rcond=None)[0]
             coef = (float(c[0]), float(c[1]))
             pred = X @ c
@@ -521,36 +567,43 @@ def fit_scaling(d, y, through_origin=True, pmax=SCALING_PMAX):
 
 
 def cmd_summary(df, args, out: Path):
-    df = add_estar(df, getattr(args, 'ref_map', None))
+    df = add_estar(df, getattr(args, "ref_map", None))
     ev = build_events(df, args.eps)
     n_seeds = df.groupby("name").seed.nunique()
-    print(f"molecules={df.name.nunique()}  trials={len(ev)}  "
-          f"seeds/mol: min={n_seeds.min()} max={n_seeds.max()}")
-    print(f"d range: {int(df.d.min())}-{int(df.d.max())}  "
-          f"censored trials: {int(ev.run_censored.sum())}")
-    print(f"\nenergy-criterion reliability (eps={args.eps} kcal/mol), overall: "
-          f"{ev.hit.mean():.3f}")
+    print(
+        f"molecules={df.name.nunique()}  trials={len(ev)}  "
+        f"seeds/mol: min={n_seeds.min()} max={n_seeds.max()}"
+    )
+    print(
+        f"d range: {int(df.d.min())}-{int(df.d.max())}  "
+        f"censored trials: {int(ev.run_censored.sum())}"
+    )
+    print(f"\nenergy-criterion reliability (eps={args.eps} kcal/mol), overall: {ev.hit.mean():.3f}")
     print("\nper-d: trials / hit / reliability / median calls-to-hit")
     for d, g in ev.groupby("d"):
         med = np.nanmedian(g.loc[g.hit, "ncalls_hit"]) if g.hit.any() else float("nan")
-        print(f"  d={int(d):2d}: {len(g):3d} / {int(g.hit.sum()):3d} / "
-              f"{g.hit.mean():.2f} / {med:.0f}")
+        print(
+            f"  d={int(d):2d}: {len(g):3d} / {int(g.hit.sum()):3d} / {g.hit.mean():.2f} / {med:.0f}"
+        )
     # Ring-flexibility stratification (Issue 2): BO-reachable (acyclic/aromatic) vs
     # flexible-ring (embedding/seed-gated, not budget-gated).
     classes = getattr(args, "classes", None)
     if classes:
         ev["ring_class"] = ev["name"].map(classes).fillna("?")
-        print("\nreliability by ring class (acyclic/aromatic = BO-reachable; "
-              "flexible-ring = embedding-gated):")
+        print(
+            "\nreliability by ring class (acyclic/aromatic = BO-reachable; "
+            "flexible-ring = embedding-gated):"
+        )
         for c, g in ev.groupby("ring_class"):
             print(f"  {c:14s} n={len(g):3d}  reliability={g.hit.mean():.3f}")
     ev.to_csv(out / "events.csv", index=False)
-    print(f"\nwrote {out/'events.csv'}")
+    print(f"\nwrote {out / 'events.csv'}")
     return ev
 
 
-def reliability_by_class(ev: pd.DataFrame, classes: dict | None, out: Path,
-                         fname: str = "reliability_by_class.csv") -> None:
+def reliability_by_class(
+    ev: pd.DataFrame, classes: dict | None, out: Path, fname: str = "reliability_by_class.csv"
+) -> None:
     """Print + write hit reliability stratified by ring-flexibility class
     (acyclic = straight-chain, flexible-ring = puckerable, aromatic = rigid rings).
     The stratification the ring-pucker story needs: flexible-ring misses are
@@ -561,11 +614,16 @@ def reliability_by_class(ev: pd.DataFrame, classes: dict | None, out: Path,
         return
     ev = ev.copy()
     ev["ring_class"] = ev["name"].map(classes).fillna("?")
-    print("\nreliability by ring class (acyclic=straight-chain, "
-          "flexible-ring=puckerable, aromatic=rigid):")
+    print(
+        "\nreliability by ring class (acyclic=straight-chain, "
+        "flexible-ring=puckerable, aromatic=rigid):"
+    )
     overall = ev.groupby("ring_class").agg(
-        n_trials=("hit", "size"), n_mols=("name", "nunique"),
-        n_hit=("hit", "sum"), reliability=("hit", "mean"))
+        n_trials=("hit", "size"),
+        n_mols=("name", "nunique"),
+        n_hit=("hit", "sum"),
+        reliability=("hit", "mean"),
+    )
     with pd.option_context("display.width", 200):
         print(overall.round(3).to_string())
     # class x d grid of reliability (the ring-pucker signal is d-dependent)
@@ -583,7 +641,7 @@ def cmd_nstar(df, args, out: Path):
         ev = build_events_reopt(df, args)
         ev.to_csv(out / "events_nstar_reopt.csv", index=False)
     else:
-        df = add_estar(df, getattr(args, 'ref_map', None))
+        df = add_estar(df, getattr(args, "ref_map", None))
         ev = build_events(df, args.eps)
 
     # AUTO_STEPS calibration discipline: the step budget is a SEARCH-DEPTH lever, but
@@ -596,13 +654,17 @@ def cmd_nstar(df, args, out: Path):
     classes = getattr(args, "classes", None)
     if fit_classes:
         if not classes:
-            sys.exit("--fit-classes needs per-molecule ring classes, which come from "
-                     "--manifest; pass --manifest so the ring-flexibility classes load.")
+            sys.exit(
+                "--fit-classes needs per-molecule ring classes, which come from "
+                "--manifest; pass --manifest so the ring-flexibility classes load."
+            )
         keep = set(fit_classes.split(","))
         cls = ev["name"].map(classes)
         ev_fit = ev[cls.isin(keep)]
-        print(f"[fit restricted to ring classes {sorted(keep)}: "
-              f"{len(ev_fit)}/{len(ev)} trials feed the n*(d) scaling]")
+        print(
+            f"[fit restricted to ring classes {sorted(keep)}: "
+            f"{len(ev_fit)}/{len(ev)} trials feed the n*(d) scaling]"
+        )
 
     tab = nstar_table(ev, args.bootstrap, args.seed)
     tab_fit = nstar_table(ev_fit, args.bootstrap, args.seed) if ev_fit is not ev else tab
@@ -613,8 +675,11 @@ def cmd_nstar(df, args, out: Path):
         tab_fit.to_csv(out / "nstar_fitclasses.csv", index=False)
     print("n*(d; rho) [xTB calls], censoring-aware (nan = censoring prevents rho):")
     with pd.option_context("display.width", 200):
-        print(tab[["d", "n_trials", "n_hit", "reliability",
-                   "nstar_90", "nstar_95", "nstar_99"]].to_string(index=False))
+        print(
+            tab[
+                ["d", "n_trials", "n_hit", "reliability", "nstar_90", "nstar_95", "nstar_99"]
+            ].to_string(index=False)
+        )
     # Fit only on adequately-populated d-bins; a single-molecule bin is an outlier
     # that distorts the scaling law (and drove the earlier negative intercept).
     ft = tab_fit[tab_fit.n_trials >= args.min_fit_trials]
@@ -622,30 +687,45 @@ def cmd_nstar(df, args, out: Path):
     if tab_fit is not tab:
         print("n*(d) restricted to the fit classes (THIS is what the scaling law uses):")
         with pd.option_context("display.width", 200):
-            print(tab_fit[["d", "n_trials", "n_hit", "reliability",
-                           "nstar_90", "nstar_95", "nstar_99"]].to_string(index=False))
+            print(
+                tab_fit[
+                    ["d", "n_trials", "n_hit", "reliability", "nstar_90", "nstar_95", "nstar_99"]
+                ].to_string(index=False)
+            )
     fits = {}
     for r in RHOS:
-        f = fit_scaling(ft.d, ft[f"nstar_{int(r*100)}"], through_origin=origin)
+        f = fit_scaling(ft.d, ft[f"nstar_{int(r * 100)}"], through_origin=origin)
         if f:
             fits[r] = f
-            edge = "  [PINNED TO GRID EDGE -- not an estimate]" if (
-                abs(f[2] - SCALING_PMIN) < 1e-9 or abs(f[2] - SCALING_PMAX) < 1e-9) else ""
-            print(f"  scaling n*_{int(r*100)} ~ {f[0]:.1f} + {f[1]:.2f}*d^{f[2]:.2f} "
-                  f"(rmse {f[3]:.1f}{', origin' if origin else ''}){edge}")
+            edge = (
+                "  [PINNED TO GRID EDGE -- not an estimate]"
+                if (abs(f[2] - SCALING_PMIN) < 1e-9 or abs(f[2] - SCALING_PMAX) < 1e-9)
+                else ""
+            )
+            print(
+                f"  scaling n*_{int(r * 100)} ~ {f[0]:.1f} + {f[1]:.2f}*d^{f[2]:.2f} "
+                f"(rmse {f[3]:.1f}{', origin' if origin else ''}){edge}"
+            )
     _plot_nstar(tab, fits, out / "nstar.pdf")
-    (out / "fitted.json").write_text(json.dumps(
-        {"eps_kcal": args.eps,
-         "nstar": tab.to_dict(orient="records"),
-         "scaling": {str(r): {"a": f[0], "b": f[1], "p": f[2], "rmse": f[3]}
-                     for r, f in fits.items()}}, indent=2))
-    print(f"wrote {out/'nstar.csv'}, {out/'nstar.pdf'}, {out/'fitted.json'}")
+    (out / "fitted.json").write_text(
+        json.dumps(
+            {
+                "eps_kcal": args.eps,
+                "nstar": tab.to_dict(orient="records"),
+                "scaling": {
+                    str(r): {"a": f[0], "b": f[1], "p": f[2], "rmse": f[3]} for r, f in fits.items()
+                },
+            },
+            indent=2,
+        )
+    )
+    print(f"wrote {out / 'nstar.csv'}, {out / 'nstar.pdf'}, {out / 'fitted.json'}")
     reliability_by_class(ev, getattr(args, "classes", None), out)
     return tab
 
 
 def cmd_pareto(df, args, out: Path):
-    df = add_estar(df, getattr(args, 'ref_map', None))
+    df = add_estar(df, getattr(args, "ref_map", None))
     bcols, betas = beta_columns(df)
     trials = list(df.groupby(["name", "seed"]))
 
@@ -653,65 +733,75 @@ def cmd_pareto(df, args, out: Path):
         pts = []
         for thr in grid:
             costs, succ = [], []
-            for (name, seed), g in trials:
-                d = int(g["d"].iloc[0]); estar = g["estar"].iloc[0]
+            for (_name, _seed), g in trials:
+                d = int(g["d"].iloc[0])
+                estar = g["estar"].iloc[0]
                 idx = make_rule(thr)(g, d)
                 c, s = _stop_outcome(g, idx, estar, args.eps)
-                costs.append(c); succ.append(s)
+                costs.append(c)
+                succ.append(s)
             pts.append((thr, float(np.mean(costs)), float(np.mean(succ))))
         return pts
 
     results = {}
     # certificate: sweep eps at a fixed beta (default the middle of the grid)
-    bcol = args.cert_beta_col if args.cert_beta_col in bcols else bcols[len(bcols)//2]
+    bcol = args.cert_beta_col if args.cert_beta_col in bcols else bcols[len(bcols) // 2]
     results[f"certificate({bcol})"] = sweep(
-        lambda e: (lambda g, d: rule_certificate(g, e, bcol)), args.cert_eps_grid)
-    results["logei"] = sweep(
-        lambda t: (lambda g, d: rule_logei(g, t)), args.logei_grid)
-    results["stall(k=%d)" % args.stall_k] = sweep(
-        lambda dl: (lambda g, d: rule_stall(g, dl, args.stall_k)), args.stall_grid)
+        lambda e: lambda g, d: rule_certificate(g, e, bcol), args.cert_eps_grid
+    )
+    results["logei"] = sweep(lambda t: lambda g, d: rule_logei(g, t), args.logei_grid)
+    results[f"stall(k={args.stall_k})"] = sweep(
+        lambda dl: lambda g, d: rule_stall(g, dl, args.stall_k), args.stall_grid
+    )
     # baseline table = single point
     bcosts, bsucc = [], []
-    for (name, seed), g in trials:
-        d = int(g["d"].iloc[0]); estar = g["estar"].iloc[0]
+    for (_name, _seed), g in trials:
+        d = int(g["d"].iloc[0])
+        estar = g["estar"].iloc[0]
         c, s = _stop_outcome(g, rule_table(g, d), estar, args.eps)
-        bcosts.append(c); bsucc.append(s)
+        bcosts.append(c)
+        bsucc.append(s)
     table_pt = (float(np.mean(bcosts)), float(np.mean(bsucc)))
 
-    print(f"Pareto (success eps={args.eps} kcal/mol). baseline auto-table: "
-          f"cost={table_pt[0]:.0f} calls, reliability={table_pt[1]:.3f}")
+    print(
+        f"Pareto (success eps={args.eps} kcal/mol). baseline auto-table: "
+        f"cost={table_pt[0]:.0f} calls, reliability={table_pt[1]:.3f}"
+    )
     for rule, pts in results.items():
         print(f"\n{rule}:  threshold -> (mean calls, reliability)")
         for thr, c, r in pts:
             print(f"  {thr:8.3g}: {c:7.0f}  {r:.3f}")
     _plot_pareto(results, table_pt, out / "pareto.pdf")
-    json.dump({"table": table_pt, "rules": results},
-              open(out / "pareto.json", "w"), indent=2)
-    print(f"\nwrote {out/'pareto.pdf'}, {out/'pareto.json'}")
+    json.dump({"table": table_pt, "rules": results}, open(out / "pareto.json", "w"), indent=2)
+    print(f"\nwrote {out / 'pareto.pdf'}, {out / 'pareto.json'}")
     return results
 
 
 def cmd_calibrate(df, args, out: Path):
-    df = add_estar(df, getattr(args, 'ref_map', None))
+    df = add_estar(df, getattr(args, "ref_map", None))
     bcols, betas = beta_columns(df)
     trials = list(df.groupby(["name", "seed"]))
     rows = []
     for bcol, beta in zip(bcols, betas):
         costs, succ = [], []
-        for (name, seed), g in trials:
+        for (_name, _seed), g in trials:
             estar = g["estar"].iloc[0]
             idx = rule_certificate(g, args.cert_eps, bcol)
             c, s = _stop_outcome(g, idx, estar, args.eps)
-            costs.append(c); succ.append(s)
-        rows.append({"beta": beta, "mean_calls": float(np.mean(costs)),
-                     "reliability": float(np.mean(succ))})
+            costs.append(c)
+            succ.append(s)
+        rows.append(
+            {"beta": beta, "mean_calls": float(np.mean(costs)), "reliability": float(np.mean(succ))}
+        )
     tab = pd.DataFrame(rows)
-    print(f"certificate calibration (stop when e_best-lb(beta) < {args.cert_eps} "
-          f"kcal/mol; success eps={args.eps}):")
+    print(
+        f"certificate calibration (stop when e_best-lb(beta) < {args.cert_eps} "
+        f"kcal/mol; success eps={args.eps}):"
+    )
     print(tab.to_string(index=False))
     _plot_calibration(tab, out / "calibration.pdf")
     tab.to_csv(out / "calibration.csv", index=False)
-    print(f"wrote {out/'calibration.pdf'}, {out/'calibration.csv'}")
+    print(f"wrote {out / 'calibration.pdf'}, {out / 'calibration.csv'}")
     return tab
 
 
@@ -724,6 +814,7 @@ def _load_ref_min(ref_dir: Path, mol_id: str):
     """The reference global-minimum geometry (frame 0 of <mol_id>.xyz, written by
     reference.py sorted by energy ascending), or None if absent."""
     from ase.io import read
+
     f = ref_dir / f"{mol_id}.xyz"
     if not f.exists():
         return None
@@ -743,6 +834,7 @@ def _trail_frames(geom_dir: Path, config: str, mol_id: str, seed):
     """Geometry-trail frames for one trial as (n_calls, atoms), in n_calls order.
     Frames are the best-so-far improvements + final relaxed best (init_best too)."""
     from ase.io import read
+
     f = geom_dir / f"{config}_{_safe_filename(mol_id)}_seed{seed}.xyz"
     if not f.exists():
         return []
@@ -764,6 +856,7 @@ def cmd_rmsd(df, args, out: Path):
     a run can be energy-close yet a distinct conformer, or in the right basin but
     not energy-converged. Reuses bouquet's symmetry-aware iRMSD (_rmsd)."""
     from bouquet.ensemble import _rmsd
+
     if not args.geom_dir or not args.reference:
         sys.exit("rmsd needs --geom-dir (trails) and --reference (reference dir)")
     ref_dir = Path(args.reference)
@@ -792,33 +885,49 @@ def cmd_rmsd(df, args, out: Path):
             best_rmsd = min(best_rmsd, r)
             if r < thr and np.isnan(t_rmsd):
                 t_rmsd = nc
-        rows.append({
-            "name": name, "seed": seed, "d": int(g["d"].iloc[0]),
-            "hit_energy": not np.isnan(t_energy), "t_energy": t_energy,
-            "hit_rmsd": not np.isnan(t_rmsd), "t_rmsd": t_rmsd,
-            "best_rmsd_to_gmin": round(float(best_rmsd), 3),
-        })
+        rows.append(
+            {
+                "name": name,
+                "seed": seed,
+                "d": int(g["d"].iloc[0]),
+                "hit_energy": not np.isnan(t_energy),
+                "t_energy": t_energy,
+                "hit_rmsd": not np.isnan(t_rmsd),
+                "t_rmsd": t_rmsd,
+                "best_rmsd_to_gmin": round(float(best_rmsd), 3),
+            }
+        )
     ev = pd.DataFrame(rows)
     if ev.empty:
         sys.exit("no trials had both a reference geometry and a trail")
     ev.to_csv(out / "events_rmsd.csv", index=False)
-    print(f"RMSD-identity vs energy criterion (rmsd_identity={thr} A, eps={args.eps} "
-          f"kcal/mol). {len(ev)} trials with geometry + reference.\n")
+    print(
+        f"RMSD-identity vs energy criterion (rmsd_identity={thr} A, eps={args.eps} "
+        f"kcal/mol). {len(ev)} trials with geometry + reference.\n"
+    )
     print("per-d:  reliability(energy)  reliability(RMSD)  median t_energy  t_rmsd")
     for d, gg in ev.groupby("d"):
-        te = np.nanmedian(gg.loc[gg.hit_energy, "t_energy"]) if gg.hit_energy.any() else float("nan")
+        te = (
+            np.nanmedian(gg.loc[gg.hit_energy, "t_energy"]) if gg.hit_energy.any() else float("nan")
+        )
         tr = np.nanmedian(gg.loc[gg.hit_rmsd, "t_rmsd"]) if gg.hit_rmsd.any() else float("nan")
-        print(f"  d={int(d):2d}:  {gg.hit_energy.mean():.2f}             "
-              f"{gg.hit_rmsd.mean():.2f}              {te:6.0f}        {tr:6.0f}")
+        print(
+            f"  d={int(d):2d}:  {gg.hit_energy.mean():.2f}             "
+            f"{gg.hit_rmsd.mean():.2f}              {te:6.0f}        {tr:6.0f}"
+        )
     # disagreements: where the two criteria diverge
     e_not_r = ev[(ev.hit_energy) & (~ev.hit_rmsd)]
     r_not_e = ev[(~ev.hit_energy) & (ev.hit_rmsd)]
     print(f"\noverall: energy {ev.hit_energy.mean():.3f}  vs  RMSD {ev.hit_rmsd.mean():.3f}")
-    print(f"  energy-hit but NOT RMSD-identical: {len(e_not_r)} "
-          f"(energy-close but a distinct/near-degenerate conformer -- the case you flagged)")
-    print(f"  RMSD-identical but NOT energy-hit: {len(r_not_e)} "
-          f"(in the right basin but >eps from E*, e.g. not fully relaxed)")
-    print(f"wrote {out/'events_rmsd.csv'}")
+    print(
+        f"  energy-hit but NOT RMSD-identical: {len(e_not_r)} "
+        f"(energy-close but a distinct/near-degenerate conformer -- the case you flagged)"
+    )
+    print(
+        f"  RMSD-identical but NOT energy-hit: {len(r_not_e)} "
+        f"(in the right basin but >eps from E*, e.g. not fully relaxed)"
+    )
+    print(f"wrote {out / 'events_rmsd.csv'}")
     return ev
 
 
@@ -841,6 +950,7 @@ def ring_class(smiles: str) -> str:
     diversity, not BO budget.
     """
     from rdkit import Chem
+
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return "?"
@@ -856,8 +966,7 @@ def ring_class(smiles: str) -> str:
         # BO-reachable aromatic-backbone case, not an embedding-gated one. Require >=2
         # sp3 ring atoms before calling a non-aromatic ring puckerable; saturated rings
         # (cyclohexane, piperidine, THF, ...) all have >=2 and stay flexible-ring.
-        n_sp3 = sum(1 for a in atoms
-                    if a.GetHybridization() == Chem.HybridizationType.SP3)
+        n_sp3 = sum(1 for a in atoms if a.GetHybridization() == Chem.HybridizationType.SP3)
         if n_sp3 >= 2:
             return "flexible-ring"
     return "aromatic"
@@ -872,6 +981,7 @@ def load_classes(manifest: Path) -> dict:
 def _trail_full(geom_dir: Path, config: str, mol_id: str, seed):
     """Trail frames as (n_calls, e_e0_eV, atoms) in n_calls order."""
     from ase.io import read
+
     f = geom_dir / f"{config}_{_safe_filename(mol_id)}_seed{seed}.xyz"
     if not f.exists():
         return []
@@ -893,6 +1003,7 @@ def cmd_basin(df, args, out: Path):
     inflates the 'step with best energy'. n*(d) here is identifiable (every run
     enters its own best basin -> reliability 1)."""
     from bouquet.ensemble import _rmsd
+
     if not args.geom_dir:
         sys.exit("basin needs --geom-dir (geometry trails)")
     thr = args.rmsd_identity
@@ -902,26 +1013,37 @@ def cmd_basin(df, args, out: Path):
         fr = _trail_full(Path(args.geom_dir), g["config"].iloc[0], name, seed)
         if len(fr) < 2:
             continue
-        bi = min(range(len(fr)), key=lambda i: fr[i][1])   # lowest-energy frame
+        bi = min(range(len(fr)), key=lambda i: fr[i][1])  # lowest-energy frame
         best = fr[bi][2]
         t_basin = next((nc for nc, e, a in fr if _rmsd(a, best) < thr), fr[bi][0])
-        rows.append({
-            "name": name, "seed": seed, "d": int(g["d"].iloc[0]),
-            "ring_class": classes.get(name, "?") if classes else "?",
-            "t_basin": t_basin, "t_bestE": fr[bi][0],
-            "wasted": fr[bi][0] - t_basin,
-        })
+        rows.append(
+            {
+                "name": name,
+                "seed": seed,
+                "d": int(g["d"].iloc[0]),
+                "ring_class": classes.get(name, "?") if classes else "?",
+                "t_basin": t_basin,
+                "t_bestE": fr[bi][0],
+                "wasted": fr[bi][0] - t_basin,
+            }
+        )
     ev = pd.DataFrame(rows)
     if ev.empty:
         sys.exit("no trails found under --geom-dir")
     ev.to_csv(out / "events_basin.csv", index=False)
     # n*(d): KM on basin-discovery time (all hit -> identifiable quantiles = the cap)
-    ev["hit"] = True; ev["ncalls_hit"] = ev["t_basin"]; ev["ncalls_max"] = ev["t_basin"]
+    ev["hit"] = True
+    ev["ncalls_hit"] = ev["t_basin"]
+    ev["ncalls_max"] = ev["t_basin"]
     tab = nstar_table(ev[["d", "hit", "ncalls_hit", "ncalls_max"]], args.bootstrap, args.seed)
-    print(f"Self-referential BASIN-discovery budget (Issue 1; rmsd_identity={thr} A). "
-          f"{len(ev)} trials.")
-    print(f"basin found earlier than best-energy step in {(ev.wasted>0).mean():.0%} of "
-          f"runs; median wasted calls = {ev.loc[ev.wasted>0,'wasted'].median():.0f}\n")
+    print(
+        f"Self-referential BASIN-discovery budget (Issue 1; rmsd_identity={thr} A). "
+        f"{len(ev)} trials."
+    )
+    print(
+        f"basin found earlier than best-energy step in {(ev.wasted > 0).mean():.0%} of "
+        f"runs; median wasted calls = {ev.loc[ev.wasted > 0, 'wasted'].median():.0f}\n"
+    )
     print("n*(d) to ENTER the best basin [xTB calls] vs the best-ENERGY step:")
     med_bestE = ev.groupby("d").t_bestE.median()
     with pd.option_context("display.width", 200):
@@ -929,18 +1051,22 @@ def cmd_basin(df, args, out: Path):
         show["median_bestE_step"] = show.d.map(med_bestE).values
         print(show.to_string(index=False))
     origin = not args.free_intercept
-    f = fit_scaling(tab[tab.n_trials >= args.min_fit_trials].d,
-                    tab[tab.n_trials >= args.min_fit_trials]["nstar_95"],
-                    through_origin=origin)
+    f = fit_scaling(
+        tab[tab.n_trials >= args.min_fit_trials].d,
+        tab[tab.n_trials >= args.min_fit_trials]["nstar_95"],
+        through_origin=origin,
+    )
     if f:
-        print(f"\nbasin n*_95 ~ {f[0]:.1f} + {f[1]:.2f}*d^{f[2]:.2f} "
-              f"(rmse {f[3]:.1f}{', origin' if origin else ''})")
+        print(
+            f"\nbasin n*_95 ~ {f[0]:.1f} + {f[1]:.2f}*d^{f[2]:.2f} "
+            f"(rmse {f[3]:.1f}{', origin' if origin else ''})"
+        )
     if classes:
         print("\nbasin-discovery median calls by ring class:")
         for c, gg in ev.groupby("ring_class"):
             print(f"  {c:14s} n={len(gg):3d}  median t_basin={gg.t_basin.median():.0f}")
     tab.to_csv(out / "nstar_basin.csv", index=False)
-    print(f"\nwrote {out/'events_basin.csv'}, {out/'nstar_basin.csv'}")
+    print(f"\nwrote {out / 'events_basin.csv'}, {out / 'nstar_basin.csv'}")
     return ev
 
 
@@ -967,47 +1093,71 @@ def cmd_ceiling_check(df, args, out: Path):
     for (name, seed), g in df.groupby(["name", "seed"]):
         g = g.sort_values("n_calls")
         d = int(g["d"].iloc[0])
-        cd = benchmark_ceiling(d, args.ceiling_anchor, args.ceiling_p,
-                               args.ceiling_margin, args.ceiling_cap)
+        cd = benchmark_ceiling(
+            d, args.ceiling_anchor, args.ceiling_p, args.ceiling_margin, args.ceiling_cap
+        )
         # C(d) is in BO steps; n_calls = start + init + BO, so the original ceiling
         # in n_calls is offset by the trial's pre-BO count (first row = BO step 0).
         boundary = int(g["n_calls"].iloc[0] - 1 + cd)
         if g["n_calls"].max() <= boundary:
             continue  # ran only to the original ceiling: no data beyond
         eb_at = g.loc[g["n_calls"] <= boundary, "e_best"].min()  # best by the ceiling
-        eb_final = g["e_best"].min()                             # best with extension
+        eb_final = g["e_best"].min()  # best with extension
         # n_calls where the post-ceiling best was reached (how far past the ceiling)
         reached = g.loc[g["e_best"] <= eb_final + 1e-9, "n_calls"].iloc[0]
-        rows.append({"name": name, "seed": seed, "d": d, "cd": cd,
-                     "boundary": boundary, "max_calls": int(g["n_calls"].max()),
-                     "improve_beyond": float(eb_at - eb_final),  # kcal, >=0
-                     "best_at_ncalls": int(reached)})
+        rows.append(
+            {
+                "name": name,
+                "seed": seed,
+                "d": d,
+                "cd": cd,
+                "boundary": boundary,
+                "max_calls": int(g["n_calls"].max()),
+                "improve_beyond": float(eb_at - eb_final),  # kcal, >=0
+                "best_at_ncalls": int(reached),
+            }
+        )
     ev = pd.DataFrame(rows)
     if ev.empty:
-        sys.exit("No trials ran beyond C(d). Run extended-ceiling seeds first "
-                 "(stop_benchmark.py ... --ceiling-margin 6).")
+        sys.exit(
+            "No trials ran beyond C(d). Run extended-ceiling seeds first "
+            "(stop_benchmark.py ... --ceiling-margin 6)."
+        )
     ev.to_csv(out / "ceiling_check.csv", index=False)
     eps = args.improve_eps
-    print(f"Ceiling-adequacy: {len(ev)} trials ran beyond the original C(d) "
-          f"(anchor={args.ceiling_anchor}, p={args.ceiling_p}, margin={args.ceiling_margin}).")
-    print(f"\n d : n / %improved>{eps}kcal beyond C(d) / median improve / max improve / "
-          f"median(best_step/C(d))")
+    print(
+        f"Ceiling-adequacy: {len(ev)} trials ran beyond the original C(d) "
+        f"(anchor={args.ceiling_anchor}, p={args.ceiling_p}, margin={args.ceiling_margin})."
+    )
+    print(
+        f"\n d : n / %improved>{eps}kcal beyond C(d) / median improve / max improve / "
+        f"median(best_step/C(d))"
+    )
     for d, gg in ev.groupby("d"):
         frac = (gg.improve_beyond > eps).mean()
         ratio = (gg.best_at_ncalls / gg.boundary).median()
-        print(f"{int(d):2d}: {len(gg):3d} / {frac:.0%} / "
-              f"{gg.improve_beyond.median():.2f} / {gg.improve_beyond.max():.2f} / {ratio:.2f}")
+        print(
+            f"{int(d):2d}: {len(gg):3d} / {frac:.0%} / "
+            f"{gg.improve_beyond.median():.2f} / {gg.improve_beyond.max():.2f} / {ratio:.2f}"
+        )
     big = ev[ev.improve_beyond > eps]
-    print(f"\nOVERALL: {(ev.improve_beyond>eps).mean():.0%} of extended runs improved "
-          f">{eps} kcal beyond the original ceiling.")
+    print(
+        f"\nOVERALL: {(ev.improve_beyond > eps).mean():.0%} of extended runs improved "
+        f">{eps} kcal beyond the original ceiling."
+    )
     if len(big):
-        print(f"  among those: median improvement {big.improve_beyond.median():.2f} kcal, "
-              f"best reached at median {(big.best_at_ncalls/big.boundary).median():.2f}x the "
-              f"original ceiling (in n_calls).")
-    print("VERDICT:", "ceiling likely TOO LOW where %improved is high (revise cap up)"
-          if (ev.improve_beyond > eps).mean() > 0.1 else
-          "ceiling looks adequate (few/small improvements beyond C(d))")
-    print(f"wrote {out/'ceiling_check.csv'}")
+        print(
+            f"  among those: median improvement {big.improve_beyond.median():.2f} kcal, "
+            f"best reached at median {(big.best_at_ncalls / big.boundary).median():.2f}x the "
+            f"original ceiling (in n_calls)."
+        )
+    print(
+        "VERDICT:",
+        "ceiling likely TOO LOW where %improved is high (revise cap up)"
+        if (ev.improve_beyond > eps).mean() > 0.1
+        else "ceiling looks adequate (few/small improvements beyond C(d))",
+    )
+    print(f"wrote {out / 'ceiling_check.csv'}")
     return ev
 
 
@@ -1018,8 +1168,10 @@ def cmd_ceiling_check(df, args, out: Path):
 
 def _ax():
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
     return plt
 
 
@@ -1027,20 +1179,25 @@ def _plot_nstar(tab, fits, path):
     plt = _ax()
     fig, ax = plt.subplots(figsize=(8, 5))
     for r, c in zip(RHOS, ["tab:blue", "tab:orange", "tab:red"]):
-        y = tab[f"nstar_{int(r*100)}"]
-        lo = tab[f"nstar_{int(r*100)}_lo"]; hi = tab[f"nstar_{int(r*100)}_hi"]
-        ax.errorbar(tab.d, y, yerr=[y - lo, hi - y], fmt="o", color=c,
-                    capsize=2, label=f"n* (rho={r})")
+        y = tab[f"nstar_{int(r * 100)}"]
+        lo = tab[f"nstar_{int(r * 100)}_lo"]
+        hi = tab[f"nstar_{int(r * 100)}_hi"]
+        ax.errorbar(
+            tab.d, y, yerr=[y - lo, hi - y], fmt="o", color=c, capsize=2, label=f"n* (rho={r})"
+        )
         if r in fits:
             a, b, p, _ = fits[r]
             xs = np.linspace(tab.d.min(), tab.d.max(), 100)
-            ax.plot(xs, a + b * xs ** p, "-", color=c, alpha=0.6,
-                    label=f"  fit {a:.0f}+{b:.1f}d^{p:.2f}")
+            ax.plot(
+                xs, a + b * xs**p, "-", color=c, alpha=0.6, label=f"  fit {a:.0f}+{b:.1f}d^{p:.2f}"
+            )
     ax.set_xlabel("d (rotatable dihedrals)")
     ax.set_ylabel("n* (xTB calls to global min)")
     ax.set_title("Required budget vs dihedral count (Kaplan-Meier)")
-    ax.legend(fontsize=8); ax.grid(alpha=0.3)
-    fig.tight_layout(); fig.savefig(path, dpi=130)
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
 
 
 def _plot_pareto(results, table_pt, path):
@@ -1048,15 +1205,25 @@ def _plot_pareto(results, table_pt, path):
     fig, ax = plt.subplots(figsize=(8, 5))
     for rule, pts in results.items():
         pts = sorted(pts, key=lambda x: x[1])
-        c = [p[1] for p in pts]; r = [p[2] for p in pts]
+        c = [p[1] for p in pts]
+        r = [p[2] for p in pts]
         ax.plot(c, r, "-o", ms=3, label=rule)
-    ax.scatter([table_pt[0]], [table_pt[1]], marker="*", s=180, color="black",
-               zorder=5, label="auto-table (baseline)")
+    ax.scatter(
+        [table_pt[0]],
+        [table_pt[1]],
+        marker="*",
+        s=180,
+        color="black",
+        zorder=5,
+        label="auto-table (baseline)",
+    )
     ax.set_xlabel("mean cost (xTB calls)")
     ax.set_ylabel("realized reliability")
     ax.set_title("Stopping-rule Pareto front")
-    ax.legend(fontsize=8); ax.grid(alpha=0.3)
-    fig.tight_layout(); fig.savefig(path, dpi=130)
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
 
 
 def _plot_calibration(tab, path):
@@ -1068,7 +1235,8 @@ def _plot_calibration(tab, path):
     ax.set_ylim(0, 1.02)
     ax.set_title("Certificate calibration")
     ax.grid(alpha=0.3)
-    fig.tight_layout(); fig.savefig(path, dpi=130)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
 
 
 # ---------------------------------------------------------------------------
@@ -1080,86 +1248,173 @@ def _floats(s):
 
 def main():
     p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command",
-                   choices=["summary", "nstar", "pareto", "calibrate", "rmsd",
-                            "basin", "ceiling-check", "all"])
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument(
+        "command",
+        choices=[
+            "summary",
+            "nstar",
+            "pareto",
+            "calibrate",
+            "rmsd",
+            "basin",
+            "ceiling-check",
+            "all",
+        ],
+    )
     p.add_argument("cert", type=Path, help="Certificate CSV (*_cert.csv)")
     p.add_argument("--out-dir", type=Path, default=Path("."))
-    p.add_argument("--eps", type=float, default=0.5,
-                   help="Energy success tolerance |e_best-E*| (kcal/mol, default 0.5)")
-    p.add_argument("--bootstrap", type=int, default=500,
-                   help="Bootstrap resamples for n* CIs (default 500)")
+    p.add_argument(
+        "--eps",
+        type=float,
+        default=0.5,
+        help="Energy success tolerance |e_best-E*| (kcal/mol, default 0.5)",
+    )
+    p.add_argument(
+        "--bootstrap", type=int, default=500, help="Bootstrap resamples for n* CIs (default 500)"
+    )
     p.add_argument("--seed", type=int, default=0, help="Bootstrap RNG seed")
-    p.add_argument("--cert-eps-grid", type=_floats,
-                   default=[0.1, 0.2, 0.3, 0.5, 0.75, 1.0])
-    p.add_argument("--cert-beta-col", default="lb_b1",
-                   help="Certificate beta column for the Pareto sweep (default lb_b1)")
-    p.add_argument("--cert-eps", type=float, default=0.5,
-                   help="Fixed certificate eps for the calibration-vs-beta curve")
+    p.add_argument("--cert-eps-grid", type=_floats, default=[0.1, 0.2, 0.3, 0.5, 0.75, 1.0])
+    p.add_argument(
+        "--cert-beta-col",
+        default="lb_b1",
+        help="Certificate beta column for the Pareto sweep (default lb_b1)",
+    )
+    p.add_argument(
+        "--cert-eps",
+        type=float,
+        default=0.5,
+        help="Fixed certificate eps for the calibration-vs-beta curve",
+    )
     p.add_argument("--logei-grid", type=_floats, default=[0.01, 0.02, 0.05, 0.1, 0.2])
     p.add_argument("--stall-grid", type=_floats, default=[0.02, 0.05, 0.1, 0.2])
     p.add_argument("--stall-k", type=int, default=20)
-    p.add_argument("--reference", type=Path, default=None,
-                   help="reference.py output (reference_summary.csv or the reference "
-                   "dir) to use as the non-circular E*; without it E* is the "
-                   "within-data pool min (reliability ~1). The 'rmsd' command needs "
-                   "the reference DIR (for <mol_id>.xyz global-min geometries).")
-    p.add_argument("--geom-dir", type=Path, default=None,
-                   help="Geometry-trail dir (*_geom) for the 'rmsd' command.")
-    p.add_argument("--rmsd-identity", type=float, default=0.5,
-                   help="Heavy-atom iRMSD (A) for 'found THE conformer' (default 0.5)")
-    p.add_argument("--manifest", type=Path, default=None,
-                   help="select_smiles.py manifest CSV; attaches a ring-flexibility "
-                   "class (acyclic/aromatic/flexible-ring) for stratified reliability.")
-    p.add_argument("--ceiling-anchor", type=float, default=25.0,
-                   help="ceiling-check: original C(d) anchor (match the benchmark run)")
-    p.add_argument("--ceiling-p", type=float, default=1.5,
-                   help="ceiling-check: original C(d) exponent")
-    p.add_argument("--ceiling-margin", type=float, default=3.0,
-                   help="ceiling-check: ORIGINAL C(d) margin (the 1x run's margin, "
-                   "default 3) -- the threshold past which improvement is measured")
-    p.add_argument("--ceiling-cap", type=int, default=1500,
-                   help="ceiling-check: original C(d) hard cap")
-    p.add_argument("--improve-eps", type=float, default=0.5,
-                   help="ceiling-check: kcal/mol drop beyond C(d) counted as a "
-                   "meaningful improvement (default 0.5)")
-    p.add_argument("--min-fit-trials", type=int, default=5,
-                   help="Exclude d-bins with fewer trials from the scaling-law fit "
-                   "(under-populated bins are outliers; default 5).")
-    p.add_argument("--reopt", action="store_true",
-                   help="Energy criterion: re-optimize each trajectory best-so-far "
-                   "geometry UNCONSTRAINED (on --reopt-method) and score vs the absolute "
-                   "reference E*, instead of the constrained cert e_best. Fixes the ~2x "
-                   "undercount from the constrained/unconstrained scale mismatch. Needs "
-                   "--manifest (SMILES), --geom-dir, and --reference with E_start_eV.")
-    p.add_argument("--reopt-method", default="gfn2",
-                   help="Calculator for --reopt (match the benchmark surface; default gfn2)")
-    p.add_argument("--reopt-cache", type=Path, default=None,
-                   help="CSV to cache/reuse the re-optimized (n_calls, e_abs) curves so "
-                   "the expensive xTB replay runs once (default <out-dir>/reopt_curves.csv)")
-    p.add_argument("--reopt-refresh", action="store_true",
-                   help="Ignore any --reopt-cache and re-run the re-optimization")
-    p.add_argument("--reopt-incremental", action="store_true",
-                   help="Reuse --reopt-cache and compute ONLY the (name,seed) trials "
-                   "missing from it, appending them to the cache. Ideal for re-runs as "
-                   "the benchmark grows (pays only for new molecules).")
-    p.add_argument("--workers", "-w", type=int, default=8,
-                   help="Parallel workers for the --reopt re-optimization (default 8)")
-    p.add_argument("--conn-tol", type=float, default=1.3,
-                   help="--reopt: bond-perception tolerance for the connectivity guard "
-                   "that drops species-changed frames (default 1.3)")
-    p.add_argument("--fit-classes", default=None,
-                   help="Restrict the n*(d) SCALING FIT (the AUTO_STEPS calibration) to "
-                   "these comma-separated ring classes, e.g. 'acyclic,aromatic' -- the "
-                   "BO-reachable set. Flexible-ring reliability is embedding-gated (a "
-                   "different lever) and plateaus below 1, so including it inflates the "
-                   "step budget. Reliability is still reported for ALL classes. Needs "
-                   "--manifest for the class map.")
-    p.add_argument("--free-intercept", action="store_true",
-                   help="Let the scaling fit have a free intercept; default forces "
-                   "n*(d)=b*d^p through the origin (a molecule with no dihedrals "
-                   "needs no search).")
+    p.add_argument(
+        "--reference",
+        type=Path,
+        default=None,
+        help="reference.py output (reference_summary.csv or the reference "
+        "dir) to use as the non-circular E*; without it E* is the "
+        "within-data pool min (reliability ~1). The 'rmsd' command needs "
+        "the reference DIR (for <mol_id>.xyz global-min geometries).",
+    )
+    p.add_argument(
+        "--geom-dir",
+        type=Path,
+        default=None,
+        help="Geometry-trail dir (*_geom) for the 'rmsd' command.",
+    )
+    p.add_argument(
+        "--rmsd-identity",
+        type=float,
+        default=0.5,
+        help="Heavy-atom iRMSD (A) for 'found THE conformer' (default 0.5)",
+    )
+    p.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="select_smiles.py manifest CSV; attaches a ring-flexibility "
+        "class (acyclic/aromatic/flexible-ring) for stratified reliability.",
+    )
+    p.add_argument(
+        "--ceiling-anchor",
+        type=float,
+        default=25.0,
+        help="ceiling-check: original C(d) anchor (match the benchmark run)",
+    )
+    p.add_argument(
+        "--ceiling-p", type=float, default=1.5, help="ceiling-check: original C(d) exponent"
+    )
+    p.add_argument(
+        "--ceiling-margin",
+        type=float,
+        default=3.0,
+        help="ceiling-check: ORIGINAL C(d) margin (the 1x run's margin, "
+        "default 3) -- the threshold past which improvement is measured",
+    )
+    p.add_argument(
+        "--ceiling-cap", type=int, default=1500, help="ceiling-check: original C(d) hard cap"
+    )
+    p.add_argument(
+        "--improve-eps",
+        type=float,
+        default=0.5,
+        help="ceiling-check: kcal/mol drop beyond C(d) counted as a "
+        "meaningful improvement (default 0.5)",
+    )
+    p.add_argument(
+        "--min-fit-trials",
+        type=int,
+        default=5,
+        help="Exclude d-bins with fewer trials from the scaling-law fit "
+        "(under-populated bins are outliers; default 5).",
+    )
+    p.add_argument(
+        "--reopt",
+        action="store_true",
+        help="Energy criterion: re-optimize each trajectory best-so-far "
+        "geometry UNCONSTRAINED (on --reopt-method) and score vs the absolute "
+        "reference E*, instead of the constrained cert e_best. Fixes the ~2x "
+        "undercount from the constrained/unconstrained scale mismatch. Needs "
+        "--manifest (SMILES), --geom-dir, and --reference with E_start_eV.",
+    )
+    p.add_argument(
+        "--reopt-method",
+        default="gfn2",
+        help="Calculator for --reopt (match the benchmark surface; default gfn2)",
+    )
+    p.add_argument(
+        "--reopt-cache",
+        type=Path,
+        default=None,
+        help="CSV to cache/reuse the re-optimized (n_calls, e_abs) curves so "
+        "the expensive xTB replay runs once (default <out-dir>/reopt_curves.csv)",
+    )
+    p.add_argument(
+        "--reopt-refresh",
+        action="store_true",
+        help="Ignore any --reopt-cache and re-run the re-optimization",
+    )
+    p.add_argument(
+        "--reopt-incremental",
+        action="store_true",
+        help="Reuse --reopt-cache and compute ONLY the (name,seed) trials "
+        "missing from it, appending them to the cache. Ideal for re-runs as "
+        "the benchmark grows (pays only for new molecules).",
+    )
+    p.add_argument(
+        "--workers",
+        "-w",
+        type=int,
+        default=8,
+        help="Parallel workers for the --reopt re-optimization (default 8)",
+    )
+    p.add_argument(
+        "--conn-tol",
+        type=float,
+        default=1.3,
+        help="--reopt: bond-perception tolerance for the connectivity guard "
+        "that drops species-changed frames (default 1.3)",
+    )
+    p.add_argument(
+        "--fit-classes",
+        default=None,
+        help="Restrict the n*(d) SCALING FIT (the AUTO_STEPS calibration) to "
+        "these comma-separated ring classes, e.g. 'acyclic,aromatic' -- the "
+        "BO-reachable set. Flexible-ring reliability is embedding-gated (a "
+        "different lever) and plateaus below 1, so including it inflates the "
+        "step budget. Reliability is still reported for ALL classes. Needs "
+        "--manifest for the class map.",
+    )
+    p.add_argument(
+        "--free-intercept",
+        action="store_true",
+        help="Let the scaling fit have a free intercept; default forces "
+        "n*(d)=b*d^p through the origin (a molecule with no dihedrals "
+        "needs no search).",
+    )
     args = p.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -1168,15 +1423,23 @@ def main():
     args.ref_map = load_reference(args.reference) if args.reference else None
     if args.ref_map:
         n_crest, n_total = crest_coverage(args.reference)
-        print(f"Loaded reference E* for {len(args.ref_map)} molecules "
-              f"(non-circular success criterion); {n_crest}/{n_total} CREST-backed.")
+        print(
+            f"Loaded reference E* for {len(args.ref_map)} molecules "
+            f"(non-circular success criterion); {n_crest}/{n_total} CREST-backed."
+        )
     args.classes = load_classes(args.manifest) if args.manifest else None
     if args.classes:
         print(f"Loaded ring-flexibility classes for {len(args.classes)} molecules.")
     df = load_cert(args.cert)
-    runners = {"summary": cmd_summary, "nstar": cmd_nstar, "basin": cmd_basin,
-               "pareto": cmd_pareto, "calibrate": cmd_calibrate, "rmsd": cmd_rmsd,
-               "ceiling-check": cmd_ceiling_check}
+    runners = {
+        "summary": cmd_summary,
+        "nstar": cmd_nstar,
+        "basin": cmd_basin,
+        "pareto": cmd_pareto,
+        "calibrate": cmd_calibrate,
+        "rmsd": cmd_rmsd,
+        "ceiling-check": cmd_ceiling_check,
+    }
     if args.command == "all":
         for name in ["summary", "nstar", "pareto", "calibrate"]:
             print(f"\n===== {name} =====")

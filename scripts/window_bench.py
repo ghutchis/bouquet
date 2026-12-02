@@ -60,7 +60,7 @@ BASELINE_LABEL = "all"
 # regression impossible to attribute.
 _BASE = ["--use-gradients", "--priors"]
 ARMS = {
-    "all": _BASE,                                    # keep every gradient (shipped)
+    "all": _BASE,  # keep every gradient (shipped)
     "w500": _BASE + ["--gradient-window", "500"],
     "w250": _BASE + ["--gradient-window", "250"],
     "w200": _BASE + ["--gradient-window", "200"],
@@ -100,9 +100,13 @@ def main() -> None:
     sc.add_run_args(r, CONFIG_NAMES)
     # Same surface as the CREST reference, matching the stopping-rule work.
     r.set_defaults(energy="gfn2", optimizer="gfn2")
-    r.add_argument("--num-steps", type=int, default=2138,
-                   help="BO-step budget for every arm (default 2138 = C(8), the "
-                        "stopping-rule ceiling this is meant to make reachable).")
+    r.add_argument(
+        "--num-steps",
+        type=int,
+        default=2138,
+        help="BO-step budget for every arm (default 2138 = C(8), the "
+        "stopping-rule ceiling this is meant to make reachable).",
+    )
     r.set_defaults(func=run)
 
     a = sub.add_parser("analyze", help="Paired summary (shared view)")

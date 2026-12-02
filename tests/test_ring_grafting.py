@@ -109,13 +109,29 @@ def test_end_to_end_run_optimization_with_ring_grafts_is_monotonic():
     cands, mol, dihs, calc = _flex_ring_setup(2)
 
     final_off = run_optimization(
-        cands[0].copy(), dihs, n_steps=4, calc=calc, relaxCalc=calc,
-        init_steps=3, out_dir=None, relax=True, seed=2, mol=mol,
+        cands[0].copy(),
+        dihs,
+        n_steps=4,
+        calc=calc,
+        relaxCalc=calc,
+        init_steps=3,
+        out_dir=None,
+        relax=True,
+        seed=2,
+        mol=mol,
         opts=RunOptions(ring_grafts=0, gc_every=0),
     )
     final_on = run_optimization(
-        cands[0].copy(), dihs, n_steps=4, calc=calc, relaxCalc=calc,
-        init_steps=3, out_dir=None, relax=True, seed=2, mol=mol,
+        cands[0].copy(),
+        dihs,
+        n_steps=4,
+        calc=calc,
+        relaxCalc=calc,
+        init_steps=3,
+        out_dir=None,
+        relax=True,
+        seed=2,
+        mol=mol,
         opts=RunOptions(ring_grafts=4, gc_every=0),
     )
     e_off = calc.get_potential_energy(final_off)
@@ -140,8 +156,16 @@ def test_ensemble_path_builds_grafts_only_when_enabled(monkeypatch):
 
     def run(ring_grafts):
         _best, ensemble = run_optimization(
-            cands[0].copy(), dihs, n_steps=4, calc=calc, relaxCalc=calc,
-            init_steps=3, out_dir=None, relax=True, seed=2, mol=mol,
+            cands[0].copy(),
+            dihs,
+            n_steps=4,
+            calc=calc,
+            relaxCalc=calc,
+            init_steps=3,
+            out_dir=None,
+            relax=True,
+            seed=2,
+            mol=mol,
             return_ensemble=True,
             opts=RunOptions(ring_grafts=ring_grafts, gc_every=0, ensemble_steps=0),
         )
@@ -173,8 +197,9 @@ def test_ensemble_relaxation_routes_only_grafts_to_validator(monkeypatch):
     extras = [tagged("extra0")]
     grafts = [tagged("graft0"), tagged("graft1"), tagged("graft2")]
     bo = [tagged("bo0"), tagged("bo1")]
-    energy = {t: 0.001 * i for i, t in enumerate(
-        ["extra0", "graft0", "graft1", "graft2", "bo0", "bo1"])}
+    energy = {
+        t: 0.001 * i for i, t in enumerate(["extra0", "graft0", "graft1", "graft2", "bo0", "bo1"])
+    }
 
     monkeypatch.setattr(
         ens_mod, "_select_ensemble_candidates", lambda *a, **k: [(None, b) for b in bo]
@@ -182,11 +207,13 @@ def test_ensemble_relaxation_routes_only_grafts_to_validator(monkeypatch):
     # Identity "relaxation" with a per-candidate energy; no dedup/window, so the
     # returned ensemble is exactly the set of candidates that survived.
     monkeypatch.setattr(
-        ens_mod, "relax_structure",
+        ens_mod,
+        "relax_structure",
         lambda a, *args, **kw: (energy[a.info["tag"]], a),
     )
     monkeypatch.setattr(
-        ens_mod, "_dedup_window_weight",
+        ens_mod,
+        "_dedup_window_weight",
         lambda opt: [(a, rel, 1.0) for a, rel in sorted(opt, key=lambda t: t[1])],
     )
 
@@ -198,11 +225,14 @@ def test_ensemble_relaxation_routes_only_grafts_to_validator(monkeypatch):
 
     state = SimpleNamespace(start_energy=0.0, add_entry=None)
     ensemble = ens_mod._perform_ensemble_relaxation(
-        state, [], calc=None, relaxCalc=None,
-        extra_candidates=extras, graft_candidates=grafts, graft_validator=validator,
+        state,
+        [],
+        calc=None,
+        relaxCalc=None,
+        extra_candidates=extras,
+        graft_candidates=grafts,
+        graft_validator=validator,
     )
 
     assert seen == ["graft0", "graft1", "graft2"]
-    assert [a.info["tag"] for a, _e, _w in ensemble] == [
-        "extra0", "graft0", "graft2", "bo0", "bo1"
-    ]
+    assert [a.info["tag"] for a, _e, _w in ensemble] == ["extra0", "graft0", "graft2", "bo0", "bo1"]

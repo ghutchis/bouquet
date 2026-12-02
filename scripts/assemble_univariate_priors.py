@@ -15,14 +15,12 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
-from scipy.optimize import minimize
-from scipy.special import i0  # Modified Bessel function of the first kind
 from scipy.ndimage import gaussian_filter1d
+from scipy.optimize import minimize
 from scipy.signal import find_peaks
-
+from scipy.special import i0  # Modified Bessel function of the first kind
 
 # Kappa (concentration) bounds shared by the fitters and the init estimators.
 # With 1 degree histogram bins, a von Mises peak narrower than ~8 degrees FWHM
@@ -63,9 +61,9 @@ def _round_floats(obj):
 # Import generic priors from bouquet
 try:
     from bouquet.priors import BUILTIN_UNIVARIATE_PRIORS
+
     GENERIC_PRIORS = {
-        k: v for k, v in BUILTIN_UNIVARIATE_PRIORS.items()
-        if k in ("sp3_sp3", "sp3_sp2")
+        k: v for k, v in BUILTIN_UNIVARIATE_PRIORS.items() if k in ("sp3_sp3", "sp3_sp2")
     }
 except ImportError:
     # Fallback if bouquet is not installed
@@ -106,7 +104,7 @@ def compute_bhattacharyya_coefficient(pdf1: np.ndarray, pdf2: np.ndarray) -> flo
 
 
 def compute_fit_histogram_bc(
-    fit: Dict,
+    fit: dict,
     counts: np.ndarray,
     angles: np.ndarray,
 ) -> float:
@@ -133,8 +131,8 @@ def compute_fit_histogram_bc(
 
 
 def compute_distribution_similarity(
-    fit: Dict,
-    generic: Dict,
+    fit: dict,
+    generic: dict,
     n_points: int = 360,
 ) -> float:
     """Compute similarity between a fitted distribution and a generic prior.
@@ -168,7 +166,7 @@ def compute_distribution_similarity(
     return compute_bhattacharyya_coefficient(pdf_fit, pdf_gen)
 
 
-def classify_fit_pattern(fit: Dict) -> str:
+def classify_fit_pattern(fit: dict) -> str:
     """Classify a fitted distribution as 'staggered' or 'planar' based on peak positions.
 
     Args:
@@ -201,9 +199,9 @@ def classify_fit_pattern(fit: Dict) -> str:
 
 
 def compare_to_generic_priors(
-    fit: Dict,
+    fit: dict,
     similarity_threshold: float = 0.90,
-) -> Tuple[Optional[str], float]:
+) -> tuple[str | None, float]:
     """Compare a fitted distribution to generic priors.
 
     First classifies the fit as staggered or planar, then compares to the
@@ -231,7 +229,7 @@ def compare_to_generic_priors(
     return None, similarity
 
 
-def load_torlib(torlib_path: Path) -> List[Tuple[int, str]]:
+def load_torlib(torlib_path: Path) -> list[tuple[int, str]]:
     """Load SMARTS patterns from torlib.txt."""
     patterns = []
     with open(torlib_path) as f:
@@ -253,7 +251,7 @@ def load_torlib(torlib_path: Path) -> List[Tuple[int, str]]:
     return patterns
 
 
-def load_histogram(data_dirs: List[Path], file_pos: int) -> Optional[np.ndarray]:
+def load_histogram(data_dirs: list[Path], file_pos: int) -> np.ndarray | None:
     """Load and sum histogram counts across all data sources.
 
     ``file_pos`` is the 0-based torlib row position used by
@@ -326,7 +324,7 @@ def mixture_von_mises_pdf(
 
 def expand_symmetric_pairs(
     params: np.ndarray, n_pairs: int
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """Expand a symmetric-pair parameter vector into full component arrays.
 
     params layout: [n_pairs means (rad), n_pairs log_kappas, (n_pairs+1)
@@ -366,7 +364,7 @@ def expand_symmetric_pairs(
 
 def detect_peaks(
     counts: np.ndarray, min_prominence_ratio: float = 0.1, enforce_symmetry: bool = True
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Detect peaks in circular histogram data.
 
     Args:
@@ -491,7 +489,7 @@ def estimate_kappa_from_peak(counts: np.ndarray, peak_idx: int) -> float:
 
 def smart_initialization(
     angles: np.ndarray, counts: np.ndarray, n_components: int
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Generate smart initial parameters based on peak detection.
 
     Returns:
@@ -532,9 +530,7 @@ def smart_initialization(
         probs = counts / counts.sum()
         extra_indices = np.random.choice(360, size=n_extra, p=probs, replace=False)
         extra_means = np.deg2rad(extra_indices + 0.5 - 180)
-        extra_kappas = np.array(
-            [estimate_kappa_from_peak(counts, p) for p in extra_indices]
-        )
+        extra_kappas = np.array([estimate_kappa_from_peak(counts, p) for p in extra_indices])
         extra_weights = np.ones(n_extra) * 0.1 / n_extra
 
         init_means = np.concatenate([init_means, extra_means])
@@ -550,7 +546,7 @@ def fit_symmetric_von_mises_mixture(
     n_pairs: int,
     n_restarts: int = 20,
     use_smart_init: bool = True,
-) -> Dict:
+) -> dict:
     """Fit a mixture of symmetric von Mises pairs to histogram data.
 
     Each pair consists of two von Mises components at angles μ and -μ (360°-μ),
@@ -578,9 +574,7 @@ def fit_symmetric_von_mises_mixture(
         # Means are in [0, π] and will be mirrored to [-π, 0]; the trailing raw
         # weight is the uniform background.
         pair_means = params[:n_pairs]
-        log_kappas = np.clip(
-            params[n_pairs : 2 * n_pairs], LOG_KAPPA_MIN, LOG_KAPPA_MAX
-        )
+        log_kappas = np.clip(params[n_pairs : 2 * n_pairs], LOG_KAPPA_MIN, LOG_KAPPA_MAX)
         pair_kappas = np.exp(log_kappas)
 
         raw_weights = params[2 * n_pairs :]  # length n_pairs + 1
@@ -663,9 +657,7 @@ def fit_symmetric_von_mises_mixture(
                 init_means_deg = np.append(init_means_deg, new_pos)
                 init_prominences = np.append(init_prominences, counts[new_pos])
 
-            init_means = np.deg2rad(
-                init_means_deg + 0.5 - 180
-            )  # Convert to radians [-π, π]
+            init_means = np.deg2rad(init_means_deg + 0.5 - 180)  # Convert to radians [-π, π]
             init_kappas = np.array(
                 [estimate_kappa_from_peak(counts, int(p)) for p in init_means_deg]
             )
@@ -756,9 +748,7 @@ def fit_symmetric_von_mises_mixture(
     weights = weights[sort_idx]
 
     # Calculate goodness of fit
-    fitted_pdf = mixture_von_mises_pdf(
-        angles, np.deg2rad(means_deg - 180), kappas, weights
-    )
+    fitted_pdf = mixture_von_mises_pdf(angles, np.deg2rad(means_deg - 180), kappas, weights)
     fitted_counts = fitted_pdf * total * bin_width
 
     ss_res = np.sum((counts - fitted_counts) ** 2)
@@ -770,9 +760,7 @@ def fit_symmetric_von_mises_mixture(
     nrmse = (rmse / mean_count * 100) if mean_count > 0 else 0.0
 
     nonzero = fitted_counts > 1e-10
-    chi2 = np.sum(
-        (counts[nonzero] - fitted_counts[nonzero]) ** 2 / fitted_counts[nonzero]
-    )
+    chi2 = np.sum((counts[nonzero] - fitted_counts[nonzero]) ** 2 / fitted_counts[nonzero])
 
     # Bhattacharyya coefficient between fit and histogram
     bc = compute_bhattacharyya_coefficient(fitted_pdf, counts)
@@ -799,7 +787,7 @@ def fit_von_mises_mixture(
     n_restarts: int = 20,
     use_smart_init: bool = True,
     symmetric: bool = True,
-) -> Dict:
+) -> dict:
     """Fit a mixture of von Mises distributions to histogram data.
 
     Improved version with:
@@ -831,9 +819,7 @@ def fit_von_mises_mixture(
     def neg_log_likelihood(params):
         """Negative log likelihood for optimization."""
         means = params[:n_components]
-        log_kappas = np.clip(
-            params[n_components : 2 * n_components], LOG_KAPPA_MIN, LOG_KAPPA_MAX
-        )
+        log_kappas = np.clip(params[n_components : 2 * n_components], LOG_KAPPA_MIN, LOG_KAPPA_MAX)
         kappas = np.exp(log_kappas)
 
         raw_weights = params[2 * n_components :]
@@ -862,13 +848,9 @@ def fit_von_mises_mixture(
             # Random restarts with better kappa range
             if restart < n_restarts // 2:
                 # Half restarts: initialize near detected peaks with jitter
-                init_means, init_kappas, _ = smart_initialization(
-                    angles, counts, n_components
-                )
+                init_means, init_kappas, _ = smart_initialization(angles, counts, n_components)
                 init_means += np.random.uniform(-0.2, 0.2, n_components)
-                init_log_kappas = np.log(init_kappas) + np.random.uniform(
-                    -1, 1, n_components
-                )
+                init_log_kappas = np.log(init_kappas) + np.random.uniform(-1, 1, n_components)
             else:
                 # Other half: random initialization
                 init_means = np.random.uniform(-np.pi, np.pi, n_components)
@@ -911,9 +893,7 @@ def fit_von_mises_mixture(
     # Extract parameters
     params = best_result.x
     means = params[:n_components]
-    log_kappas = np.clip(
-        params[n_components : 2 * n_components], LOG_KAPPA_MIN, LOG_KAPPA_MAX
-    )
+    log_kappas = np.clip(params[n_components : 2 * n_components], LOG_KAPPA_MIN, LOG_KAPPA_MAX)
     kappas = np.exp(log_kappas)
     raw_weights = params[2 * n_components :]
     raw_weights = raw_weights - raw_weights.max()
@@ -947,9 +927,7 @@ def fit_von_mises_mixture(
     weights = weights[sort_idx]
 
     # Calculate goodness of fit statistics
-    fitted_pdf = mixture_von_mises_pdf(
-        angles, np.deg2rad(means_deg - 180), kappas, weights
-    )
+    fitted_pdf = mixture_von_mises_pdf(angles, np.deg2rad(means_deg - 180), kappas, weights)
     fitted_counts = fitted_pdf * total * bin_width
 
     # R² (coefficient of determination)
@@ -966,9 +944,7 @@ def fit_von_mises_mixture(
 
     # Chi-squared (use a small threshold to avoid overflow from near-zero values)
     nonzero = fitted_counts > 1e-10
-    chi2 = np.sum(
-        (counts[nonzero] - fitted_counts[nonzero]) ** 2 / fitted_counts[nonzero]
-    )
+    chi2 = np.sum((counts[nonzero] - fitted_counts[nonzero]) ** 2 / fitted_counts[nonzero])
 
     # Bhattacharyya coefficient between fit and histogram
     bc = compute_bhattacharyya_coefficient(fitted_pdf, counts)
@@ -992,7 +968,7 @@ def select_n_components(
     counts: np.ndarray,
     max_components: int = 6,
     min_r2: float = 0.85,
-) -> Tuple[int, Dict]:
+) -> tuple[int, dict]:
     """Select optimal number of components using BIC with minimum quality threshold.
 
     Improved: If BIC-selected model has R² < min_r2, increase components until
@@ -1044,7 +1020,7 @@ def select_n_components(
 def plot_fit(
     angles: np.ndarray,
     counts: np.ndarray,
-    fit: Dict,
+    fit: dict,
     pattern_idx: int,
     smarts: str,
     output_path: Path,
@@ -1082,7 +1058,7 @@ def plot_fit(
         fitted_counts,
         "r-",
         linewidth=2,
-        label=f'Fit ({fit["n_components"]} components)',
+        label=f"Fit ({fit['n_components']} components)",
     )
 
     # Mark component means with kappa info
@@ -1100,7 +1076,7 @@ def plot_fit(
     smarts_display = smarts if len(smarts) <= 50 else smarts[:47] + "..."
     ax1.set_title(
         f"Pattern {pattern_idx}: {smarts_display}\n"
-        f'BC={fit["bc"]:.4f}, RMSE={fit["rmse"]:.1f}, '
+        f"BC={fit['bc']:.4f}, RMSE={fit['rmse']:.1f}, "
         f"n={int(total):,}"
     )
     ax1.legend(loc="upper right", fontsize=8)
@@ -1121,7 +1097,7 @@ def plot_fit(
     plt.close(fig)
 
 
-def write_diagnostics_csv(diagnostics: List[Dict], output_path: Path) -> None:
+def write_diagnostics_csv(diagnostics: list[dict], output_path: Path) -> None:
     """Write fit diagnostics to CSV file."""
     import csv
 
@@ -1148,9 +1124,7 @@ def write_diagnostics_csv(diagnostics: List[Dict], output_path: Path) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Assemble univariate SMARTS priors (improved)"
-    )
+    parser = argparse.ArgumentParser(description="Assemble univariate SMARTS priors (improved)")
     parser.add_argument(
         "--torlib",
         type=Path,
@@ -1228,7 +1202,6 @@ def main():
         print(f"Saving diagnostic plots to {args.plot_dir}")
 
     univariate_priors = {}
-    univariate_smarts = []
     diagnostics = []
     skipped = 0
     bc_values = []
@@ -1246,7 +1219,7 @@ def main():
         raw_counts = load_histogram(args.data_dirs, file_pos)
         if raw_counts is None:
             if args.verbose:
-                print(f"  No data found, skipping")
+                print("  No data found, skipping")
             skipped += 1
             continue
 
@@ -1261,13 +1234,11 @@ def main():
         # Seed per pattern so fits are reproducible and independent of the order
         # patterns are processed (the fitter draws random restarts internally).
         np.random.seed(idx)
-        n_comp, fit = select_n_components(
-            angles, counts, args.max_components, args.min_r2
-        )
+        n_comp, fit = select_n_components(angles, counts, args.max_components, args.min_r2)
 
         if fit is None:
             if args.verbose:
-                print(f"  Fitting failed, skipping")
+                print("  Fitting failed, skipping")
             skipped += 1
             continue
 
@@ -1276,9 +1247,7 @@ def main():
         # well-sampled pattern (e.g. >generic_max_counts observations) keeps its
         # data-driven fit even when it resembles a generic, since collapsing it
         # would discard real, hard-won specificity.
-        generic_type, similarity = compare_to_generic_priors(
-            fit, args.similarity_threshold
-        )
+        generic_type, similarity = compare_to_generic_priors(fit, args.similarity_threshold)
         if generic_type and total >= args.generic_max_counts:
             generic_type = None
 
@@ -1349,9 +1318,9 @@ def main():
         write_diagnostics_csv(diagnostics, args.diagnostics_csv)
         print(f"Wrote diagnostics to {args.diagnostics_csv}")
 
-    print(f"\n{'='*60}")
-    print(f"Summary")
-    print(f"{'='*60}")
+    print(f"\n{'=' * 60}")
+    print("Summary")
+    print(f"{'=' * 60}")
     print(f"Patterns processed: {len(patterns)}")
     print(f"Priors fitted:      {len(univariate_priors)}")
     print(f"Skipped:            {skipped}")
@@ -1362,7 +1331,7 @@ def main():
     print(f"  sp3_sp3 matches: {generic_matches['sp3_sp3']}")
     print(f"  sp3_sp2 matches: {generic_matches['sp3_sp2']}")
     print(f"  Custom fits:     {custom_fits}")
-    print(f"\nFit quality statistics:")
+    print("\nFit quality statistics:")
     if bc_values:
         bc_arr = np.array(bc_values)
         rmse_arr = np.array(rmse_values)

@@ -30,7 +30,7 @@ import time
 import warnings
 from collections.abc import Sequence
 from contextlib import contextmanager
-from functools import lru_cache
+from functools import cache
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -41,9 +41,9 @@ from botorch.acquisition.analytic import (
     _scaled_improvement,
 )
 from botorch.acquisition.prior_guided import PriorGuidedAcquisitionFunction
-from botorch.optim.fit import fit_gpytorch_mll_torch
 from botorch.models import SingleTaskGP
 from botorch.optim import optimize_acqf
+from botorch.optim.fit import fit_gpytorch_mll_torch
 from botorch.optim.initializers import gen_batch_initial_conditions
 from botorch.utils.sampling import draw_sobol_samples
 from gpytorch import kernels as gpykernels
@@ -75,6 +75,7 @@ def _suppress_fit_warnings():
         warnings.simplefilter("ignore")
         yield
 
+
 # Marginal-likelihood Adam iterations for a cold GP hyperparameter fit, shared by
 # the value-only acquisition GP, the ensemble-selection GP, and the cold
 # gradient-GP fit (see _fit_gradient_gp); gradient-GP condition-only updates run 0
@@ -85,9 +86,7 @@ def _suppress_fit_warnings():
 _GP_FIT_STEPS = 100
 
 
-def _periodic_kernel_kwargs(
-    num_dims: int, lengthscale_prior: str
-) -> tuple[dict, float | None]:
+def _periodic_kernel_kwargs(num_dims: int, lengthscale_prior: str) -> tuple[dict, float | None]:
     """Shared PeriodicKernel kwargs and optional LogNormal prior median."""
     kwargs: dict = dict(
         period_length_prior=NormalPrior(GP_PERIOD_LENGTH_MEAN, GP_PERIOD_LENGTH_STD)
@@ -225,7 +224,9 @@ def make_covar_module(
     if arm not in COVAR_ARMS:
         raise ValueError(f"arm must be one of {COVAR_ARMS}, got {arm!r}")
     return _periodic_covar_module(
-        num_dims, lengthscale_prior, symmetry_orders=symmetry_orders,
+        num_dims,
+        lengthscale_prior,
+        symmetry_orders=symmetry_orders,
         ard=(arm == "ard" and num_dims >= 2),
     )
 
@@ -313,7 +314,7 @@ def _restrict_gradient_mask(
     else:  # both: half lowest-energy + half most-recent, unioned
         n_best = window // 2
         best_sel = valid[torch.argsort(raw_y[valid])[:n_best]]
-        recent_sel = valid[-(window - n_best):]
+        recent_sel = valid[-(window - n_best) :]
         sel = torch.unique(torch.cat([best_sel, recent_sel]))
     new_mask = torch.zeros_like(mask)
     new_mask[sel] = True
@@ -339,17 +340,13 @@ class _SymmetryScaledPrior(torch.nn.Module):
         return self.prior_module(X, symmetry_orders=self.sym_orders)
 
 
-def _periods_deg_array(
-    num_dims: int, symmetry_orders: Sequence[int] | None
-) -> np.ndarray:
+def _periods_deg_array(num_dims: int, symmetry_orders: Sequence[int] | None) -> np.ndarray:
     """Per-dihedral irreducible period in degrees (``360 / m_j``)."""
     if symmetry_orders is None:
         return np.full(num_dims, 360.0, dtype=float)
     orders = np.asarray(symmetry_orders, dtype=float)
     if orders.shape != (num_dims,):
-        raise ValueError(
-            f"symmetry_orders length {orders.shape} != num_dims ({num_dims},)"
-        )
+        raise ValueError(f"symmetry_orders length {orders.shape} != num_dims ({num_dims},)")
     return 360.0 / orders
 
 
@@ -423,15 +420,23 @@ def _fit_gradient_gp(
     # resolved PER FIT, not once at setup, because it depends on the current n: the
     # cap keeps everything early and tightens as observations accumulate.
     window = resolve_gradient_window(
-        train_x.shape[0], train_x.shape[1],
-        gradient_window, gradient_matrix_cap, gradient_window_min,
+        train_x.shape[0],
+        train_x.shape[1],
+        gradient_window,
+        gradient_matrix_cap,
+        gradient_window_min,
     )
     mask = _restrict_gradient_mask(mask, raw_y, window, gradient_keep)
     grad_scaled = torch.nan_to_num(grad_scaled, nan=0.0)
 
     gp = GradientEnhancedPeriodicGP(
-        train_x, train_y, grad_scaled, grad_mask=mask, period=1.0,
-        kernel_arm=kernel_arm, condition=False,
+        train_x,
+        train_y,
+        grad_scaled,
+        grad_mask=mask,
+        period=1.0,
+        kernel_arm=kernel_arm,
+        condition=False,
         symmetry_orders=symmetry_orders,
     )
     if frozen_hypers is None:
@@ -456,10 +461,8 @@ _CERT_POOL_SIZE = 1024
 _CERT_POOL_SEED = 12345
 
 
-@lru_cache(maxsize=None)
-def _cert_sobol_pool(
-    num_dims: int, dtype: torch.dtype, device: torch.device
-) -> torch.Tensor:
+@cache
+def _cert_sobol_pool(num_dims: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     """The certificate's fixed Sobol space-filling pool over [0, 1]^num_dims.
 
     Size and scramble seed are constants, so the pool is identical every step and
@@ -473,9 +476,9 @@ def _cert_sobol_pool(
             torch.ones(num_dims, device=device, dtype=dtype),
         ]
     )
-    return draw_sobol_samples(
-        bounds=bounds, n=_CERT_POOL_SIZE, q=1, seed=_CERT_POOL_SEED
-    ).squeeze(1)
+    return draw_sobol_samples(bounds=bounds, n=_CERT_POOL_SIZE, q=1, seed=_CERT_POOL_SEED).squeeze(
+        1
+    )
 
 
 # Feasible-pool sizing for the clash-constrained acquisition. The pool is drawn in
@@ -530,9 +533,13 @@ def _draw_feasible_pool(
 
 
 @contextmanager
-def _count_module_calls(module: torch.nn.Module | None, stats: dict | None,
-                        calls_key: str | None = None, points_key: str | None = None,
-                        time_key: str | None = None):
+def _count_module_calls(
+    module: torch.nn.Module | None,
+    stats: dict | None,
+    calls_key: str | None = None,
+    points_key: str | None = None,
+    time_key: str | None = None,
+):
     """Accumulate call count, batch points and/or forward time of ``module`` into
     ``stats`` while the block runs (forward hooks, removed on exit).
 
@@ -561,8 +568,7 @@ def _count_module_calls(module: torch.nn.Module | None, stats: dict | None,
         if time_key is not None and t_start:
             stats[time_key] += time.perf_counter() - t_start.pop()
 
-    handles = [module.register_forward_pre_hook(pre),
-               module.register_forward_hook(post)]
+    handles = [module.register_forward_pre_hook(pre), module.register_forward_hook(post)]
     try:
         yield
     finally:
@@ -629,9 +635,18 @@ def _optimize_acqf_clash_free(
     ``acq_restarts``. Initialization scoring (feasible pool or raw samples) is excluded.
     """
     num_dims = bounds.shape[1]
-    pool = None if feasible is None else _draw_feasible_pool(
-        feasible, num_dims, num_restarts, bounds.dtype, bounds.device,
-        seed_offset=seed_offset, periods_deg=periods_deg,
+    pool = (
+        None
+        if feasible is None
+        else _draw_feasible_pool(
+            feasible,
+            num_dims,
+            num_restarts,
+            bounds.dtype,
+            bounds.device,
+            seed_offset=seed_offset,
+            periods_deg=periods_deg,
+        )
     )
     if pool is None:
         # Unconstrained: the same raw-sample initialization optimize_acqf would run
@@ -640,8 +655,12 @@ def _optimize_acqf_clash_free(
         restart_kwargs = {
             "num_restarts": num_restarts,
             "batch_initial_conditions": gen_batch_initial_conditions(
-                acq_function=acqf, bounds=bounds, q=1,
-                num_restarts=num_restarts, raw_samples=raw_samples, options={},
+                acq_function=acqf,
+                bounds=bounds,
+                q=1,
+                num_restarts=num_restarts,
+                raw_samples=raw_samples,
+                options={},
             ),
         }
     else:
@@ -723,9 +742,7 @@ def _compute_certificate(
         # helpers), so alpha_max is unchanged; base_acqf supplies best_f/maximize and
         # must stay the UNWRAPPED log-EI (no PiBO term) so the rule sees unbiased EI.
         sigma = var_std.clamp_min(1e-12).sqrt()
-        u = _scaled_improvement(
-            mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize
-        )
+        u = _scaled_improvement(mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize)
         # exp() recovers plain EI; scale standardized -> energy units by y_std.
         ei_energy = torch.exp(_log_ei_helper(u) + sigma.log()) * y_std_s
 
@@ -733,10 +750,7 @@ def _compute_certificate(
     mu_min = -(float(mu_std.max()) * y_std_s + neg_mean_s)
     # min_x [E_mean - beta*E_sd] = -(neg_mean + y_std * max_x(mu_std + beta*sd_std)),
     # one bound per beta (the argmax point differs per beta, so compute each).
-    lb = [
-        -(neg_mean_s + y_std_s * float((mu_std + beta * sd_std).max()))
-        for beta in betas
-    ]
+    lb = [-(neg_mean_s + y_std_s * float((mu_std + beta * sd_std).max())) for beta in betas]
     alpha_max = float(ei_energy.max())
     return {"mu_min": mu_min, "lb": lb, "alpha_max": alpha_max}
 
@@ -821,7 +835,8 @@ def _select_next_points_botorch(
     train_x = _deg_to_unit(
         train_X,
         torch.as_tensor(periods_deg, dtype=train_X.dtype, device=train_X.device)
-        if has_symmetry else 360.0,
+        if has_symmetry
+        else 360.0,
     )
 
     # Clip the energies if needed
@@ -843,7 +858,12 @@ def _select_next_points_botorch(
     with _suppress_fit_warnings():
         if use_gradients and observed_gradients is not None:
             gp = _fit_gradient_gp(
-                train_x, train_y, raw_y, energy_cap, observed_gradients, y_std,
+                train_x,
+                train_y,
+                raw_y,
+                energy_cap,
+                observed_gradients,
+                y_std,
                 frozen_hypers=gp_frozen_hypers,
                 gradient_window=gradient_window,
                 gradient_matrix_cap=gradient_matrix_cap,
@@ -855,9 +875,7 @@ def _select_next_points_botorch(
             # Snapshot the fitted hyperparameters only when the caller asks (cold-fit
             # steps), so frozen condition-only steps don't clone them needlessly.
             if gp_hyper_out is not None:
-                gp_hyper_out["hypers"] = {
-                    k: v.detach().clone() for k, v in gp.state_dict().items()
-                }
+                gp_hyper_out["hypers"] = {k: v.detach().clone() for k, v in gp.state_dict().items()}
         else:
             # TODO: make the GP only once and reuse via updates
             gp = _fit_value_gp(
@@ -915,8 +933,13 @@ def _select_next_points_botorch(
         acq_stats: dict | None = {} if cert_out is not None else None
         with _count_module_calls(effective_prior, acq_stats, time_key="t_prior"):
             candidate = _optimize_acqf_clash_free(
-                acqf, bounds, acq_num_restarts, acq_raw_samples, feasible,
-                seed_offset=feasible_seed_offset, periods_deg=periods_deg,
+                acqf,
+                bounds,
+                acq_num_restarts,
+                acq_raw_samples,
+                feasible,
+                seed_offset=feasible_seed_offset,
+                periods_deg=periods_deg,
                 stats=acq_stats,
             )
         t_acq = time.perf_counter() - _t_acq0
@@ -927,14 +950,12 @@ def _select_next_points_botorch(
     # term) so the log-EI rule sees the unbiased acquisition.
     if cert_out is not None:
         cert_out["t_gp_fit"] = t_gp_fit  # GP construction + fit/condition
-        cert_out["t_acq"] = t_acq        # acquisition build + optimize_acqf
-        cert_out["t_prior"] = 0.0        # overwritten below when PiBO was active
+        cert_out["t_acq"] = t_acq  # acquisition build + optimize_acqf
+        cert_out["t_prior"] = 0.0  # overwritten below when PiBO was active
         cert_out.update(acq_stats)
         _t_cert0 = time.perf_counter()
         cert_out.update(
-            _compute_certificate(
-                gp, base_acqf, train_x, candidate, y_std, neg_mean, cert_betas
-            )
+            _compute_certificate(gp, base_acqf, train_x, candidate, y_std, neg_mean, cert_betas)
         )
         cert_out["t_cert"] = time.perf_counter() - _t_cert0
 

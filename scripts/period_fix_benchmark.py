@@ -55,8 +55,10 @@ def run_once(smiles: str, seed: int, period_mean: float) -> np.ndarray:
 
 def main():
     print(f"init_steps={INIT_STEPS}  n_steps={N_STEPS}  seeds={SEEDS}")
-    print(f"{'molecule':<17}{'d':>3}  {'best old(360)':>14}{'best new(1.0)':>14}"
-          f"{'improvement':>13}{'new wins':>10}")
+    print(
+        f"{'molecule':<17}{'d':>3}  {'best old(360)':>14}{'best new(1.0)':>14}"
+        f"{'improvement':>13}{'new wins':>10}"
+    )
     grand_old, grand_new = [], []
     wins = losses = ties = 0
     for name, smiles in MOLECULES.items():
@@ -79,14 +81,19 @@ def main():
         mo, mn = float(np.mean(best_old)), float(np.mean(best_new))
         grand_old.append(mo)
         grand_new.append(mn)
-        print(f"{name:<17}{d:>3}  {mo:>14.4f}{mn:>14.4f}{mo - mn:>13.4f}"
-              f"{f'{nwin}/{len(SEEDS)}':>10}")
+        print(
+            f"{name:<17}{d:>3}  {mo:>14.4f}{mn:>14.4f}{mo - mn:>13.4f}{f'{nwin}/{len(SEEDS)}':>10}"
+        )
     print("-" * 71)
-    print(f"{'mean':<20}  {np.mean(grand_old):>14.4f}{np.mean(grand_new):>14.4f}"
-          f"{np.mean(grand_old) - np.mean(grand_new):>13.4f}")
+    print(
+        f"{'mean':<20}  {np.mean(grand_old):>14.4f}{np.mean(grand_new):>14.4f}"
+        f"{np.mean(grand_old) - np.mean(grand_new):>13.4f}"
+    )
     print(f"\nper-(molecule,seed) record  new better: {wins}   worse: {losses}   tie: {ties}")
-    print("(energies relative to start geometry, eV; lower = better;"
-          " positive improvement = new period found a lower minimum)")
+    print(
+        "(energies relative to start geometry, eV; lower = better;"
+        " positive improvement = new period found a lower minimum)"
+    )
 
 
 if __name__ == "__main__":

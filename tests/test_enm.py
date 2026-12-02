@@ -39,12 +39,14 @@ def test_bmatrix_degenerate_dihedral_is_finite():
     # Coincident central-bond atoms (b2 = p[2]-p[1] = 0) make b2/|b2| a 0/0 NaN that
     # propagates to the autograd gradient without the guard. dihedral_bmatrix must
     # return a finite row, not push NaN into the ANM projection.
-    pos = np.array([
-        [0.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],   # atom 2 coincides with atom 1 -> central bond b2 = 0
-        [1.0, 1.0, 0.0],
-    ])
+    pos = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],  # atom 2 coincides with atom 1 -> central bond b2 = 0
+            [1.0, 1.0, 0.0],
+        ]
+    )
     B = dihedral_bmatrix(pos, [(0, 1, 2, 3)])
     assert np.isfinite(B).all()
 

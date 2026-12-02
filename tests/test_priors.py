@@ -16,13 +16,13 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bouquet.priors import (
+    TOPOLOGY_DEFINITIONS,
     BivariateAssignment,
     BivariateSMARTS,
     BivariateTopology,
     BivariateVonMisesMixture,
-    DihedralPriorModule,
     DihedralPriorMatcher,
-    TOPOLOGY_DEFINITIONS,
+    DihedralPriorModule,
 )
 
 rdkit = pytest.importorskip("rdkit")
@@ -111,7 +111,7 @@ def test_peak_modes_agree_with_forward():
         max_concentration=None,
     )
     axes, _uniform = module.peak_modes()
-    (_dims, candidates), = axes
+    ((_dims, candidates),) = axes
 
     for (mu,), _w in candidates:
         here = module(torch.tensor([[mu]]))
@@ -189,9 +189,7 @@ def test_y_shape_matches_branched_skeleton():
 def _matcher(topology: BivariateTopology, smarts: str) -> DihedralPriorMatcher:
     return DihedralPriorMatcher(
         univariate_smarts=[],
-        bivariate_smarts=[
-            BivariateSMARTS(smarts=smarts, prior_type="p", topology=topology)
-        ],
+        bivariate_smarts=[BivariateSMARTS(smarts=smarts, prior_type="p", topology=topology)],
     )
 
 
@@ -243,7 +241,7 @@ def test_overlapping_pairs_stay_disjoint():
     matcher = _matcher(BivariateTopology.ADJACENT, smarts)
     chain = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 6]
     # Backbone dihedrals 0..3 along the heptane chain: (0,1), (1,2), (2,3) overlap.
-    dihedrals = [tuple(chain[k:k + 4]) for k in range(4)]
+    dihedrals = [tuple(chain[k : k + 4]) for k in range(4)]
     result = matcher.match_bivariate(mol, dihedrals)
 
     dims = [d for pair in result for d in pair]
@@ -287,9 +285,7 @@ def test_transposed_assignment_changes_the_density():
 def test_max_concentration_clamps_bivariate_kappa():
     """A near-delta histogram fit becomes a finite-width basin for the optimizer."""
     mixture = BivariateVonMisesMixture(
-        components=[
-            {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 9000.0, "kappa2": 3.0}
-        ],
+        components=[{"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 9000.0, "kappa2": 3.0}],
         weights=[1.0],
         max_concentration=50.0,
     )

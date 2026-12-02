@@ -1,11 +1,9 @@
 """Pytest configuration and shared fixtures for Bouquet tests."""
 
-import os
 import tempfile
+from collections.abc import Generator
 from pathlib import Path
-from typing import Generator
 
-import numpy as np
 import pytest
 from ase import Atoms
 
@@ -48,11 +46,11 @@ def simple_atoms() -> Atoms:
     """Create a simple water molecule for testing."""
     # Water molecule (H2O)
     positions = [
-        [0.0, 0.0, 0.0],      # O
-        [0.96, 0.0, 0.0],     # H
-        [-0.24, 0.93, 0.0],   # H
+        [0.0, 0.0, 0.0],  # O
+        [0.96, 0.0, 0.0],  # H
+        [-0.24, 0.93, 0.0],  # H
     ]
-    return Atoms('OH2', positions=positions)
+    return Atoms("OH2", positions=positions)
 
 
 @pytest.fixture
@@ -60,16 +58,16 @@ def ethane_atoms() -> Atoms:
     """Create an ethane molecule (C2H6) for testing dihedrals."""
     # Ethane molecule - staggered conformation
     positions = [
-        [0.0, 0.0, 0.0],         # C1
-        [1.54, 0.0, 0.0],        # C2
-        [-0.36, 1.03, 0.0],      # H1
-        [-0.36, -0.51, 0.89],    # H2
-        [-0.36, -0.51, -0.89],   # H3
-        [1.90, 1.03, 0.0],       # H4
-        [1.90, -0.51, 0.89],     # H5
-        [1.90, -0.51, -0.89],    # H6
+        [0.0, 0.0, 0.0],  # C1
+        [1.54, 0.0, 0.0],  # C2
+        [-0.36, 1.03, 0.0],  # H1
+        [-0.36, -0.51, 0.89],  # H2
+        [-0.36, -0.51, -0.89],  # H3
+        [1.90, 1.03, 0.0],  # H4
+        [1.90, -0.51, 0.89],  # H5
+        [1.90, -0.51, -0.89],  # H6
     ]
-    return Atoms('C2H6', positions=positions)
+    return Atoms("C2H6", positions=positions)
 
 
 @pytest.fixture

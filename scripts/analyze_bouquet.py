@@ -11,14 +11,15 @@ Output: A combined CSV with columns:
   - min_unconstrained_{suffix} for each input file
 """
 
-import pandas as pd
 import argparse
 from pathlib import Path
+
+import pandas as pd
 
 
 def get_unconstrained_columns(df: pd.DataFrame) -> list[str]:
     """Find all e_e0_unconstrained columns in the dataframe."""
-    return [col for col in df.columns if col.endswith('_e_e0_unconstrained')]
+    return [col for col in df.columns if col.endswith("_e_e0_unconstrained")]
 
 
 def compute_min_unconstrained(df: pd.DataFrame) -> pd.Series:
@@ -39,8 +40,8 @@ def extract_suffix_from_filename(filepath: Path) -> str:
     Assumes format: {prefix}-{suffix}.csv
     """
     stem = filepath.stem  # e.g., 'platinum-ei'
-    if '-' in stem:
-        return stem.split('-')[-1]
+    if "-" in stem:
+        return stem.split("-")[-1]
     else:
         # Fallback: use the whole stem if no hyphen
         return stem
@@ -66,12 +67,10 @@ def process_files(input_files: list[Path], output_file: Path) -> pd.DataFrame:
         df = pd.read_csv(filepath)
 
         # Validate required columns before any access
-        required = {'name', 'num_dihedrals'}
+        required = {"name", "num_dihedrals"}
         missing = required - set(df.columns)
         if missing:
-            raise ValueError(
-                f"Missing required column(s) {sorted(missing)} in {filepath}"
-            )
+            raise ValueError(f"Missing required column(s) {sorted(missing)} in {filepath}")
 
         # Extract suffix for column naming
         suffix = extract_suffix_from_filename(filepath)
@@ -82,20 +81,22 @@ def process_files(input_files: list[Path], output_file: Path) -> pd.DataFrame:
 
         if result_df is None:
             # Initialize result with name and num_dihedrals from first file
-            result_df = df[['name', 'num_dihedrals']].copy()
+            result_df = df[["name", "num_dihedrals"]].copy()
             result_df[min_col_name] = min_values
         else:
             # Verify that names match across files (same names, same order:
             # the quick path below assigns by position, so order must match).
-            if not df['name'].equals(result_df['name']):
+            if not df["name"].equals(result_df["name"]):
                 print(f"  Warning: Names in {filepath} don't match the first file!")
                 print("  Attempting to merge by name...")
-                temp_df = df[['name']].copy()
+                temp_df = df[["name"]].copy()
                 temp_df[min_col_name] = min_values
-                result_df = result_df.merge(temp_df, on='name', how='outer')
+                result_df = result_df.merge(temp_df, on="name", how="outer")
                 n_missing = result_df[min_col_name].isna().sum()
                 if n_missing:
-                    print(f"  Warning: {n_missing} rows have no {min_col_name} after merge (name mismatch)")
+                    print(
+                        f"  Warning: {n_missing} rows have no {min_col_name} after merge (name mismatch)"
+                    )
             else:
                 result_df[min_col_name] = min_values
 
@@ -117,16 +118,17 @@ def main():
         description="Analyze bouquet CSV files and extract minimum unconstrained energies."
     )
     parser.add_argument(
-        'input_files',
-        nargs='+',
+        "input_files",
+        nargs="+",
         type=Path,
-        help="Input CSV files (e.g., platinum-ei.csv platinum-lei.csv)"
+        help="Input CSV files (e.g., platinum-ei.csv platinum-lei.csv)",
     )
     parser.add_argument(
-        '-o', '--output',
+        "-o",
+        "--output",
         type=Path,
-        default=Path('bouquet_analysis.csv'),
-        help="Output CSV file (default: bouquet_analysis.csv)"
+        default=Path("bouquet_analysis.csv"),
+        help="Output CSV file (default: bouquet_analysis.csv)",
     )
 
     args = parser.parse_args()
@@ -143,5 +145,5 @@ def main():
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     exit(main())

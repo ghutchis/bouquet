@@ -45,9 +45,9 @@ from bouquet.setup import (
     _heavy_atom_indices,
     _kabsch_rmsd,
     _periodic_torsion_rms_deg,
-    ff_optimize_confs,
     bonds_broken,
     bonds_formed,
+    ff_optimize_confs,
     geometry_bond_set,
 )
 from bouquet.surrogate import _select_next_points_botorch
@@ -84,8 +84,13 @@ def _collective_kick_relax(
     Returns (energy [eV], relaxed atoms). A failed constrained stage returns the
     failure sentinel immediately, without starting the free relaxation."""
     constrained_energy, atoms = evaluate_energy(
-        target_deg, anchor, dihedrals, calc, relaxCalc,
-        relax=True, steps=_LOWMODE_CONSTRAINED_STEPS,
+        target_deg,
+        anchor,
+        dihedrals,
+        calc,
+        relaxCalc,
+        relax=True,
+        steps=_LOWMODE_CONSTRAINED_STEPS,
     )
     if _relax_failed(constrained_energy):
         return RELAX_FAILURE_ENERGY_EV, atoms
@@ -129,9 +134,7 @@ def _collective_clash_reject(
     if anchor is not None and dihedrals is not None and detector is not None:
         from bouquet.clash import TorsionFeasibility, TorsionGeometry
 
-        feasibility = TorsionFeasibility(
-            TorsionGeometry(anchor, dihedrals), detector
-        )
+        feasibility = TorsionFeasibility(TorsionGeometry(anchor, dihedrals), detector)
     feasible = bool(feasibility(np.asarray(target_deg, dtype=float)[None, :])[0])
     if not feasible:
         state.n_collective_clash_rejects += 1
@@ -240,12 +243,13 @@ def _low_mode_move(
     V = None
     if state.lowmode_kick_dir == "enm":
         from bouquet.enm import enm_dihedral_modes
+
         chains = [tuple(di.chain) for di in dihedrals]
         V = enm_dihedral_modes(anchor.get_positions(), chains, k)
-        if V.shape[1] == 0:                      # no usable ENM mode
+        if V.shape[1] == 0:  # no usable ENM mode
             V = None
-    if V is None:                                # PCA (default, or ENM fallback)
-        _, V = ss.pca_basis(k)                   # (d, k) tangent (radian) directions
+    if V is None:  # PCA (default, or ENM fallback)
+        _, V = ss.pca_basis(k)  # (d, k) tangent (radian) directions
     direction = V[:, rng.integers(V.shape[1])]
     nrm = float(np.linalg.norm(direction))
     if nrm < 1e-12:
@@ -263,9 +267,7 @@ def _low_mode_move(
     return _collective_result(state, atoms, energy, dihedrals, calc, relaxCalc)
 
 
-def _build_category_groups(
-    category_assignments: dict | None, n_dihedrals: int
-) -> list[list[int]]:
+def _build_category_groups(category_assignments: dict | None, n_dihedrals: int) -> list[list[int]]:
     """Partition dihedral indices into tied categories for the category move.
 
     Two dihedrals share a group iff the SMARTS matcher assigned them the same
@@ -295,9 +297,7 @@ def _build_category_groups(
     return groups
 
 
-def _sample_category_z_from_prior(
-    state: OptimizationState, rng: np.random.Generator
-) -> np.ndarray:
+def _sample_category_z_from_prior(state: OptimizationState, rng: np.random.Generator) -> np.ndarray:
     """Draw one reduced-space point (one value per category group, degrees) from the
     prior, for warming up the reduced-space GP. Each group's value is sampled from a
     mode of that category's fitted 1D von Mises mixture (weighted by mixture weight,
@@ -312,7 +312,7 @@ def _sample_category_z_from_prior(
         if dist is None:
             z[gi] = rng.uniform(0.0, 360.0)
             continue
-        locs = dist.component_distribution.loc.detach().cpu().numpy()      # radians
+        locs = dist.component_distribution.loc.detach().cpu().numpy()  # radians
         probs = dist.mixture_distribution.probs.detach().cpu().numpy()
         probs = probs / probs.sum()
         k = int(rng.choice(len(locs), p=probs))
@@ -466,13 +466,16 @@ def _elite_basins_for_gc(
     for i in order:
         c = coords_deg[i] % periods_deg
         if all(
-            _periodic_torsion_rms_deg(c, prev, periods_deg) >= _GC_ELITE_SEP_DEG
-            for prev in elites
+            _periodic_torsion_rms_deg(c, prev, periods_deg) >= _GC_ELITE_SEP_DEG for prev in elites
         ):
             elites.append(c)
             if len(elites) >= _GC_TOP_K:
                 break
-    return np.asarray(elites, dtype=float) if elites else np.empty((0, coords_deg.shape[1]), dtype=float)
+    return (
+        np.asarray(elites, dtype=float)
+        if elites
+        else np.empty((0, coords_deg.shape[1]), dtype=float)
+    )
 
 
 def _propose_gc_crossover(
@@ -676,8 +679,11 @@ def build_ring_graft_candidates(
         scaffold.set_positions(spos)
         feas = (
             build_feasibility(
-                scaffold, mol, dihedrals,
-                threshold=clash_threshold, exclude_hbonds=clash_exclude_hbonds,
+                scaffold,
+                mol,
+                dihedrals,
+                threshold=clash_threshold,
+                exclude_hbonds=clash_exclude_hbonds,
             )
             if clash_constraint
             else None

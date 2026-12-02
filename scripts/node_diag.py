@@ -35,13 +35,19 @@ Usage
   # compare afterwards
   pixi run python scripts/node_diag.py --compare diag_laptop.json --load diag_node*.json
 """
+
 import os
 
 # NODE_DIAG_THREADS=k tests whether giving a trial k BLAS/torch threads helps
 # (production pins 1 for bit-reproducibility; see sweep_common.pinned_env).
 THREADS = int(os.environ.get("NODE_DIAG_THREADS", "1"))
-for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
-           "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+for _v in (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
     os.environ[_v] = str(THREADS)
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
@@ -96,19 +102,39 @@ def environment():
         "python": platform.python_version(),
         "torch": torch.__version__,
         "torch_threads": torch.get_num_threads(),
-        "torch_blas": re.findall(r"(?:BLAS_INFO|LAPACK_INFO|USE_MKL|CPU capability usage)[=:] ?\w+",
-                                 torch.__config__.show()),
+        "torch_blas": re.findall(
+            r"(?:BLAS_INFO|LAPACK_INFO|USE_MKL|CPU capability usage)[=:] ?\w+",
+            torch.__config__.show(),
+        ),
         "numpy": np.__version__,
         "versions": _versions(),
         "botorch_fast_path_blockers": _fast_path_blockers(),
         "os_cpu_count": os.cpu_count(),
         "loadavg": os.getloadavg(),
-        "thread_env": {k: os.environ.get(k) for k in (
-            "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
-            "KMP_BLOCKTIME", "OMP_PROC_BIND", "MKL_CBWR")},
-        "slurm": {k: v for k, v in os.environ.items() if k in (
-            "SLURM_JOB_ID", "SLURM_ARRAY_TASK_ID", "SLURM_CPUS_PER_TASK",
-            "SLURM_JOB_PARTITION", "SLURM_NODELIST", "SLURM_CPU_BIND")},
+        "thread_env": {
+            k: os.environ.get(k)
+            for k in (
+                "OMP_NUM_THREADS",
+                "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "KMP_BLOCKTIME",
+                "OMP_PROC_BIND",
+                "MKL_CBWR",
+            )
+        },
+        "slurm": {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            in (
+                "SLURM_JOB_ID",
+                "SLURM_ARRAY_TASK_ID",
+                "SLURM_CPUS_PER_TASK",
+                "SLURM_JOB_PARTITION",
+                "SLURM_NODELIST",
+                "SLURM_CPU_BIND",
+            )
+        },
     }
     if hasattr(os, "sched_getaffinity"):
         env["affinity"] = sorted(os.sched_getaffinity(0))
@@ -119,38 +145,55 @@ def environment():
     cpuinfo = _read("/proc/cpuinfo")
     if cpuinfo:
         lines = cpuinfo.splitlines()
-        env["cpu_model"] = next((l.split(":", 1)[1].strip() for l in lines
-                                 if l.startswith("model name")), None)
+        env["cpu_model"] = next(
+            (l.split(":", 1)[1].strip() for l in lines if l.startswith("model name")), None
+        )
         flags = next((l.split(":", 1)[1].split() for l in lines if l.startswith("flags")), [])
-        env["cpu_flags"] = [f for f in ("avx2", "fma", "avx512f", "avx512_bf16", "amx_tile")
-                            if f in flags]
+        env["cpu_flags"] = [
+            f for f in ("avx2", "fma", "avx512f", "avx512_bf16", "amx_tile") if f in flags
+        ]
         mhz = [float(l.split(":")[1]) for l in lines if l.startswith("cpu MHz")]
         if mhz:
             env["cpu_mhz_min_med_max"] = (min(mhz), statistics.median(mhz), max(mhz))
         # SMT sibling of our first core: if a co-tenant runs there we share the core.
         aff = env.get("affinity") or [0]
         env["smt_siblings_of_first_cpu"] = _read(
-            f"/sys/devices/system/cpu/cpu{aff[0]}/topology/thread_siblings_list")
+            f"/sys/devices/system/cpu/cpu{aff[0]}/topology/thread_siblings_list"
+        )
         env["governor"] = _read(f"/sys/devices/system/cpu/cpu{aff[0]}/cpufreq/scaling_governor")
     else:
         try:
             env["cpu_model"] = subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
-                text=True, timeout=5).stdout.strip()
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout.strip()
         except Exception:
             pass
     status = _read("/proc/self/status")
     if status:
         env["threads_after_import"] = next(
-            (int(l.split()[1]) for l in status.splitlines() if l.startswith("Threads:")), None)
+            (int(l.split()[1]) for l in status.splitlines() if l.startswith("Threads:")), None
+        )
     return env
 
 
 def _versions():
     import importlib.metadata as md
+
     out = {}
-    for pkg in ("torch", "botorch", "gpytorch", "linear_operator", "scipy", "numpy",
-                "xtb", "ase", "rdkit"):
+    for pkg in (
+        "torch",
+        "botorch",
+        "gpytorch",
+        "linear_operator",
+        "scipy",
+        "numpy",
+        "xtb",
+        "ase",
+        "rdkit",
+    ):
         try:
             out[pkg] = md.version(pkg)
         except md.PackageNotFoundError:
@@ -164,6 +207,7 @@ def _fast_path_blockers():
     bouquet runs at startup; any failure is recorded rather than aborting the report."""
     try:
         from bouquet.surrogate import botorch_fast_path_blockers
+
         return botorch_fast_path_blockers()
     except Exception as e:
         return [f"unknown ({e!r})"]
@@ -180,8 +224,12 @@ def bench(fn, reps, warmup=1):
         fn()
         walls.append(time.perf_counter() - t)
     cpu, wall = time.process_time() - cpu0, time.perf_counter() - w0
-    return {"median_ms": 1e3 * statistics.median(walls), "min_ms": 1e3 * min(walls),
-            "cpu_over_wall": cpu / wall if wall > 0 else None, "reps": reps}
+    return {
+        "median_ms": 1e3 * statistics.median(walls),
+        "min_ms": 1e3 * min(walls),
+        "cpu_over_wall": cpu / wall if wall > 0 else None,
+        "reps": reps,
+    }
 
 
 def k_python_loop():
@@ -209,8 +257,10 @@ def make_kernels(quick):
 
     n = 20_000_000
     sa, sb, sc = np.empty(n), np.random.rand(n), np.random.rand(n)
-    ks["stream_triad"] = (lambda: np.add(sb, np.multiply(sc, 3.0, out=sa), out=sa),
-                          3 if quick else 10)
+    ks["stream_triad"] = (
+        lambda: np.add(sb, np.multiply(sc, 3.0, out=sa), out=sa),
+        3 if quick else 10,
+    )
 
     N = 4000
     m = torch.rand(N, N, dtype=torch.float64, generator=g)
@@ -220,10 +270,14 @@ def make_kernels(quick):
     rhs = torch.rand(N, 24, dtype=torch.float64, generator=g)
     L32, rhs32 = L.float(), rhs.float()
     ks["gemv_4000"] = (lambda: L @ v, 10 if quick else 40)
-    ks["trsm_4000_24_f64"] = (lambda: torch.linalg.solve_triangular(L, rhs, upper=False),
-                              5 if quick else 20)
-    ks["trsm_4000_24_f32"] = (lambda: torch.linalg.solve_triangular(L32, rhs32, upper=False),
-                              5 if quick else 20)
+    ks["trsm_4000_24_f64"] = (
+        lambda: torch.linalg.solve_triangular(L, rhs, upper=False),
+        5 if quick else 20,
+    )
+    ks["trsm_4000_24_f32"] = (
+        lambda: torch.linalg.solve_triangular(L32, rhs32, upper=False),
+        5 if quick else 20,
+    )
     return ks
 
 
@@ -252,15 +306,32 @@ def _synthetic_gp(n, n_cold, D=12):
 
     x0, y0, s0 = prep(n_cold)
     t0 = time.perf_counter()
-    gp = S._fit_gradient_gp(x0, y0, raw[:n_cold], big[:n_cold], grad[:n_cold], s0,
-                            gradient_matrix_cap=4000, gradient_window_min=50)
+    gp = S._fit_gradient_gp(
+        x0,
+        y0,
+        raw[:n_cold],
+        big[:n_cold],
+        grad[:n_cold],
+        s0,
+        gradient_matrix_cap=4000,
+        gradient_window_min=50,
+    )
     timings = {"cold_fit_s": time.perf_counter() - t0}
     if n > n_cold:
         hyp = {k: v.detach().clone() for k, v in gp.state_dict().items()}
         x1, y1, s1 = prep(n)
         t0 = time.perf_counter()
-        gp = S._fit_gradient_gp(x1, y1, raw, big, grad, s1, frozen_hypers=hyp,
-                                gradient_matrix_cap=4000, gradient_window_min=50)
+        gp = S._fit_gradient_gp(
+            x1,
+            y1,
+            raw,
+            big,
+            grad,
+            s1,
+            frozen_hypers=hyp,
+            gradient_matrix_cap=4000,
+            gradient_window_min=50,
+        )
         timings["condition_s"] = time.perf_counter() - t0
     else:
         y1 = y0
@@ -294,6 +365,7 @@ def acq_kernels(quick):
 def _acq_kernels_at(tag, n, n_cold, D, bounds, quick):
     """Per-call and whole-optimizer timings at one (n, N) operating point."""
     from botorch.acquisition.analytic import LogExpectedImprovement
+
     from bouquet import surrogate as S
 
     out = {}
@@ -308,8 +380,11 @@ def _acq_kernels_at(tag, n, n_cold, D, bounds, quick):
 
     name = "acq_call" if tag == "N3900" else f"acq_call_{tag}"
     out[name] = dict(bench(call, 5 if quick else 30, warmup=2), N=N, **tm)
-    print(f"  {name:18s} {out[name]['median_ms']:9.2f} ms  (N={N}, "
-          f"cold fit {tm['cold_fit_s']:.2f} s)", flush=True)
+    print(
+        f"  {name:18s} {out[name]['median_ms']:9.2f} ms  (N={N}, "
+        f"cold fit {tm['cold_fit_s']:.2f} s)",
+        flush=True,
+    )
 
     # Count acquisition calls with our own hook (not the optimizer's ``stats``
     # argument), so this also works against an older bouquet checkout. The
@@ -331,8 +406,13 @@ def _acq_kernels_at(tag, n, n_cold, D, bounds, quick):
 
     r = bench(opt, 1 if quick else 3, warmup=1)
     calls = stats["calls"]
-    out[f"acq_opt_{tag}"] = dict(r, N=N, acq_calls=calls, acq_points=stats["points"],
-                                 ms_per_call=r["median_ms"] / calls if calls else None)
+    out[f"acq_opt_{tag}"] = dict(
+        r,
+        N=N,
+        acq_calls=calls,
+        acq_points=stats["points"],
+        ms_per_call=r["median_ms"] / calls if calls else None,
+    )
     print(f"  {'acq_opt_' + tag:18s} {r['median_ms']:9.2f} ms  ({calls} calls)", flush=True)
     return out
 
@@ -353,8 +433,9 @@ def xtb_kernel(quick):
     params.randomSeed = 0xF00D
     AllChem.EmbedMolecule(mol, params)
     AllChem.MMFFOptimizeMolecule(mol)
-    atoms = Atoms([a.GetSymbol() for a in mol.GetAtoms()],
-                  positions=mol.GetConformer().GetPositions())
+    atoms = Atoms(
+        [a.GetSymbol() for a in mol.GetAtoms()], positions=mol.GetConformer().GetPositions()
+    )
     calc = XTB(method="GFN2-xTB")
     atoms.calc = calc
 
@@ -379,7 +460,9 @@ def run(quick, skip_acq, skip_xtb):
         try:
             fn, reps, nat = xtb_kernel(quick)
             out["kernels"]["xtb_gfn2"] = dict(bench(fn, reps), natoms=nat)
-            print(f"  {'xtb_gfn2':18s} {out['kernels']['xtb_gfn2']['median_ms']:9.2f} ms  ({nat} atoms)")
+            print(
+                f"  {'xtb_gfn2':18s} {out['kernels']['xtb_gfn2']['median_ms']:9.2f} ms  ({nat} atoms)"
+            )
         except Exception as e:
             out["kernels"]["xtb_gfn2"] = {"error": repr(e)}
     out["wall_s"] = time.perf_counter() - t0
@@ -389,14 +472,15 @@ def run(quick, skip_acq, skip_xtb):
     status = _read("/proc/self/status")
     if status:
         out["env"]["threads_at_end"] = next(
-            (int(l.split()[1]) for l in status.splitlines() if l.startswith("Threads:")), None)
+            (int(l.split()[1]) for l in status.splitlines() if l.startswith("Threads:")), None
+        )
     k = out["kernels"]
     if "stream_triad" in k:  # 3 arrays x 8 B x 20M per triad
         k["stream_triad"]["GBps"] = 3 * 8 * 20e6 / (k["stream_triad"]["median_ms"] / 1e3) / 1e9
     if "gemv_4000" in k:
-        k["gemv_4000"]["GBps"] = 8 * 4000 ** 2 / (k["gemv_4000"]["median_ms"] / 1e3) / 1e9
+        k["gemv_4000"]["GBps"] = 8 * 4000**2 / (k["gemv_4000"]["median_ms"] / 1e3) / 1e9
     if "gemm_256" in k:
-        k["gemm_256"]["GFLOPs"] = 2 * 256 ** 3 / (k["gemm_256"]["median_ms"] / 1e3) / 1e9
+        k["gemm_256"]["GFLOPs"] = 2 * 256**3 / (k["gemm_256"]["median_ms"] / 1e3) / 1e9
     return out
 
 
@@ -406,7 +490,8 @@ def compare(base, others):
         names += [n for n in o["kernels"] if n not in names]
     hdr = f"{'kernel':18s} {'base ms':>9s}" + "".join(
         f" {o['env']['host'][:10] + ':' + str(o['env'].get('slurm', {}).get('SLURM_ARRAY_TASK_ID', '')):>14s}"
-        for o in others)
+        for o in others
+    )
     print("\nratio = this run / base   (cpu/wall in brackets when < 0.9)")
     print(hdr)
     for n in names:
@@ -426,23 +511,35 @@ def compare(base, others):
         print(row)
     for o in others:
         e = o["env"]
-        print(f"\n{e['host']}: {e.get('cpu_model')}  flags={e.get('cpu_flags')}  "
-              f"MHz={e.get('cpu_mhz_min_med_max')}  load={e.get('loadavg')}  "
-              f"affinity={e.get('affinity')}  smt={e.get('smt_siblings_of_first_cpu')}  "
-              f"threads={e.get('threads_after_import')}->{e.get('threads_at_end')}  "
-              f"blas={e.get('torch_blas')}")
-        print(f"  versions={e.get('versions')}  fast_path_blockers={e.get('botorch_fast_path_blockers')}")
+        print(
+            f"\n{e['host']}: {e.get('cpu_model')}  flags={e.get('cpu_flags')}  "
+            f"MHz={e.get('cpu_mhz_min_med_max')}  load={e.get('loadavg')}  "
+            f"affinity={e.get('affinity')}  smt={e.get('smt_siblings_of_first_cpu')}  "
+            f"threads={e.get('threads_after_import')}->{e.get('threads_at_end')}  "
+            f"blas={e.get('torch_blas')}"
+        )
+        print(
+            f"  versions={e.get('versions')}  fast_path_blockers={e.get('botorch_fast_path_blockers')}"
+        )
         k = o["kernels"]
-        opt = "  ".join(f"{n}: {k[n].get('acq_calls')} calls, {k[n].get('ms_per_call') or 0:.2f} ms/call"
-                        for n in k if n.startswith("acq_opt_") and "acq_calls" in k[n])
-        fits = "  ".join(f"{n} cold fit {k[n]['cold_fit_s']:.2f} s" for n in k
-                         if n.startswith("acq_call") and "cold_fit_s" in k[n])
+        opt = "  ".join(
+            f"{n}: {k[n].get('acq_calls')} calls, {k[n].get('ms_per_call') or 0:.2f} ms/call"
+            for n in k
+            if n.startswith("acq_opt_") and "acq_calls" in k[n]
+        )
+        fits = "  ".join(
+            f"{n} cold fit {k[n]['cold_fit_s']:.2f} s"
+            for n in k
+            if n.startswith("acq_call") and "cold_fit_s" in k[n]
+        )
         if opt or fits:
             print(f"  {opt}  {fits}")
         if o.get("cgroup_delta"):
             cd = o["cgroup_delta"]
-            print(f"  cgroup: nr_throttled +{cd.get('nr_throttled')}  "
-                  f"throttled_usec +{cd.get('throttled_usec')}  usage_usec +{cd.get('usage_usec')}")
+            print(
+                f"  cgroup: nr_throttled +{cd.get('nr_throttled')}  "
+                f"throttled_usec +{cd.get('throttled_usec')}  usage_usec +{cd.get('usage_usec')}"
+            )
 
 
 def main():

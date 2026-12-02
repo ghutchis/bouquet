@@ -246,9 +246,7 @@ def _embed_mmff_pool(
     with MMFF94 (UFF fallback), and stamp each conformer's ``ff_energy`` prop."""
     mol.RemoveAllConformers()
     conf_ids = list(
-        AllChem.EmbedMultipleConfs(
-            mol, numConfs=num_confs, params=_etkdg_params(seed, num_threads)
-        )
+        AllChem.EmbedMultipleConfs(mol, numConfs=num_confs, params=_etkdg_params(seed, num_threads))
     )
     if not conf_ids:
         logger.warning("ETKDG embedding failed, trying with random coordinates")
@@ -287,8 +285,7 @@ def _dedup_mmff_conformers(
     order = [cid for _, cid in sorted(zip(energies, conf_ids), key=lambda t: t[0])]
     heavy_idx = _heavy_atom_indices(mol)
     heavy_pos = [
-        np.asarray(mol.GetConformer(cid).GetPositions(), dtype=float)[heavy_idx]
-        for cid in order
+        np.asarray(mol.GetConformer(cid).GetPositions(), dtype=float)[heavy_idx] for cid in order
     ]
     keep = _greedy_distinct(heavy_pos, rmsd_thr, _kabsch_rmsd, max_keep=max_keep)
     return [order[i] for i in keep]
@@ -404,9 +401,7 @@ def initial_pool_size(
     return target or None
 
 
-def select_initial_structure(
-    candidates: list[Atoms], calc: Calculator
-) -> tuple[Atoms, float]:
+def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple[Atoms, float]:
     """Pick the lowest single-point-energy structure from a candidate list.
 
     Used to choose the starting geometry among the ETKDG embeddings from
@@ -505,8 +500,7 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
     else:
         # todo optionally try using pybel
         raise ValueError(
-            f"Unsupported file format: {ext}. "
-            f"Supported formats: .xyz, .mol, .sdf, .mol2, .pdb"
+            f"Unsupported file format: {ext}. Supported formats: .xyz, .mol, .sdf, .mol2, .pdb"
         )
 
     if mol is None:
@@ -605,9 +599,11 @@ def get_conformers_from_file(
         # than when the file is written: the file stays the complete, energy-ranked record
         # that any selection rule can be re-scored against offline.
         from bouquet.rings.seeds import read_seeds
+
         seeds = read_seeds(str(filepath))
-        conformers = (seeds.select(max_conformers, select_rule) if max_conformers
-                      else seeds.conformers())
+        conformers = (
+            seeds.select(max_conformers, select_rule) if max_conformers else seeds.conformers()
+        )
         for atoms in conformers:
             atoms.charge = 0
             atoms.info["charge"] = 0
@@ -657,10 +653,7 @@ def _perceived_bonds(atoms: Atoms) -> set[tuple[int, int]] | None:
         rdDetermineBonds.DetermineConnectivity(perceived)
     except Exception:
         return None
-    return {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))
-        for b in perceived.GetBonds()
-    }
+    return {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in perceived.GetBonds()}
 
 
 def align_conformers_to_mol(
@@ -689,8 +682,7 @@ def align_conformers_to_mol(
     ref_bonds = _perceived_bonds(reference_atoms) if reference_atoms is not None else None
     if ref_bonds is None:
         ref_bonds = {
-            tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))
-            for b in mol.GetBonds()
+            tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in mol.GetBonds()
         }
     ref_graph = None
     aligned = []
@@ -777,9 +769,7 @@ def get_bonding_graph(mol: Chem.Mol) -> nx.Graph:
     g = nx.Graph()
 
     # Add nodes with atomic number
-    g.add_nodes_from(
-        [(i, dict(z=atom.GetAtomicNum())) for i, atom in enumerate(mol.GetAtoms())]
-    )
+    g.add_nodes_from([(i, dict(z=atom.GetAtomicNum())) for i, atom in enumerate(mol.GetAtoms())])
 
     # Add edges with bond properties
     for bond in mol.GetBonds():
@@ -823,14 +813,10 @@ def mol_bond_set(mol: Chem.Mol) -> set[tuple[int, int]]:
     """Expected bond set (sorted index pairs) from an RDKit mol's bond table. The
     mol must have explicit Hs and atom order matching the geometry being checked
     (e.g. both from ``AddHs(MolFromSmiles(...))``)."""
-    return {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))
-        for b in mol.GetBonds()
-    }
+    return {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in mol.GetBonds()}
 
 
-def bonds_broken(atoms: Atoms, required_bonds: set[tuple[int, int]],
-                 tol: float = 1.3) -> bool:
+def bonds_broken(atoms: Atoms, required_bonds: set[tuple[int, int]], tol: float = 1.3) -> bool:
     """True if any of ``required_bonds`` is no longer present in the geometry (the
     structure dissociated or rearranged). Only *broken* bonds count -- newly *close*
     non-bonded contacts (folded or strained/caged conformers, e.g. bicyclo[1.1.1]
@@ -845,8 +831,9 @@ def bonds_broken(atoms: Atoms, required_bonds: set[tuple[int, int]],
 BOND_FORMATION_TOL = 1.0
 
 
-def bonds_formed(atoms: Atoms, reference_bonds: set[tuple[int, int]],
-                 tol: float = BOND_FORMATION_TOL) -> bool:
+def bonds_formed(
+    atoms: Atoms, reference_bonds: set[tuple[int, int]], tol: float = BOND_FORMATION_TOL
+) -> bool:
     """True if the geometry has a covalent contact absent from ``reference_bonds``
     -- atoms drove into each other and made a new bond.
 
@@ -871,16 +858,20 @@ def bonds_formed(atoms: Atoms, reference_bonds: set[tuple[int, int]],
     return bool(geometry_bond_set(atoms, tol) - set(reference_bonds))
 
 
-def species_changed(atoms: Atoms, required_bonds: set[tuple[int, int]],
-                    tol_break: float = 1.3,
-                    tol_form: float = BOND_FORMATION_TOL) -> bool:
+def species_changed(
+    atoms: Atoms,
+    required_bonds: set[tuple[int, int]],
+    tol_break: float = 1.3,
+    tol_form: float = BOND_FORMATION_TOL,
+) -> bool:
     """True if the geometry is no longer the same species -- a bond broke OR formed.
 
     The union of :func:`bonds_broken` and :func:`bonds_formed`; see those for why
     the two directions use different tolerances.
     """
-    return (bonds_broken(atoms, required_bonds, tol_break)
-            or bonds_formed(atoms, required_bonds, tol_form))
+    return bonds_broken(atoms, required_bonds, tol_break) or bonds_formed(
+        atoms, required_bonds, tol_form
+    )
 
 
 def connectivity_changed(atoms: Atoms, mol: Chem.Mol, tol: float = 1.3) -> bool:
@@ -994,10 +985,7 @@ def _side_symmetry_order(
         # (a) Terminal planar C2 group: resonance-symmetric -NO2, -CO2-, -CS2-
         # (exclude neutral N/P which pyramidalize, e.g. -NH2).
         if n0.GetDegree() == 1 and n1.GetDegree() == 1:
-            if (
-                n0.GetAtomicNum() == n1.GetAtomicNum()
-                and n0.GetIsotope() == n1.GetIsotope()
-            ):
+            if n0.GetAtomicNum() == n1.GetAtomicNum() and n0.GetIsotope() == n1.GetIsotope():
                 if ranks[n0.GetIdx()] == ranks[n1.GetIdx()]:
                     if anchor.GetAtomicNum() == 6 or (
                         anchor.GetAtomicNum() == 7 and anchor.GetFormalCharge() == 1
@@ -1033,15 +1021,11 @@ def _side_symmetry_order(
     return 1
 
 
-def assign_dihedral_symmetries(
-    mol: Chem.Mol, dihedrals: list[DihedralInfo]
-) -> None:
+def assign_dihedral_symmetries(mol: Chem.Mol, dihedrals: list[DihedralInfo]) -> None:
     """Compute and store exact ``symmetry_order`` on each :class:`DihedralInfo`."""
     if not dihedrals:
         return
-    ranks = list(
-        Chem.CanonicalRankAtoms(mol, breakTies=False, includeChirality=True)
-    )
+    ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False, includeChirality=True))
     rot_bonds = {tuple(sorted((d.chain[1], d.chain[2]))) for d in dihedrals}
     all_atoms = set(range(mol.GetNumAtoms()))
     for d in dihedrals:
@@ -1077,9 +1061,7 @@ def is_trivial_h_c3_rotor(mol: Chem.Mol, dihedral: DihedralInfo) -> bool:
     return False
 
 
-def detect_dihedrals(
-    mol: Chem.Mol, *, drop_h_c3: bool = False
-) -> list[DihedralInfo]:
+def detect_dihedrals(mol: Chem.Mol, *, drop_h_c3: bool = False) -> list[DihedralInfo]:
     """Detect the bonds to be treated as rotors.
 
     Uses the RDKit definition of rotatable bonds:
@@ -1135,9 +1117,7 @@ def detect_dihedrals(
         vol_cut = math.prod(d.symmetry_order for d in dihedrals)
         parts.append(f"{n_sym} symmetric; {vol_cut}x search-volume reduction")
     if parts:
-        logger.info(
-            f"Detected {n_total} rotatable dihedral angles ({'; '.join(parts)})"
-        )
+        logger.info(f"Detected {n_total} rotatable dihedral angles ({'; '.join(parts)})")
     else:
         logger.info(f"Detected {n_total} rotatable dihedral angles")
     return dihedrals
@@ -1167,16 +1147,12 @@ def ff_optimize_confs(
     ``(status, energy)`` list from whichever force field ran last.
     """
     try:
-        res = AllChem.MMFFOptimizeMoleculeConfs(
-            mol, numThreads=num_threads, maxIters=max_iters
-        )
+        res = AllChem.MMFFOptimizeMoleculeConfs(mol, numThreads=num_threads, maxIters=max_iters)
         if not any(rc == -1 for rc, _ in res):
             return res
     except Exception:
         pass
-    return AllChem.UFFOptimizeMoleculeConfs(
-        mol, numThreads=num_threads, maxIters=max_iters
-    )
+    return AllChem.UFFOptimizeMoleculeConfs(mol, numThreads=num_threads, maxIters=max_iters)
 
 
 def plan_etkdg_initial_points(
@@ -1214,8 +1190,7 @@ def plan_etkdg_initial_points(
     n_pool = pool_size if pool_size is not None else etkdg_seed_pool_size(d_eff)
     periods_deg = np.array([di.period_deg for di in dihedrals], dtype=float)
     start_coords = (
-        np.array([di.get_angle(start_atoms) for di in dihedrals], dtype=float)
-        % periods_deg
+        np.array([di.get_angle(start_atoms) for di in dihedrals], dtype=float) % periods_deg
     )
 
     reused = False
@@ -1273,7 +1248,9 @@ def plan_etkdg_initial_points(
         if len(selected) >= max_points:
             break
         keep = _greedy_distinct(
-            candidates, thresh, torsion_rms,
+            candidates,
+            thresh,
+            torsion_rms,
             max_keep=max_points - len(selected),
             exclude=[start_coords, *selected],
         )

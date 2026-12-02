@@ -57,11 +57,11 @@ from bouquet.config import (
     RunOptions,
 )
 from bouquet.ensemble import (
-    _BoundaryAcquisition,
-    _LevelSetAcquisition,
     _boltzmann_weights,
+    _BoundaryAcquisition,
     _dedup,
     _exploration_plan,
+    _LevelSetAcquisition,
     _periodic_min_dist,
     _resolve_ensemble_budget,
     _rmsd,
@@ -113,9 +113,7 @@ def _build_selection_gp(
     return _fit_value_gp(
         train_x,
         train_y,
-        covar_module=_periodic_covar_module(
-            train_x.shape[1], symmetry_orders=symmetry_orders
-        ),
+        covar_module=_periodic_covar_module(train_x.shape[1], symmetry_orders=symmetry_orders),
         outcome_transform=Standardize(m=1),
     )
 
@@ -173,7 +171,9 @@ def _select_ensemble_candidates(
     else:
         with _suppress_fit_warnings():
             gp = _build_selection_gp(
-                x, e, periods_deg=periods_t,
+                x,
+                e,
+                periods_deg=periods_t,
                 symmetry_orders=getattr(state, "symmetry_orders", None),
             )
             gp.eval()
@@ -203,10 +203,7 @@ def _select_ensemble_candidates(
         f"{int(keep_obs.sum())} observed-in-window, "
         f"{int((keep_gp & ~keep_obs).sum())} GP-only)."
     )
-    return [
-        (coords[i].cpu().numpy(), state.observed_atoms[i])
-        for i in sel_global.tolist()
-    ]
+    return [(coords[i].cpu().numpy(), state.observed_atoms[i]) for i in sel_global.tolist()]
 
 
 def _perform_ensemble_relaxation(
@@ -268,8 +265,13 @@ def _perform_ensemble_relaxation(
             return None if reason is None else f"ring graft {reason}"
 
     return tight_optimize_and_weight(
-        to_optimize, calc, relaxCalc, state.start_energy,
-        dihedrals=dihedrals, add_entry=state.add_entry, validate=validate,
+        to_optimize,
+        calc,
+        relaxCalc,
+        state.start_energy,
+        dihedrals=dihedrals,
+        add_entry=state.add_entry,
+        validate=validate,
     )
 
 
@@ -313,7 +315,7 @@ def tight_optimize_and_weight(
         # connectivity guard in solver.py).
         if geometry_bond_set(a) != bonds_before:
             logger.info(
-                f"Tight opt {k+1}/{len(to_optimize)}: connectivity changed "
+                f"Tight opt {k + 1}/{len(to_optimize)}: connectivity changed "
                 f"(formed/broke a bond); discarding."
             )
             _reset_calculators(calc, relaxCalc)
@@ -321,17 +323,13 @@ def tight_optimize_and_weight(
         if validate is not None:
             reason = validate(k, a)
             if reason is not None:
-                logger.info(
-                    f"Tight opt {k+1}/{len(to_optimize)}: {reason}; discarding."
-                )
+                logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: {reason}; discarding.")
                 _reset_calculators(calc, relaxCalc)
                 continue
         optimized.append((a, rel))
         if add_entry is not None:
-            add_entry(
-                np.array([d.get_angle(a) for d in (dihedrals or [])]), a, energy
-            )
-        logger.info(f"Tight opt {k+1}/{len(to_optimize)}: E-E0 = {rel:12.6f} eV")
+            add_entry(np.array([d.get_angle(a) for d in (dihedrals or [])]), a, energy)
+        logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: E-E0 = {rel:12.6f} eV")
 
     return _dedup_window_weight(optimized)
 
@@ -360,8 +358,7 @@ def _dedup_window_weight(
     weights = _boltzmann_weights(energies, ENSEMBLE_TEMPERATURE)
 
     logger.info(
-        f"Final ensemble: {len(unique)} unique conformer(s) within "
-        f"{ENSEMBLE_WINDOW_KCAL} kcal/mol."
+        f"Final ensemble: {len(unique)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
     )
     return [(a, e, float(w)) for (a, e), w in zip(unique, weights)]
 
@@ -395,8 +392,7 @@ def _merge_new_minima(
     kept = [(a, e) for a, e in kept if (e - e_min) <= window_eV]
     weights = _boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
     logger.info(
-        f"Final ensemble: {len(kept)} unique conformer(s) within "
-        f"{ENSEMBLE_WINDOW_KCAL} kcal/mol."
+        f"Final ensemble: {len(kept)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
     )
     return [(a, e, float(w)) for (a, e), w in zip(kept, weights)]
 
@@ -482,9 +478,7 @@ def _expand_ensemble_with_rotamers(
         parents = [found_lower[0]]
 
     n_before = len(ensemble)
-    expanded = _merge_new_minima(
-        [(a, e) for a, e, _w in ensemble], pool[len(ensemble):]
-    )
+    expanded = _merge_new_minima([(a, e) for a, e, _w in ensemble], pool[len(ensemble) :])
     logger.info(
         f"Ensemble rotamer polish: {n_tried} flip(s), {n_rejected} rejected, "
         f"{n_valid} valid; ensemble {n_before} -> {len(expanded)} conformer(s)."
@@ -509,9 +503,7 @@ def _expand_ensemble_with_rotamers(
 def _valid_observation_idx(state: OptimizationState) -> torch.Tensor:
     """Indices of observations that are not failure sentinels (rel E below the
     ~1000 eV cutoff), which would otherwise wreck a GP fit or basin seeding."""
-    return torch.nonzero(
-        state.observed_energies < FAILURE_ENERGY_EV, as_tuple=False
-    ).flatten()
+    return torch.nonzero(state.observed_energies < FAILURE_ENERGY_EV, as_tuple=False).flatten()
 
 
 def _fit_selection_gp_valid(
@@ -531,7 +523,9 @@ def _fit_selection_gp_valid(
     periods_t, _ = _state_periods(state, x.dtype, x.device)
     with _suppress_fit_warnings():
         gp = _build_selection_gp(
-            x, e, periods_deg=periods_t,
+            x,
+            e,
+            periods_deg=periods_t,
             symmetry_orders=getattr(state, "symmetry_orders", None),
         )
     gp.eval()
@@ -554,9 +548,7 @@ def _max_posterior_sigma(
     return float(sd.max())
 
 
-def _initial_basins(
-    state: OptimizationState, delta_eV: float, basin_deg: float
-) -> torch.Tensor:
+def _initial_basins(state: OptimizationState, delta_eV: float, basin_deg: float) -> torch.Tensor:
     """Seed known-basin torsion vectors from low-energy observations.
 
     Takes the valid observations within ``delta`` of the best, orders them by
@@ -615,14 +607,19 @@ def _select_exploration_point(
     p_buf = periods_t if torch.is_tensor(periods_t) else None
     if mode == "boundary":
         acqf = _BoundaryAcquisition(
-            gp, e_min + offset_eV, kappa,
-            minima_deg=minima_deg, diversity_lambda=diversity_lambda,
+            gp,
+            e_min + offset_eV,
+            kappa,
+            minima_deg=minima_deg,
+            diversity_lambda=diversity_lambda,
             periods_deg=p_buf,
         )
     else:
         acqf = _LevelSetAcquisition(
-            gp, e_min + offset_eV,
-            minima_deg=minima_deg, diversity_lambda=diversity_lambda,
+            gp,
+            e_min + offset_eV,
+            minima_deg=minima_deg,
+            diversity_lambda=diversity_lambda,
             periods_deg=p_buf,
         )
     bounds = torch.zeros(2, d, dtype=tx.dtype, device=tx.device)
@@ -632,7 +629,10 @@ def _select_exploration_point(
         # is more likely than the main loop to wander into clashed geometry; apply
         # the same feasibility region here.
         candidate = _optimize_acqf_clash_free(
-            acqf, bounds, opts.acq_num_restarts, opts.acq_raw_samples,
+            acqf,
+            bounds,
+            opts.acq_num_restarts,
+            opts.acq_raw_samples,
             state.clash_feasibility,
             seed_offset=feasible_seed_offset,
             periods_deg=periods_np,
@@ -703,8 +703,13 @@ def _perform_ensemble_exploration(
     no_new = 0
     for step, (step_mode, offset_eV, kappa) in enumerate(plan):
         coords_deg, gp = _select_exploration_point(
-            state, step_mode, offset_eV, kappa, minima_deg,
-            opts.ensemble_diversity, opts,
+            state,
+            step_mode,
+            offset_eV,
+            kappa,
+            minima_deg,
+            opts.ensemble_diversity,
+            opts,
             feasible_seed_offset=seed + (step + 10000) * _FEASIBLE_MAX_CHUNKS,
         )
         if coords_deg is None:
@@ -730,7 +735,8 @@ def _perform_ensemble_exploration(
         if rel < FAILURE_ENERGY_EV and rel <= e_min + delta_eV:
             c = torch.as_tensor(coords_deg, dtype=dtype, device=device)
             if minima_deg.shape[0] == 0 or (
-                float(_periodic_min_dist(c, minima_deg, periods_deg=periods_t)) >= ENSEMBLE_BASIN_DEG
+                float(_periodic_min_dist(c, minima_deg, periods_deg=periods_t))
+                >= ENSEMBLE_BASIN_DEG
             ):
                 minima_deg = torch.cat([minima_deg, c.unsqueeze(0)], dim=0)
                 is_new = True
@@ -739,31 +745,23 @@ def _perform_ensemble_exploration(
         # The Sobol-pool sigma only gates the (level-set-only) early stop, so skip
         # its 1024-point posterior solve entirely when it can't fire.
         max_sigma = (
-            _max_posterior_sigma(gp, n_dihedrals, dtype, device)
-            if allow_early_stop else None
+            _max_posterior_sigma(gp, n_dihedrals, dtype, device) if allow_early_stop else None
         )
         tgt = f"tgt = {offset_eV / KCAL_TO_EV:4.1f}  " if step_mode == "boundary" else ""
         sig = (
-            f"  max_sigma = {max_sigma / KCAL_TO_EV:6.2f} kcal/mol"
-            if max_sigma is not None else ""
+            f"  max_sigma = {max_sigma / KCAL_TO_EV:6.2f} kcal/mol" if max_sigma is not None else ""
         )
         logger.info(
-            f"Explore {step+1: >3}/{budget}: {tgt}E-E0 = {rel:12.6f} eV  "
+            f"Explore {step + 1: >3}/{budget}: {tgt}E-E0 = {rel:12.6f} eV  "
             f"{'NEW basin ' if is_new else 'known     '}"
             f"basins = {minima_deg.shape[0]: >3}{sig}"
         )
 
-        if (
-            allow_early_stop
-            and no_new >= ENSEMBLE_SATURATION_ITERS
-            and max_sigma < sigma_stop_eV
-        ):
+        if allow_early_stop and no_new >= ENSEMBLE_SATURATION_ITERS and max_sigma < sigma_stop_eV:
             logger.info(
-                f"Ensemble exploration converged after {step+1} step(s) "
+                f"Ensemble exploration converged after {step + 1} step(s) "
                 f"(no new basin for {no_new} step(s) and sigma collapsed)."
             )
             break
 
-    logger.info(
-        f"Ensemble exploration complete: {minima_deg.shape[0]} candidate basin(s)."
-    )
+    logger.info(f"Ensemble exploration complete: {minima_deg.shape[0]} candidate basin(s).")

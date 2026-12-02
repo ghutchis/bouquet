@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from bouquet.ensemble import _HAVE_IRMSD, _rmsd
+
 # Proper-rotation Kabsch RMSD, shared with the core package; used here for the cheap
 # coarse pre-dedup in harvest (where over-splitting is harmless) and as the iRMSD
 # fallback when the wheel is absent. Re-exported for harvest/mtd/select.
@@ -41,10 +42,10 @@ class RingSystem:
     """One independent ring system and the atom sets the MTD needs for it."""
 
     id: int
-    ring_idx: np.ndarray          # ring-system atom indices (into the full molecule)
-    bias_idx: np.ndarray          # == ring_idx; the RMSD-bias coordinate set
-    dedup_idx: np.ndarray         # ring_idx + first-shell neighbours (incl. H)
-    dedup_numbers: np.ndarray     # atomic numbers of dedup_idx atoms (for iRMSD)
+    ring_idx: np.ndarray  # ring-system atom indices (into the full molecule)
+    bias_idx: np.ndarray  # == ring_idx; the RMSD-bias coordinate set
+    dedup_idx: np.ndarray  # ring_idx + first-shell neighbours (incl. H)
+    dedup_numbers: np.ndarray  # atomic numbers of dedup_idx atoms (for iRMSD)
     is_spiro_member: bool
     spiro_partners: tuple[int, ...]
 
@@ -75,8 +76,9 @@ def _fuse(rings: list[frozenset[int]], spiro_split: bool) -> list[set[int]]:
     return list(comps.values())
 
 
-def perceive_ring_systems(mol, spiro_split: bool = True,
-                          skip_aromatic: bool = True) -> list[RingSystem]:
+def perceive_ring_systems(
+    mol, spiro_split: bool = True, skip_aromatic: bool = True
+) -> list[RingSystem]:
     """Partition ``mol`` (RDKit Mol, hydrogens expected) into :class:`RingSystem` objects.
 
     Args:
@@ -92,14 +94,14 @@ def perceive_ring_systems(mol, spiro_split: bool = True,
     if not atom_rings:
         return []
 
-    aromatic_ring = [all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in r)
-                     for r in atom_rings]
+    aromatic_ring = [all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in r) for r in atom_rings]
     components = _fuse(atom_rings, spiro_split)
 
     # Keep a component only if it has a non-aromatic ring (unless skip_aromatic is off).
     def has_puckerable_ring(atomset: set[int]) -> bool:
-        return any((not aromatic_ring[k]) and atom_rings[k] <= atomset
-                   for k in range(len(atom_rings)))
+        return any(
+            (not aromatic_ring[k]) and atom_rings[k] <= atomset for k in range(len(atom_rings))
+        )
 
     kept = [c for c in components if (not skip_aromatic) or has_puckerable_ring(c)]
     kept.sort(key=lambda c: min(c))  # stable, index-ordered ids
@@ -121,17 +123,23 @@ def perceive_ring_systems(mol, spiro_split: bool = True,
                 dedup.add(nb.GetIdx())
         dedup_idx = np.array(sorted(dedup), dtype=int)
         dedup_numbers = np.array(
-            [mol.GetAtomWithIdx(int(i)).GetAtomicNum() for i in dedup_idx], dtype=int)
-        systems.append(RingSystem(
-            id=sid, ring_idx=ring_idx, bias_idx=ring_idx.copy(), dedup_idx=dedup_idx,
-            dedup_numbers=dedup_numbers, is_spiro_member=bool(spiro_pairs[sid]),
-            spiro_partners=tuple(sorted(spiro_pairs[sid])),
-        ))
+            [mol.GetAtomWithIdx(int(i)).GetAtomicNum() for i in dedup_idx], dtype=int
+        )
+        systems.append(
+            RingSystem(
+                id=sid,
+                ring_idx=ring_idx,
+                bias_idx=ring_idx.copy(),
+                dedup_idx=dedup_idx,
+                dedup_numbers=dedup_numbers,
+                is_spiro_member=bool(spiro_pairs[sid]),
+                spiro_partners=tuple(sorted(spiro_pairs[sid])),
+            )
+        )
     return systems
 
 
-def ring_state_distance(system: RingSystem, coords_a: np.ndarray,
-                        coords_b: np.ndarray) -> float:
+def ring_state_distance(system: RingSystem, coords_a: np.ndarray, coords_b: np.ndarray) -> float:
     """iRMSD over the ring + first-shell atoms of two full-molecule geometries.
 
     Small => the same ring conformer (including the same axial/equatorial substituent
@@ -143,12 +151,15 @@ def ring_state_distance(system: RingSystem, coords_a: np.ndarray,
     idx = system.dedup_idx
     if _HAVE_IRMSD:
         from ase import Atoms
+
         a = Atoms(numbers=system.dedup_numbers, positions=coords_a[idx])
         b = Atoms(numbers=system.dedup_numbers, positions=coords_b[idx])
         return _rmsd(a, b)  # reuse ensemble's iRMSD wrapper (same backend used elsewhere)
     global _WARNED_NO_IRMSD
     if not _WARNED_NO_IRMSD:
-        logger.warning("irmsd unavailable; ring_state_distance falls back to proper-rotation "
-                       "Kabsch, which over-splits mirror-image embeddings")
+        logger.warning(
+            "irmsd unavailable; ring_state_distance falls back to proper-rotation "
+            "Kabsch, which over-splits mirror-image embeddings"
+        )
         _WARNED_NO_IRMSD = True
     return _kabsch_rmsd(coords_a[idx], coords_b[idx])

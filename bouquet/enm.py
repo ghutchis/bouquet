@@ -51,7 +51,7 @@ def dihedral_bmatrix(positions: np.ndarray, chains) -> np.ndarray:
         if not np.isfinite(g).all():
             continue
         for j, at in enumerate(idx):
-            B[i, 3 * at:3 * at + 3] = g[j]
+            B[i, 3 * at : 3 * at + 3] = g[j]
     return B
 
 
@@ -63,14 +63,14 @@ def anm_hessian(positions: np.ndarray, cutoff: float = 10.0, gamma: float = 1.0)
     ``-gamma (u u^T)`` with ``u`` the unit separation, and each diagonal super-block
     is minus the sum of its row's off-diagonal blocks (rigid-motion invariance)."""
     n = positions.shape[0]
-    diff = positions[:, None, :] - positions[None, :, :]     # (n, n, 3)
-    d2 = (diff * diff).sum(-1)                                # (n, n)
+    diff = positions[:, None, :] - positions[None, :, :]  # (n, n, 3)
+    d2 = (diff * diff).sum(-1)  # (n, n)
     within = (d2 > 1e-6) & (d2 < cutoff * cutoff)
     inv_d2 = np.where(within, gamma / np.where(within, d2, 1.0), 0.0)  # (n, n)
     # off-diagonal super-blocks -gamma u u^T = -(gamma/d2) diff diff^T   -> (n, n, 3, 3)
     blocks = -inv_d2[:, :, None, None] * (diff[:, :, :, None] * diff[:, :, None, :])
     idx = np.arange(n)
-    blocks[idx, idx] = -blocks.sum(axis=1)                    # diagonal = -sum of row
+    blocks[idx, idx] = -blocks.sum(axis=1)  # diagonal = -sum of row
     return blocks.transpose(0, 2, 1, 3).reshape(3 * n, 3 * n)
 
 

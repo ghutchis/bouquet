@@ -10,17 +10,25 @@ Synthetic torsional surface (Fourier 1-body + pairwise couplings) with analytic
 gradients; drives the REAL bouquet code (_fit_gradient_gp, LogEI,
 _optimize_acqf_clash_free) so the timing is the production path.
 """
-import os, sys, time, math, cProfile, pstats, io
+
+import cProfile
+import io
+import os
+import pstats
+import time
+
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 import torch
+
 torch.set_num_threads(1)
 print(torch.__version__, "threads", torch.get_num_threads())
 print([l for l in torch.__config__.show().splitlines() if "BLAS" in l or "LAPACK" in l])
 torch.manual_seed(0)
 
-from botorch.acquisition.analytic import LogExpectedImprovement
 import botorch.generation.gen as bgen
+from botorch.acquisition.analytic import LogExpectedImprovement
+
 from bouquet import surrogate as S
 from bouquet.config import ENERGY_CLIP_OFFSET
 
@@ -80,16 +88,37 @@ def prep(n):
 # Cold fit on a small prefix (mimics gradfreeze dense phase), then condition at n=N_OBS.
 t0 = time.perf_counter()
 tx, ty, raw_y, cap, ystd = prep(150)
-gp_c = S._fit_gradient_gp(tx, ty, raw_y, cap, train_G[:150], ystd, gradient_matrix_cap=CAP,
-                          gradient_window_min=50, gradient_keep="both")
+gp_c = S._fit_gradient_gp(
+    tx,
+    ty,
+    raw_y,
+    cap,
+    train_G[:150],
+    ystd,
+    gradient_matrix_cap=CAP,
+    gradient_window_min=50,
+    gradient_keep="both",
+)
 hyp = {k: v.detach().clone() for k, v in gp_c.state_dict().items()}
-print(f"cold fit n=150: {time.perf_counter()-t0:.2f}s  ls={gp_c.kernel.lengthscale.item():.3f} "
-      f"os={gp_c.outputscale.item():.3f}")
+print(
+    f"cold fit n=150: {time.perf_counter() - t0:.2f}s  ls={gp_c.kernel.lengthscale.item():.3f} "
+    f"os={gp_c.outputscale.item():.3f}"
+)
 
 tx, ty, raw_y, cap, ystd = prep(N_OBS)
 t0 = time.perf_counter()
-gp = S._fit_gradient_gp(tx, ty, raw_y, cap, train_G[:N_OBS], ystd, frozen_hypers=hyp,
-                        gradient_matrix_cap=CAP, gradient_window_min=50, gradient_keep="both")
+gp = S._fit_gradient_gp(
+    tx,
+    ty,
+    raw_y,
+    cap,
+    train_G[:N_OBS],
+    ystd,
+    frozen_hypers=hyp,
+    gradient_matrix_cap=CAP,
+    gradient_window_min=50,
+    gradient_keep="both",
+)
 t_cond = time.perf_counter() - t0
 Nk = gp._L.shape[0]
 print(f"condition n={N_OBS}: N={Nk}  W={gp._n_grad}  {t_cond:.2f}s")
@@ -112,10 +141,12 @@ def timed_post(X, *a, **k):
 
 gp.posterior = timed_post
 
+
 # fake clash test: deterministic ~12% feasible
 def feasible(deg):
     h = np.sin(deg @ np.arange(1, D + 1) * 0.0137) * 43758.5453
     return (h - np.floor(h)) < 0.12
+
 
 bounds = torch.stack([torch.zeros(D, dtype=torch.float64), torch.ones(D, dtype=torch.float64)])
 
@@ -141,9 +172,11 @@ for R in [int(r) for r in os.environ.get("RESTARTS", "24,8").split(",")]:
     pr.disable()
     tt = time.perf_counter() - t0
     Ms = stats["M"]
-    print(f"\n=== restarts={R}: t_acq={tt:.2f}s  posterior calls={stats['calls']} "
-          f"fwd={stats['fwd']:.2f}s  M(first,median)={Ms[0]},{int(np.median(Ms))}  "
-          f"scipy nit/nfev={nit_log}")
+    print(
+        f"\n=== restarts={R}: t_acq={tt:.2f}s  posterior calls={stats['calls']} "
+        f"fwd={stats['fwd']:.2f}s  M(first,median)={Ms[0]},{int(np.median(Ms))}  "
+        f"scipy nit/nfev={nit_log}"
+    )
     s = io.StringIO()
     pstats.Stats(pr, stream=s).sort_stats("tottime").print_stats(14)
     print("\n".join(s.getvalue().splitlines()[:40]))
@@ -166,7 +199,7 @@ for M in [1, 8, 24, 96, 1024]:
         Xq.grad = None
         acqf(Xq).sum().backward()
     tfb = (time.perf_counter() - t) / reps
-    print(f"M={M:5d}: fwd {tf*1e3:7.1f} ms   fwd+bwd {tfb*1e3:7.1f} ms")
+    print(f"M={M:5d}: fwd {tf * 1e3:7.1f} ms   fwd+bwd {tfb * 1e3:7.1f} ms")
 
 # component split at M=24
 print("\n=== component split at M=24 (forward only, no grad) ===")
@@ -174,20 +207,28 @@ Xf = torch.rand(24, D, dtype=torch.float64)
 s = gp.outputscale.detach()
 Xg = gp._train_X[gp._grad_idx]
 with torch.no_grad():
+
     def tm(f, reps=10):
-        f(); t = time.perf_counter()
+        f()
+        t = time.perf_counter()
         for _ in range(reps):
             f()
         return (time.perf_counter() - t) / reps * 1e3
+
     t_vv = tm(lambda: gp.kernel.value_value(Xf, gp._train_X))
     t_vg = tm(lambda: gp.kernel.value_grad(Xf, Xg))
-    kc = torch.cat([s * gp.kernel.value_value(Xf, gp._train_X), s * gp.kernel.value_grad(Xf, Xg)], -1)
+    kc = torch.cat(
+        [s * gp.kernel.value_value(Xf, gp._train_X), s * gp.kernel.value_grad(Xf, Xg)], -1
+    )
     L = gp._L
     t_trs = tm(lambda: torch.linalg.solve_triangular(L, kc.T, upper=False))
-    L32 = L.float(); kc32 = kc.float()
+    L32 = L.float()
+    kc32 = kc.float()
     t_trs32 = tm(lambda: torch.linalg.solve_triangular(L32, kc32.T, upper=False))
     Kinv = torch.cholesky_inverse(L)
     t_gemm = tm(lambda: ((kc @ Kinv) * kc).sum(-1))
     t_kc_alpha = tm(lambda: kc @ gp._alpha)
-print(f"value_value {t_vv:.2f} ms | value_grad {t_vg:.2f} ms | kc@alpha {t_kc_alpha:.2f} ms | "
-      f"trsm f64 {t_trs:.2f} ms | trsm f32 {t_trs32:.2f} ms | Kinv GEMM f64 {t_gemm:.2f} ms")
+print(
+    f"value_value {t_vv:.2f} ms | value_grad {t_vg:.2f} ms | kc@alpha {t_kc_alpha:.2f} ms | "
+    f"trsm f64 {t_trs:.2f} ms | trsm f32 {t_trs32:.2f} ms | Kinv GEMM f64 {t_gemm:.2f} ms"
+)

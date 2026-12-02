@@ -196,7 +196,7 @@ non-gradient runs.
    Cholesky. The gradient-path evidence (freeze@20 was quality-neutral, and warm-starting
    is harmful) is a strong prior that this is safe, and it needs no new kernel code.
 2. Only if fit or acq still matters after (1): add `DirectPeriodicGP` on the Phase 2 cache
-   (`has_grad=False`) with a precomputed `G0 = F Fᵀ`. Pinned period 1.0 is its own arm.
+   (`has_grad=False`) with a precomputed `G0 = FFᵀ`. Pinned period 1.0 is its own arm.
 3. Gate: the ensemble bench (Boltzmann recall) plus a non-gradient stopbench subset.
 
 ---

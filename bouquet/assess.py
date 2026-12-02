@@ -1,7 +1,7 @@
 """Tools for computing the energy of a molecule
 
-   Actual energy evaluation is done via the calculator.py module
-   (or calc_rdkit.py if using UFF and MMFF94 via RDKit)
+Actual energy evaluation is done via the calculator.py module
+(or calc_rdkit.py if using UFF and MMFF94 via RDKit)
 """
 
 from __future__ import annotations
@@ -121,7 +121,9 @@ def evaluate_energy(
     return relax_structure(atoms, calc, relaxCalc, steps)
 
 
-def relax_structure(atoms: Atoms, energyCalc: Calculator, calc: Calculator, steps: int | None) -> tuple[float, Atoms]:
+def relax_structure(
+    atoms: Atoms, energyCalc: Calculator, calc: Calculator, steps: int | None
+) -> tuple[float, Atoms]:
     """
     Relax the atomic geometry using the provided optimizer and evaluate its potential energy.
 
@@ -134,13 +136,13 @@ def relax_structure(atoms: Atoms, energyCalc: Calculator, calc: Calculator, step
     Constraints on dihedral angles should be applied to `atoms` before calling. `calc` is used to perform the geometry optimization; `energyCalc` is used to evaluate the final potential energy.
 
     Parameters:
-    	atoms (Atoms): The atomic configuration to relax.
-    	energyCalc (Calculator): Calculator used to compute the potential energy after relaxation.
-    	calc (Calculator): Calculator used for the geometry optimization.
-    	steps (int or None): Maximum number of optimization steps to perform; if `None`, run a tight relaxation until convergence.
+        atoms (Atoms): The atomic configuration to relax.
+        energyCalc (Calculator): Calculator used to compute the potential energy after relaxation.
+        calc (Calculator): Calculator used for the geometry optimization.
+        steps (int or None): Maximum number of optimization steps to perform; if `None`, run a tight relaxation until convergence.
 
     Returns:
-    	tuple: A pair `(energy, atoms)` where `energy` is the potential energy of the (possibly relaxed) structure and `atoms` is the resulting Atoms object. If the energy evaluation fails, `energy` will be `1000.0`.
+        tuple: A pair `(energy, atoms)` where `energy` is the potential energy of the (possibly relaxed) structure and `atoms` is the resulting Atoms object. If the energy evaluation fails, `energy` will be `1000.0`.
     """
 
     atoms.calc = calc
@@ -234,9 +236,7 @@ def evaluate_energy_with_gradient(
         gradient = np.full(len(dihedrals), np.nan, dtype=float)
         return energy, relaxed, gradient
 
-    gradient = compute_torsion_gradient(
-        relaxed, dihedrals, calc, per_degree=per_degree
-    )
+    gradient = compute_torsion_gradient(relaxed, dihedrals, calc, per_degree=per_degree)
     return energy, relaxed, gradient
 
 

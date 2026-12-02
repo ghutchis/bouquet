@@ -55,18 +55,28 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("--priors", required=True, type=Path,
-                   help="bivariate priors JSON (supplies SMARTS + topology)")
-    p.add_argument("--smiles", required=True, type=Path,
-                   help="SMILES library to draw from, one per line")
+    p.add_argument(
+        "--priors",
+        required=True,
+        type=Path,
+        help="bivariate priors JSON (supplies SMARTS + topology)",
+    )
+    p.add_argument(
+        "--smiles", required=True, type=Path, help="SMILES library to draw from, one per line"
+    )
     p.add_argument("--out", required=True, type=Path, help="output smiles,name CSV")
     p.add_argument("--want", type=int, default=60)
     p.add_argument("--min-dihedrals", type=int, default=4)
     p.add_argument("--max-dihedrals", type=int, default=10)
-    p.add_argument("--min-covered", type=float, default=0.40,
-                   help="minimum share of dihedrals covered by a correlated pair")
-    p.add_argument("--scan", type=int, default=0,
-                   help="stop after this many parsed molecules (0 = whole file)")
+    p.add_argument(
+        "--min-covered",
+        type=float,
+        default=0.40,
+        help="minimum share of dihedrals covered by a correlated pair",
+    )
+    p.add_argument(
+        "--scan", type=int, default=0, help="stop after this many parsed molecules (0 = whole file)"
+    )
     p.add_argument("--seed", type=int, default=0xF00D, help="embedding seed")
     a = p.parse_args()
 
@@ -79,10 +89,13 @@ def main() -> None:
         q = Chem.MolFromSmarts(smarts)
         if q is None:
             continue
-        patterns.append(BivariateSMARTS(
-            smarts=smarts, prior_type=type_id,
-            topology=BivariateTopology(d.get("topology", "adjacent")),
-        ))
+        patterns.append(
+            BivariateSMARTS(
+                smarts=smarts,
+                prior_type=type_id,
+                topology=BivariateTopology(d.get("topology", "adjacent")),
+            )
+        )
         queries.append(q)
     if not patterns:
         sys.exit(f"no usable SMARTS in {a.priors}")
@@ -132,16 +145,17 @@ def main() -> None:
     with a.out.open("w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["smiles", "name", "num_dihedrals", "n_pairs", "covered_frac"])
-        for i, (smi, nd, npair, cov, frac) in enumerate(kept, 1):
+        for i, (smi, nd, npair, _cov, frac) in enumerate(kept, 1):
             w.writerow([smi, f"biv{i:03d}", nd, npair, f"{frac:.3f}"])
 
     fr = sorted(t[4] for t in kept)
     print(f"scanned {scanned} molecules, selected {len(kept)} -> {a.out}")
-    print(f"covered fraction: min {fr[0]:.2f}  median {fr[len(fr)//2]:.2f}  "
-          f"max {fr[-1]:.2f}")
-    print("If the median is well below ~0.5 the arms are nearly identical by "
-          "construction; fit more patterns or raise --min-covered before running "
-          "the sweep.")
+    print(f"covered fraction: min {fr[0]:.2f}  median {fr[len(fr) // 2]:.2f}  max {fr[-1]:.2f}")
+    print(
+        "If the median is well below ~0.5 the arms are nearly identical by "
+        "construction; fit more patterns or raise --min-covered before running "
+        "the sweep."
+    )
 
 
 if __name__ == "__main__":

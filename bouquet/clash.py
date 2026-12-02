@@ -47,7 +47,8 @@ from __future__ import annotations
 
 __lazy_modules__ = ["numpy"]
 
-from typing import TYPE_CHECKING, Sequence
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -161,9 +162,7 @@ class TorsionGeometry:
         pos = np.repeat(self.ref_positions[None, :, :], len(angles), axis=0)
         degenerate = np.zeros(len(angles), dtype=bool)
         for k, ((a1, a2, a3, a4), mask) in enumerate(zip(self.chains, self.groups)):
-            current, bad = _dihedral_angles_batch(
-                pos[:, a1], pos[:, a2], pos[:, a3], pos[:, a4]
-            )
+            current, bad = _dihedral_angles_batch(pos[:, a1], pos[:, a2], pos[:, a3], pos[:, a4])
             degenerate |= bad
             # Skip the rotation for degenerate candidates: there is no meaningful
             # angle to rotate to, and leaving them finite keeps the batch usable
@@ -171,16 +170,14 @@ class TorsionGeometry:
             delta = np.where(bad, 0.0, np.radians(angles[:, k] - current))
             axis = pos[:, a3] - pos[:, a2]
             norm = np.linalg.norm(axis, axis=1)
-            axis = np.where(bad[:, None], 0.0,
-                            axis / np.where(norm > 0.0, norm, 1.0)[:, None])
-            pos[:, mask, :] = _rotate_about_axis_batch(
-                pos[:, mask, :], pos[:, a2], axis, delta
-            )
+            axis = np.where(bad[:, None], 0.0, axis / np.where(norm > 0.0, norm, 1.0)[:, None])
+            pos[:, mask, :] = _rotate_about_axis_batch(pos[:, mask, :], pos[:, a2], axis, delta)
         return pos, degenerate
 
 
-def _dihedral_angles_batch(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray,
-                           p3: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _dihedral_angles_batch(
+    p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Dihedrals p0-p1-p2-p3 in degrees, and a mask of undefined ones.
 
     Matches ``ase.geometry.get_dihedrals``: the in-plane reference is the
@@ -212,13 +209,13 @@ def _dihedral_angles_batch(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray,
         | (np.linalg.norm(v, axis=1) <= DEGENERATE_TOL)
         | (np.linalg.norm(w, axis=1) <= DEGENERATE_TOL)
     )
-    angles = np.degrees(np.arctan2((np.cross(v1n, v) * w).sum(axis=1),
-                                   (v * w).sum(axis=1))) % 360.0
+    angles = np.degrees(np.arctan2((np.cross(v1n, v) * w).sum(axis=1), (v * w).sum(axis=1))) % 360.0
     return angles, undefined
 
 
-def _rotate_about_axis_batch(points: np.ndarray, origin: np.ndarray,
-                             axis: np.ndarray, angle_rad: np.ndarray) -> np.ndarray:
+def _rotate_about_axis_batch(
+    points: np.ndarray, origin: np.ndarray, axis: np.ndarray, angle_rad: np.ndarray
+) -> np.ndarray:
     """Rodrigues rotation, batched over candidates.
 
     Args:
@@ -251,8 +248,9 @@ class ClashDetector:
             on -- see the module docstring.
     """
 
-    def __init__(self, mol: Chem.Mol, threshold: float = DEFAULT_CLASH_RATIO,
-                 exclude_hbonds: bool = True):
+    def __init__(
+        self, mol: Chem.Mol, threshold: float = DEFAULT_CLASH_RATIO, exclude_hbonds: bool = True
+    ):
         from rdkit import Chem
         from rdkit.Chem import rdmolops
 
@@ -279,9 +277,7 @@ class ClashDetector:
         table = Chem.GetPeriodicTable()
         radii = np.array([table.GetRvdw(int(zi)) for zi in z])
         self.vdw_sums = radii[i] + radii[j] if len(i) else np.empty(0)
-        self._inv_vdw_sums_sq = (
-            1.0 / (self.vdw_sums * self.vdw_sums) if len(i) else np.empty(0)
-        )
+        self._inv_vdw_sums_sq = 1.0 / (self.vdw_sums * self.vdw_sums) if len(i) else np.empty(0)
 
     @property
     def n_pairs(self) -> int:
@@ -307,10 +303,10 @@ class ClashDetector:
         out = np.empty(len(positions))
         block = max(1, _SCREEN_BLOCK_ELEMENTS // (3 * self.n_pairs))
         for s in range(0, len(positions), block):
-            p = positions[s:s + block]
+            p = positions[s : s + block]
             diff = p[:, self.i, :] - p[:, self.j, :]
             d2 = (diff * diff).sum(axis=2)
-            out[s:s + block] = (d2 * self._inv_vdw_sums_sq).min(axis=1)
+            out[s : s + block] = (d2 * self._inv_vdw_sums_sq).min(axis=1)
         return np.sqrt(out)
 
     def is_feasible(self, positions: np.ndarray) -> bool:

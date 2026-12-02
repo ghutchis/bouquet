@@ -9,15 +9,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bouquet.setup import (
-    get_initial_structure,
-    get_initial_structure_from_file,
-    get_initial_candidates,
     count_flexible_ring_atoms,
-    num_initial_embeddings,
-    get_conformers_from_file,
     detect_dihedrals,
     get_bonding_graph,
-    mol_to_ase_atoms,
+    get_conformers_from_file,
+    get_initial_candidates,
+    get_initial_structure,
+    get_initial_structure_from_file,
+    num_initial_embeddings,
 )
 
 
@@ -38,15 +37,11 @@ def test_smiles_to_structure():
     for smiles, name in test_cases:
         atoms, mol = get_initial_structure(smiles)
         dihedrals = detect_dihedrals(mol)
-        print(
-            f"  {name:15} ({smiles:15}): {len(atoms):3} atoms, {len(dihedrals):2} dihedrals"
-        )
+        print(f"  {name:15} ({smiles:15}): {len(atoms):3} atoms, {len(dihedrals):2} dihedrals")
 
         # Verify atoms object has expected attributes
         assert hasattr(atoms, "charge"), "atoms should have charge attribute"
-        assert len(atoms.get_positions()) == len(
-            atoms
-        ), "positions should match atom count"
+        assert len(atoms.get_positions()) == len(atoms), "positions should match atom count"
 
     print("  ✓ All SMILES tests passed\n")
 
@@ -181,7 +176,7 @@ def test_dihedral_detection():
     for i, dih in enumerate(dihedrals):
         angle = dih.get_angle(atoms)
         print(
-            f"    Dihedral {i+1}: atoms {dih.chain}, angle = {angle:.1f}°, group size = {len(dih.group)}"
+            f"    Dihedral {i + 1}: atoms {dih.chain}, angle = {angle:.1f}°, group size = {len(dih.group)}"
         )
 
     # Verify dihedral info structure
@@ -238,9 +233,7 @@ def test_charge_handling():
         from rdkit import Chem
 
         actual_charge = Chem.GetFormalCharge(mol)
-        print(
-            f"  {name:12}: expected charge = {expected_charge:+d}, actual = {actual_charge:+d}"
-        )
+        print(f"  {name:12}: expected charge = {expected_charge:+d}, actual = {actual_charge:+d}")
         assert actual_charge == expected_charge, f"Charge mismatch for {name}"
 
     print("  ✓ Charge handling test passed\n")
@@ -256,10 +249,10 @@ def test_flexible_ring_atoms():
 
     # (SMILES, expected flexible sp3 non-aromatic ring atoms)
     cases = [
-        ("CC", 0),            # acyclic -> no ring flexibility
-        ("c1ccccc1", 0),      # aromatic ring -> planar, no pucker
-        ("C1CCCCC1", 6),      # cyclohexane -> 6 sp3 ring atoms
-        ("CC1CCCCC1", 6),     # methylcyclohexane -> ring atoms only (methyl acyclic)
+        ("CC", 0),  # acyclic -> no ring flexibility
+        ("c1ccccc1", 0),  # aromatic ring -> planar, no pucker
+        ("C1CCCCC1", 6),  # cyclohexane -> 6 sp3 ring atoms
+        ("CC1CCCCC1", 6),  # methylcyclohexane -> ring atoms only (methyl acyclic)
         ("C1CCC2CCCCC2C1", 10),  # decalin -> fused saturated rings
     ]
     for smiles, expected in cases:

@@ -71,9 +71,13 @@ def main() -> None:
 
     r = sub.add_parser("run", help="Run the timing benchmark")
     sc.add_run_args(r, CONFIG_NAMES)
-    r.add_argument("--num-steps", type=int, default=DEFAULT_STEPS,
-                   help=f"Fixed BO steps per molecule (default {DEFAULT_STEPS}); "
-                   "overrides --auto so every size runs the same budget.")
+    r.add_argument(
+        "--num-steps",
+        type=int,
+        default=DEFAULT_STEPS,
+        help=f"Fixed BO steps per molecule (default {DEFAULT_STEPS}); "
+        "overrides --auto so every size runs the same budget.",
+    )
     r.set_defaults(func=_run)
 
     a = sub.add_parser("analyze", help="Summarize the timing sweep CSV(s)")

@@ -55,6 +55,7 @@ def test_final_relaxation_reverts_on_formed_bond(populated_state, monkeypatch):
     function must revert to the constrained best rather than emit the transmuted
     structure as a spurious global minimum."""
     import numpy as np
+
     from bouquet.setup import geometry_bond_set
 
     state, dihedrals, calc = populated_state
@@ -103,9 +104,7 @@ def test_final_relaxation_reverts_to_best_observed(populated_state, monkeypatch)
     assert best_observed_eV < RELAX_FAILURE_ENERGY_EV
 
 
-def test_final_relaxation_reverts_on_unconstrained_energy_regression(
-    populated_state, monkeypatch
-):
+def test_final_relaxation_reverts_on_unconstrained_energy_regression(populated_state, monkeypatch):
     """If unconstrained relax returns a finite energy HIGHER than constrained/observed,
     keep the lower-energy geometry instead of regressing."""
     state, dihedrals, calc = populated_state
@@ -122,9 +121,7 @@ def test_final_relaxation_reverts_on_unconstrained_energy_regression(
     assert rel_energy + state.start_energy <= best_observed_abs + 1e-6
 
 
-def test_final_relaxation_reverts_on_constrained_energy_regression(
-    populated_state, monkeypatch
-):
+def test_final_relaxation_reverts_on_constrained_energy_regression(populated_state, monkeypatch):
     """If constrained relax regresses in energy (finite but worse than best observed),
     revert to best observed BEFORE unconstrained relaxation so it seeds cleanly."""
     state, dihedrals, calc = populated_state
@@ -316,16 +313,12 @@ def test_rotamer_polish_resets_after_each_rejected_flip(populated_state, monkeyp
 
     # Valid but not lower: nothing rejected, so the restart guess is kept.
     resets.clear()
-    monkeypatch.setattr(
-        solver, "relax_structure", lambda atoms, *a, **k: (0.0, atoms.copy())
-    )
+    monkeypatch.setattr(solver, "relax_structure", lambda atoms, *a, **k: (0.0, atoms.copy()))
     solver._rotamer_polish(state.start_atoms.copy(), -1.0, state, dihedrals, calc, calc)
     assert resets == []
 
 
-def test_ensemble_rotamer_expansion_resets_after_each_rejected_flip(
-    populated_state, monkeypatch
-):
+def test_ensemble_rotamer_expansion_resets_after_each_rejected_flip(populated_state, monkeypatch):
     from bouquet import solver_ensemble
 
     state, dihedrals, calc = populated_state

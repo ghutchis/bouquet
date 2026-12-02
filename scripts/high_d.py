@@ -59,5 +59,6 @@ def build_configurations() -> dict:
 
 if __name__ == "__main__":
     # Gradient arms need energy == optimizer under --relax (single_surface).
-    sc.run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL,
-                     description=__doc__, single_surface=True)
+    sc.run_sweep_cli(
+        CONFIG_NAMES, build_configurations, BASELINE_LABEL, description=__doc__, single_surface=True
+    )

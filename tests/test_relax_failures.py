@@ -11,7 +11,6 @@ crashes the whole run.
 
 import numpy as np
 import pytest
-
 from ase import Atoms
 from ase.calculators.calculator import CalculationFailed, Calculator, all_changes
 
@@ -131,6 +130,7 @@ def test_reference_optimize_resets_after_failure():
     """
     import sys
     from pathlib import Path
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     import reference
 
@@ -165,6 +165,7 @@ def test_reference_optimize_stamps_molecular_charge():
     """
     import sys
     from pathlib import Path
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     import reference
 

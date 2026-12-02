@@ -87,11 +87,11 @@ class LowEnergySubspace:
     symmetry_orders: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
-        self._theta: np.ndarray | None = None      # elite torsions, radians (m, d)
-        self._energy: np.ndarray | None = None     # elite energies, eV (m,)
-        self._grad: np.ndarray | None = None        # elite gradients, eV/rad (m, d) or NaN
-        self._incumbent: np.ndarray | None = None   # radians (d,)
-        self._tangent: np.ndarray | None = None     # wrapped Δθ about incumbent (m, d)
+        self._theta: np.ndarray | None = None  # elite torsions, radians (m, d)
+        self._energy: np.ndarray | None = None  # elite energies, eV (m,)
+        self._grad: np.ndarray | None = None  # elite gradients, eV/rad (m, d) or NaN
+        self._incumbent: np.ndarray | None = None  # radians (d,)
+        self._tangent: np.ndarray | None = None  # wrapped Δθ about incumbent (m, d)
         self._period_rad: np.ndarray | float = (
             (2.0 * np.pi) / np.asarray(self.symmetry_orders, dtype=float)
             if self.symmetry_orders is not None and any(m > 1 for m in self.symmetry_orders)
@@ -166,7 +166,7 @@ class LowEnergySubspace:
             ti = theta[i]
             if m > 0:
                 d = _wrap_to_pi(kept_theta[:m] - ti, self._period_rad)  # (m, d)
-                rms = np.sqrt((d ** 2).mean(axis=1))
+                rms = np.sqrt((d**2).mean(axis=1))
                 if rms.min() < thresh:
                     continue
             kept[m] = int(i)
@@ -194,7 +194,9 @@ class LowEnergySubspace:
         :meth:`pca_basis` or :meth:`gradient_modes`. The line-restricted acquisition
         search of Phase 2c scans LogEI over these points."""
         self._require_elite(1)
-        theta = self._incumbent[None, :] + np.asarray(alphas)[:, None] * np.asarray(direction)[None, :]
+        theta = (
+            self._incumbent[None, :] + np.asarray(alphas)[:, None] * np.asarray(direction)[None, :]
+        )
         return np.rad2deg(theta) % 360.0
 
     def _weights(self) -> np.ndarray:
@@ -215,16 +217,14 @@ class LowEnergySubspace:
         (2d-dim, the global periodicity-safe lift). Returns ``(mean, cov)`` with mean
         of length ``ambient`` and cov ``(ambient, ambient)``.
         """
-        X = self._ambient(space)            # (m, ambient)
+        X = self._ambient(space)  # (m, ambient)
         w = self._weights()
         mean = w @ X
         Xc = X - mean
-        cov = (Xc * w[:, None]).T @ Xc      # weighted, biased
+        cov = (Xc * w[:, None]).T @ Xc  # weighted, biased
         return mean, cov
 
-    def pca_basis(
-        self, k: int, space: str = "tangent"
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def pca_basis(self, k: int, space: str = "tangent") -> tuple[np.ndarray, np.ndarray]:
         """Top-``k`` energy-weighted PCA directions of the low-energy set.
 
         Returns ``(mean, V)`` with ``V`` of shape ``(ambient, k)`` whose columns are
@@ -233,8 +233,8 @@ class LowEnergySubspace:
         """
         self._require_elite(k)
         mean, cov = self.weighted_covariance(space)
-        vals, vecs = np.linalg.eigh(cov)            # ascending
-        V = vecs[:, ::-1][:, :k]                     # top-k (descending)
+        vals, vecs = np.linalg.eigh(cov)  # ascending
+        V = vecs[:, ::-1][:, :k]  # top-k (descending)
         return mean, V
 
     def gradient_modes(self, k: int, soft: bool = True) -> np.ndarray:
@@ -253,15 +253,13 @@ class LowEnergySubspace:
         g = self._grad
         valid = np.isfinite(g).all(axis=1)
         if valid.sum() < k:
-            raise ValueError(
-                f"only {int(valid.sum())} valid gradients for {k} modes."
-            )
+            raise ValueError(f"only {int(valid.sum())} valid gradients for {k} modes.")
         g = g[valid]
         w = self._weights()[valid]
         w_sum = float(w.sum())
         w = (w / w_sum) if w_sum > 0.0 else np.full(len(w), 1.0 / len(w))
-        C = (g * w[:, None]).T @ g                   # (d, d), uncentered active subspace
-        vals, vecs = np.linalg.eigh(C)               # ascending = soft first
+        C = (g * w[:, None]).T @ g  # (d, d), uncentered active subspace
+        vals, vecs = np.linalg.eigh(C)  # ascending = soft first
         return vecs[:, :k] if soft else vecs[:, ::-1][:, :k]
 
     def overlap(self, k: int) -> float:
@@ -273,12 +271,10 @@ class LowEnergySubspace:
         Vg = self.gradient_modes(k, soft=True)
         # ||Vpᵀ Vg||_F² / k : mean squared cosine of the principal angles.
         M = Vp.T @ Vg
-        return float((M ** 2).sum() / k)
+        return float((M**2).sum() / k)
 
     # ---- level set / coordinate transforms -----------------------------------
-    def level_set(
-        self, window_kcal: float | None = None, max_k: int | None = None
-    ) -> np.ndarray:
+    def level_set(self, window_kcal: float | None = None, max_k: int | None = None) -> np.ndarray:
         """Indices (into the elite set, ascending energy) of conformers within
         ``window_kcal`` of the incumbent, capped at ``max_k``. Feeds level-set
         ensembles and the informed-embedding covariance. ``window_kcal=None`` returns
@@ -290,7 +286,9 @@ class LowEnergySubspace:
             order = order[self._energy[order] - emin <= window_kcal * _KCAL_TO_EV]
         return order[:max_k] if max_k is not None else order
 
-    def unlift(self, z: np.ndarray, mean: np.ndarray, V: np.ndarray, space: str = "tangent") -> np.ndarray:
+    def unlift(
+        self, z: np.ndarray, mean: np.ndarray, V: np.ndarray, space: str = "tangent"
+    ) -> np.ndarray:
         """Map a reduced-space point ``z`` (length k) back to torsion angles (degrees,
         [0, 360)). ``mean``/``V`` come from :meth:`pca_basis` (use the matching
         ``space``). Tangent: ``θ = incumbent + (mean + V z)``. Sincos: recover each

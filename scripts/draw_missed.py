@@ -12,11 +12,13 @@ Usage:
   python scripts/draw_missed.py --csv nstar_merged/analysis/hard_missed_boreachable.csv \
       --out nstar_merged/analysis/missed_structures.pdf
 """
+
 import argparse
 from io import BytesIO
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -33,19 +35,28 @@ def render(smiles, px=380):
     rdMolDraw2D.PrepareAndDrawMolecule(d, mol)
     d.FinishDrawing()
     import matplotlib.image as mpimg
+
     return mpimg.imread(BytesIO(d.GetDrawingText()), format="png")
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--csv", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--all-misses", action="store_true",
-                   help="Include partial (some-seed) misses too, not just all-seed.")
+    p.add_argument(
+        "--all-misses",
+        action="store_true",
+        help="Include partial (some-seed) misses too, not just all-seed.",
+    )
     p.add_argument("--ncol", type=int, default=4)
-    p.add_argument("--near-thr", type=float, default=2.0,
-                   help="best_gap (kcal) below which an UNCENSORED miss is 'near-miss'")
+    p.add_argument(
+        "--near-thr",
+        type=float,
+        default=2.0,
+        help="best_gap (kcal) below which an UNCENSORED miss is 'near-miss'",
+    )
     args = p.parse_args()
 
     t = pd.read_csv(args.csv)
@@ -53,8 +64,9 @@ def main():
     if not args.all_misses:
         t = t[t.n_miss == t.n_seed]
     # genuine (uncensored) misses first -- they're the diagnosable ones -- then by gap.
-    t = t.sort_values(["miss_censored_frac", "best_gap"],
-                      ascending=[True, False]).reset_index(drop=True)
+    t = t.sort_values(["miss_censored_frac", "best_gap"], ascending=[True, False]).reset_index(
+        drop=True
+    )
     n = len(t)
     if n == 0:
         raise SystemExit("no missed molecules to draw")
@@ -82,15 +94,20 @@ def main():
             ax.imshow(img)
         lab, col = tag(row)
         miss = f"{int(row.n_miss)}/{int(row.n_seed)} seeds"
-        ax.set_title(f"{row['name']}  (d={int(row.d)})\n"
-                     f"gap {row.best_gap:.1f} kcal · {lab} · {miss}",
-                     fontsize=8.5, color=col)
+        ax.set_title(
+            f"{row['name']}  (d={int(row.d)})\ngap {row.best_gap:.1f} kcal · {lab} · {miss}",
+            fontsize=8.5,
+            color=col,
+        )
         ax.axis("off")
     for j in range(n, len(axes)):
         axes[j].axis("off")
 
-    fig.suptitle(f"Acyclic/aromatic budget misses (n={n}; genuine/uncensored first, "
-                 f"then wall-censored)", fontsize=12, y=0.997)
+    fig.suptitle(
+        f"Acyclic/aromatic budget misses (n={n}; genuine/uncensored first, then wall-censored)",
+        fontsize=12,
+        y=0.997,
+    )
     fig.tight_layout(rect=[0, 0, 1, 0.99])
     fig.savefig(args.out)
     print(f"wrote {args.out}  ({n} molecules)")

@@ -84,10 +84,14 @@ def main() -> None:
     sc.add_run_args(r, CONFIG_NAMES)
     # Score on the same surface as the CREST reference, as the stopping-rule work does.
     r.set_defaults(energy="gfn2", optimizer="gfn2")
-    r.add_argument("--num-steps", type=int, default=400,
-                   help="Fixed BO-step budget for BOTH arms (default 400). Matched "
-                        "budget is the comparison; the certificate still yields the "
-                        "anytime curve below it.")
+    r.add_argument(
+        "--num-steps",
+        type=int,
+        default=400,
+        help="Fixed BO-step budget for BOTH arms (default 400). Matched "
+        "budget is the comparison; the certificate still yields the "
+        "anytime curve below it.",
+    )
     r.set_defaults(func=run)
 
     a = sub.add_parser("analyze", help="Paired summary (shared view)")

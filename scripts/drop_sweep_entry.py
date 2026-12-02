@@ -49,15 +49,20 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("output", type=Path, help="Summary CSV from 'sweep ... run'")
-    p.add_argument("--traj-output", type=Path, default=None,
-                   help="Trajectory CSV (default: <output>_traj<suffix>)")
+    p.add_argument(
+        "--traj-output",
+        type=Path,
+        default=None,
+        help="Trajectory CSV (default: <output>_traj<suffix>)",
+    )
     p.add_argument("--name", required=True, help="Molecule name to drop")
-    p.add_argument("--config", default=None,
-                   help="Restrict to this arm (default: all configs)")
-    p.add_argument("--seed", default=None,
-                   help="Restrict to this seed (default: all seeds)")
-    p.add_argument("--dry-run", action="store_true",
-                   help="Report what would be removed without rewriting files")
+    p.add_argument("--config", default=None, help="Restrict to this arm (default: all configs)")
+    p.add_argument("--seed", default=None, help="Restrict to this seed (default: all seeds)")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be removed without rewriting files",
+    )
     args = p.parse_args()
 
     traj_path = args.traj_output or args.output.with_name(
@@ -78,8 +83,7 @@ def main() -> None:
         sel += f", seed={args.seed}"
 
     if args.dry_run:
-        for path, _fields in ((args.output, sc.FIELDNAMES),
-                              (traj_path, sc.TRAJ_FIELDNAMES)):
+        for path, _fields in ((args.output, sc.FIELDNAMES), (traj_path, sc.TRAJ_FIELDNAMES)):
             if not path.exists():
                 print(f"{path}: (missing)")
                 continue

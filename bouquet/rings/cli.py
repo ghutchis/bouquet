@@ -36,20 +36,35 @@ def build_config(args) -> RingMTDConfig:
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="bouquet-ring-mtd", description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        prog="bouquet-ring-mtd",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--smiles", required=True, help="input SMILES (stereochemistry honoured)")
     p.add_argument("--out", required=True, help="output ring-seed JSON path")
     p.add_argument("--engine", default=None, help="calculator method (default gfnff)")
     p.add_argument("--temperature", type=float, default=None, help="MD temperature K (default 500)")
-    p.add_argument("--t-run-ps", type=float, default=None, help="biased run per walker (default 20)")
-    p.add_argument("--t-equil-ps", type=float, default=None, help="unbiased alpha-calibration run (default 2)")
+    p.add_argument(
+        "--t-run-ps", type=float, default=None, help="biased run per walker (default 20)"
+    )
+    p.add_argument(
+        "--t-equil-ps", type=float, default=None, help="unbiased alpha-calibration run (default 2)"
+    )
     p.add_argument("--walkers", type=int, default=None, help="number of walkers (default 4)")
-    p.add_argument("--processes", type=int, default=None, help="parallel walker processes (default 1)")
+    p.add_argument(
+        "--processes", type=int, default=None, help="parallel walker processes (default 1)"
+    )
     p.add_argument("--k-hill", type=float, default=None, help="hill height kcal/mol (default 0.5)")
-    p.add_argument("--energy-window", type=float, default=None, help="seed energy window kcal/mol (default 12)")
-    p.add_argument("--topology-check", action="store_true", default=None,
-                   help="reject bond-graph changes (needed for gfn2/aimnet2)")
+    p.add_argument(
+        "--energy-window", type=float, default=None, help="seed energy window kcal/mol (default 12)"
+    )
+    p.add_argument(
+        "--topology-check",
+        action="store_true",
+        default=None,
+        help="reject bond-graph changes (needed for gfn2/aimnet2)",
+    )
     p.add_argument("--seed", type=int, default=None, help="random seed (default 0)")
     p.add_argument("--quiet", action="store_true", help="suppress the summary line")
     return p
@@ -60,6 +75,7 @@ def main(argv=None) -> int:
     cfg = build_config(args)
 
     from rdkit import Chem
+
     mol = Chem.MolFromSmiles(args.smiles)
     if mol is None:
         print(f"error: could not parse SMILES {args.smiles!r}", file=sys.stderr)
@@ -83,15 +99,27 @@ def main(argv=None) -> int:
     if not args.quiet:
         d = result.diagnostics
         if d.get("skipped"):
-            print(f"{args.smiles}: gate declined ({d['skipped']}); wrote empty seed set -> {args.out}")
+            print(
+                f"{args.smiles}: gate declined ({d['skipped']}); wrote empty seed set -> {args.out}"
+            )
         else:
-            alarm = " [STEREO-REJECT ALARM: k_hill too high]" if d.get("stereo_reject_alarm") else ""
+            alarm = (
+                " [STEREO-REJECT ALARM: k_hill too high]" if d.get("stereo_reject_alarm") else ""
+            )
             rounds = d.get("bias_rounds") or []
-            adapted = (f", k_hill {d.get('k_hill_final')} after {len(rounds)} round(s) "
-                       f"[{' -> '.join(r['verdict'] for r in rounds)}]") if len(rounds) > 1 else ""
-            print(f"{args.smiles}: {len(result.seeds)} ring-state seed(s) from "
-                  f"{d.get('n_walkers')} walker(s), {d.get('n_clusters')} clusters, "
-                  f"{wall:.1f}s{adapted} -> {args.out}{alarm}")
+            adapted = (
+                (
+                    f", k_hill {d.get('k_hill_final')} after {len(rounds)} round(s) "
+                    f"[{' -> '.join(r['verdict'] for r in rounds)}]"
+                )
+                if len(rounds) > 1
+                else ""
+            )
+            print(
+                f"{args.smiles}: {len(result.seeds)} ring-state seed(s) from "
+                f"{d.get('n_walkers')} walker(s), {d.get('n_clusters')} clusters, "
+                f"{wall:.1f}s{adapted} -> {args.out}{alarm}"
+            )
     return 0
 
 

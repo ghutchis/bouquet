@@ -71,22 +71,28 @@ def seeds_to_dict(mol, systems, result, config, wall_seconds: float | None = Non
             "k_hill_kcal": result.diagnostics.get("k_hill_final", config.k_hill_kcal),
             "wall_seconds": wall_seconds,
         },
-        "ring_systems": [{
-            "id": s.id,
-            "ring_idx": s.ring_idx.tolist(),
-            "dedup_idx": s.dedup_idx.tolist(),
-            "spiro_partners": list(s.spiro_partners),
-            "n_states_found": n_states[s.id],
-        } for s in systems],
-        "seeds": [{
-            "seed_id": i,
-            "ring_state": {str(k): int(v) for k, v in seed.ring_state.items()},
-            "energy_hartree": seed.energy_eV / _EV_PER_HARTREE,
-            "rel_energy_kcal": seed.rel_energy_kcal,
-            "boltzmann_weight_298K": seed.weight,
-            "cluster_size": seed.cluster_size,
-            "coords": seed.atoms.get_positions().tolist(),
-        } for i, seed in enumerate(result.seeds)],
+        "ring_systems": [
+            {
+                "id": s.id,
+                "ring_idx": s.ring_idx.tolist(),
+                "dedup_idx": s.dedup_idx.tolist(),
+                "spiro_partners": list(s.spiro_partners),
+                "n_states_found": n_states[s.id],
+            }
+            for s in systems
+        ],
+        "seeds": [
+            {
+                "seed_id": i,
+                "ring_state": {str(k): int(v) for k, v in seed.ring_state.items()},
+                "energy_hartree": seed.energy_eV / _EV_PER_HARTREE,
+                "rel_energy_kcal": seed.rel_energy_kcal,
+                "boltzmann_weight_298K": seed.weight,
+                "cluster_size": seed.cluster_size,
+                "coords": seed.atoms.get_positions().tolist(),
+            }
+            for i, seed in enumerate(result.seeds)
+        ],
         "diagnostics": _jsonable(result.diagnostics),
     }
 
@@ -135,8 +141,9 @@ class RingSeeds:
         from ase import Atoms
 
         numbers = self.data["molecule"]["atomic_numbers"]
-        return [Atoms(numbers=numbers, positions=np.array(s["coords"], dtype=float))
-                for s in self.seeds]
+        return [
+            Atoms(numbers=numbers, positions=np.array(s["coords"], dtype=float)) for s in self.seeds
+        ]
 
     def select(self, k: int, rule: str = "energy"):
         """The ``k`` seed geometries to actually start a BO from, in selection order.
@@ -163,9 +170,11 @@ class RingSeeds:
 def read_seeds(path) -> RingSeeds:
     """Load a ring-seed JSON; warns on a schema-version mismatch but still parses."""
     import logging
+
     data = json.loads(Path(path).read_text())
     got = data.get("schema_version")
     if got != SCHEMA_VERSION:
         logging.getLogger(__name__).warning(
-            "ring-seed schema %s != expected %s", got, SCHEMA_VERSION)
+            "ring-seed schema %s != expected %s", got, SCHEMA_VERSION
+        )
     return RingSeeds(data)

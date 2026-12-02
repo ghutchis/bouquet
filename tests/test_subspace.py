@@ -16,8 +16,8 @@ def _valley(seed=0, d=10, m=300, ksoft=1.0, kstiff=100.0):
     Q, _ = np.linalg.qr(W)
     v, across = Q[:, 0], Q[:, 1:]
     H = ksoft * np.outer(v, v) + kstiff * (np.eye(d) - np.outer(v, v))
-    t = rng.normal(0, 1.0, size=m)             # large spread along the valley
-    s = rng.normal(0, 0.1, size=(m, d - 1))    # small spread up the walls
+    t = rng.normal(0, 1.0, size=m)  # large spread along the valley
+    s = rng.normal(0, 0.1, size=(m, d - 1))  # small spread up the walls
     dth = t[:, None] * v + s @ across.T
     E = 0.5 * np.einsum("ij,jk,ik->i", dth, H, dth)
     g = dth @ H
@@ -43,8 +43,8 @@ def test_gradient_soft_mode_is_valley_stiff_is_orthogonal():
     coords, E, g, v, _ = _valley()
     ss = LowEnergySubspace(10, dedup_thresh_deg=0.0, temperature_kcal=None)
     ss.update(coords, E, g)
-    assert _cos(ss.gradient_modes(1, soft=True), v) > 0.99   # valley = soft
-    assert _cos(ss.gradient_modes(1, soft=False), v) < 0.1   # stiff walls orthogonal
+    assert _cos(ss.gradient_modes(1, soft=True), v) > 0.99  # valley = soft
+    assert _cos(ss.gradient_modes(1, soft=False), v) < 0.1  # stiff walls orthogonal
 
 
 def test_overlap_high_when_consistent():
@@ -79,7 +79,7 @@ def test_level_set_window():
     coords, E, g, _, _ = _valley()
     ss = LowEnergySubspace(10, dedup_thresh_deg=0.0, temperature_kcal=None)
     ss.update(coords, E, g)
-    idx = ss.level_set(window_kcal=0.0)        # only the incumbent-energy point(s)
+    idx = ss.level_set(window_kcal=0.0)  # only the incumbent-energy point(s)
     assert ss._energy[idx].max() - ss._energy.min() <= 1e-9
 
 

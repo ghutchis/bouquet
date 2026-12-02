@@ -43,7 +43,7 @@ from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crest_wins_diagnosis as C  # noqa: E402
-import reference as ref  # noqa: E402
+
 from ring_mtd_bench import TOL_LOOSE, TOL_STRICT, _score_pool, ring_class  # noqa: E402
 
 
@@ -73,24 +73,42 @@ def run_one(task: dict) -> list[dict]:
         if not systems or not ring_idx or crest_min is None:
             return [dict(base, note="no ring system / no reference min")]
 
-        cfg = RingMTDConfig(n_walkers=task["walkers"], t_run_ps=task["t_run_ps"],
-                            n_processes=1, seed=task["seed"], adaptive_bias=False)
+        cfg = RingMTDConfig(
+            n_walkers=task["walkers"],
+            t_run_ps=task["t_run_ps"],
+            n_processes=1,
+            seed=task["seed"],
+            adaptive_bias=False,
+        )
         engine = CalculatorFactory.create(method=cfg.engine, mol=molh, charge=charge)
 
         # --- the shared half: walkers run ONCE ------------------------------------
         t0 = time.time()
         starts, mult = seed_walkers(molh, systems, cfg, charge)
-        starts = [q[0] for q in (quench(s.copy(), engine, fmax=cfg.quench_fmax,
-                                        steps=cfg.quench_maxsteps) for s in starts) if q]
+        starts = [
+            q[0]
+            for q in (
+                quench(s.copy(), engine, fmax=cfg.quench_fmax, steps=cfg.quench_maxsteps)
+                for s in starts
+            )
+            if q
+        ]
         sig = stereo_signature(molh, starts[0])
         starts = [s for s in starts if stereo_retained(molh, s, sig)] or [starts[0]]
         frames = []
         for w, s in enumerate(starts):
-            frames += _run_walker({
-                "mol_binary": molh.ToBinary(), "numbers": s.get_atomic_numbers(),
-                "positions": s.get_positions(), "charge": charge, "mult": mult,
-                "cfg": cfg, "systems": systems, "vseed": cfg.seed * 1000 + w,
-            })
+            frames += _run_walker(
+                {
+                    "mol_binary": molh.ToBinary(),
+                    "numbers": s.get_atomic_numbers(),
+                    "positions": s.get_positions(),
+                    "charge": charge,
+                    "mult": mult,
+                    "cfg": cfg,
+                    "systems": systems,
+                    "vseed": cfg.seed * 1000 + w,
+                }
+            )
         md_wall = time.time() - t0
         base.update(n_frames=len(frames), n_walkers=len(starts), md_wall_s=round(md_wall, 1))
 
@@ -98,53 +116,95 @@ def run_one(task: dict) -> list[dict]:
         scorer = CalculatorFactory.create(method=task["method"], mol=molh, charge=charge)
         for mc in task["max_coarse"]:
             t1 = time.time()
-            res = harvest(frames, molh, systems, engine, start_signature=sig,
-                          coarse_tol=cfg.coarse_dedup_A, fine_tol=cfg.fine_dedup_A,
-                          max_coarse=mc, temperature=cfg.harvest_temperature_K,
-                          energy_window_kcal=cfg.energy_window_kcal,
-                          fmax=cfg.quench_fmax, steps=cfg.quench_maxsteps,
-                          topology_check=cfg.topology_check)
+            res = harvest(
+                frames,
+                molh,
+                systems,
+                engine,
+                start_signature=sig,
+                coarse_tol=cfg.coarse_dedup_A,
+                fine_tol=cfg.fine_dedup_A,
+                max_coarse=mc,
+                temperature=cfg.harvest_temperature_K,
+                energy_window_kcal=cfg.energy_window_kcal,
+                fmax=cfg.quench_fmax,
+                steps=cfg.quench_maxsteps,
+                topology_check=cfg.topology_check,
+            )
             harvest_wall = time.time() - t1
-            row = dict(base, max_coarse=mc, n_seeds=len(res.seeds),
-                       n_after_coarse=res.diagnostics.get("n_after_coarse_dedup"),
-                       n_clusters=res.diagnostics.get("n_clusters"),
-                       harvest_wall_s=round(harvest_wall, 1))
+            row = dict(
+                base,
+                max_coarse=mc,
+                n_seeds=len(res.seeds),
+                n_after_coarse=res.diagnostics.get("n_after_coarse_dedup"),
+                n_clusters=res.diagnostics.get("n_clusters"),
+                harvest_wall_s=round(harvest_wall, 1),
+            )
             if not res.seeds:
                 row["note"] = "no seeds"
                 rows.append(row)
                 continue
             seeds = [s.atoms for s in res.seeds]
-            raw, gfn2, idx = _score_pool(seeds, crest_min, ring_idx, scorer, charge,
-                                         task["gfn2_cap"])
-            row.update(min_ring_irmsd_raw=round(raw, 4), min_ring_irmsd_gfn2=round(gfn2, 4),
-                       hit_125=bool(gfn2 < TOL_STRICT), hit_250=bool(gfn2 < TOL_LOOSE),
-                       hit_rank=idx)
+            raw, gfn2, idx = _score_pool(
+                seeds, crest_min, ring_idx, scorer, charge, task["gfn2_cap"]
+            )
+            row.update(
+                min_ring_irmsd_raw=round(raw, 4),
+                min_ring_irmsd_gfn2=round(gfn2, 4),
+                hit_125=bool(gfn2 < TOL_STRICT),
+                hit_250=bool(gfn2 < TOL_LOOSE),
+                hit_rank=idx,
+            )
             rows.append(row)
     except Exception as e:
         rows.append(dict(base, note=f"error: {e!r}"))
     return rows
 
 
-COLS = ["mol_id", "md_seed", "ring_class", "n_ring_systems", "n_walkers", "n_frames",
-        "md_wall_s", "max_coarse", "n_after_coarse", "n_clusters", "n_seeds",
-        "harvest_wall_s", "min_ring_irmsd_raw", "min_ring_irmsd_gfn2", "hit_125",
-        "hit_250", "hit_rank", "note"]
+COLS = [
+    "mol_id",
+    "md_seed",
+    "ring_class",
+    "n_ring_systems",
+    "n_walkers",
+    "n_frames",
+    "md_wall_s",
+    "max_coarse",
+    "n_after_coarse",
+    "n_clusters",
+    "n_seeds",
+    "harvest_wall_s",
+    "min_ring_irmsd_raw",
+    "min_ring_irmsd_gfn2",
+    "hit_125",
+    "hit_250",
+    "hit_rank",
+    "note",
+]
 
 
 def summarize(rows, budgets) -> None:
     """Paired comparison: for each (molecule, seed), the same frames under each budget."""
     import statistics
 
-    print(f"\n{'molecule':<12}{'seed':>5}{'frames':>8}" +
-          "".join(f"{'mc=' + str(b):>22}" for b in budgets))
+    print(
+        f"\n{'molecule':<12}{'seed':>5}{'frames':>8}"
+        + "".join(f"{'mc=' + str(b):>22}" for b in budgets)
+    )
     print(f"{'':<12}{'':>5}{'':>8}" + "".join(f"{'seeds / ring-iRMSD':>22}" for b in budgets))
     print("-" * (25 + 22 * len(budgets)))
     paired = {}
     for key in sorted({(r["mol_id"], r["md_seed"]) for r in rows if "max_coarse" in r}):
         cells, vals = [], {}
         for b in budgets:
-            m = next((r for r in rows if (r["mol_id"], r["md_seed"]) == key
-                      and r.get("max_coarse") == b), None)
+            m = next(
+                (
+                    r
+                    for r in rows
+                    if (r["mol_id"], r["md_seed"]) == key and r.get("max_coarse") == b
+                ),
+                None,
+            )
             if m and m.get("min_ring_irmsd_gfn2") is not None:
                 cells.append(f"{m['n_seeds']:>6} / {m['min_ring_irmsd_gfn2']:<13.4f}")
                 vals[b] = m["min_ring_irmsd_gfn2"]
@@ -161,24 +221,32 @@ def summarize(rows, budgets) -> None:
     diffs = [v[hi] - v[lo] for v in paired.values()]
     better = sum(d < -1e-9 for d in diffs)
     worse = sum(d > 1e-9 for d in diffs)
-    print(f"\nPaired over {len(diffs)} (molecule, seed) run(s): raising max_coarse "
-          f"{lo} -> {hi} helped {better}, hurt {worse}, tied {len(diffs) - better - worse}.")
-    print(f"  mean change in ring-iRMSD: {statistics.mean(diffs):+.4f} A "
-          f"(negative = the larger budget is closer to CREST)")
+    print(
+        f"\nPaired over {len(diffs)} (molecule, seed) run(s): raising max_coarse "
+        f"{lo} -> {hi} helped {better}, hurt {worse}, tied {len(diffs) - better - worse}."
+    )
+    print(
+        f"  mean change in ring-iRMSD: {statistics.mean(diffs):+.4f} A "
+        f"(negative = the larger budget is closer to CREST)"
+    )
     if len(diffs) > 1:
         print(f"  stdev of the paired change: {statistics.stdev(diffs):.4f} A")
     print("  Because the frames are shared, this difference is the BUDGET, not draw noise.")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--reference-dir", type=Path, required=True)
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--mols", required=True)
     ap.add_argument("--seeds", default="0,1,2", help="MD seeds (the draw axis)")
-    ap.add_argument("--max-coarse", default="60,180",
-                    help="harvest budgets to compare on the SAME frames (0 = unlimited)")
+    ap.add_argument(
+        "--max-coarse",
+        default="60,180",
+        help="harvest budgets to compare on the SAME frames (0 = unlimited)",
+    )
     ap.add_argument("--method", default="gfn2", help="scoring surface")
     ap.add_argument("--t-run-ps", type=float, default=20.0)
     ap.add_argument("--walkers", type=int, default=4)
@@ -204,22 +272,35 @@ def main() -> None:
             print(f"  {mid}: no reference xyz, skipping")
             continue
         for s in seeds:
-            tasks.append({"mol_id": mid, "smiles": man.loc[mid, smi_col], "seed": s,
-                          "ref_xyz": str(ref_xyz), "method": args.method,
-                          "t_run_ps": args.t_run_ps, "walkers": args.walkers,
-                          "gfn2_cap": args.gfn2_cap, "max_coarse": budgets})
+            tasks.append(
+                {
+                    "mol_id": mid,
+                    "smiles": man.loc[mid, smi_col],
+                    "seed": s,
+                    "ref_xyz": str(ref_xyz),
+                    "method": args.method,
+                    "t_run_ps": args.t_run_ps,
+                    "walkers": args.walkers,
+                    "gfn2_cap": args.gfn2_cap,
+                    "max_coarse": budgets,
+                }
+            )
 
-    print(f"Paired harvest ablation: {len(tasks)} (molecule, seed) run(s) x "
-          f"max_coarse {budgets}; the MD runs once per pair.")
+    print(
+        f"Paired harvest ablation: {len(tasks)} (molecule, seed) run(s) x "
+        f"max_coarse {budgets}; the MD runs once per pair."
+    )
     rows = []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         for res in ex.map(run_one, tasks):
             rows += res
             for r in res:
-                print(f"  {r['mol_id']:12} seed={r['md_seed']} mc={r.get('max_coarse','-'):>4} "
-                      f"seeds={r.get('n_seeds','-'):>3} "
-                      f"irmsd={r.get('min_ring_irmsd_gfn2','-'):>7} "
-                      f"coarse={r.get('n_after_coarse','-'):>4}  {r.get('note','')}")
+                print(
+                    f"  {r['mol_id']:12} seed={r['md_seed']} mc={r.get('max_coarse', '-'):>4} "
+                    f"seeds={r.get('n_seeds', '-'):>3} "
+                    f"irmsd={r.get('min_ring_irmsd_gfn2', '-'):>7} "
+                    f"coarse={r.get('n_after_coarse', '-'):>4}  {r.get('note', '')}"
+                )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="") as f:
