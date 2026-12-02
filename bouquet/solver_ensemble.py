@@ -328,25 +328,32 @@ def _dedup_window_weight(
     ``optimized`` is ``[(atoms, relative_energy_eV)]`` in any order; returns
     ``[(atoms, relative_energy_eV, weight)]`` sorted by energy ascending.
     """
-    if not optimized:
-        return []
-    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
     e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
-
     # Post-optimization dedup: pre-opt duplicates can split, distinct points merge.
     optimized = sorted(optimized, key=lambda t: t[1])
     unique = dedup_conformers(optimized, rmsd_thr=ENSEMBLE_RMSD_THRESHOLD, e_tol_eV=e_tol_eV)
+    return _window_and_weight(unique)
 
-    # Final reporting cut + Boltzmann populations on the deduped set.
-    e_min = min(e for _, e in unique)
-    unique = [(a, e) for a, e in unique if (e - e_min) <= window_eV]
-    energies = np.array([e for _, e in unique])
-    weights = boltzmann_weights(energies, ENSEMBLE_TEMPERATURE)
 
+def _window_and_weight(
+    members: list[tuple[Atoms, float]],
+) -> list[tuple[Atoms, float, float]]:
+    """Reporting-window cut and Boltzmann populations for energy-sorted members.
+
+    ``members`` is ``[(atoms, relative_energy_eV)]`` sorted ascending; returns
+    ``[(atoms, relative_energy_eV, weight)]`` for those within
+    ``ENSEMBLE_WINDOW_KCAL`` of the lowest.
+    """
+    if not members:
+        return []
+    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
+    e_min = members[0][1]
+    kept = [(a, e) for a, e in members if (e - e_min) <= window_eV]
+    weights = boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
     logger.info(
-        f"Final ensemble: {len(unique)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
+        f"Final ensemble: {len(kept)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
     )
-    return [(a, e, float(w)) for (a, e), w in zip(unique, weights)]
+    return [(a, e, float(w)) for (a, e), w in zip(kept, weights)]
 
 
 def _merge_new_minima(
@@ -364,18 +371,11 @@ def _merge_new_minima(
     ``[(atoms, relative_energy_eV, weight)]`` sorted by energy ascending.
     """
     e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
-    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
     kept = dedup_conformers(
         sorted(new, key=lambda t: t[1]), ENSEMBLE_RMSD_THRESHOLD, e_tol_eV, existing=existing
     )
     kept.sort(key=lambda t: t[1])
-    e_min = kept[0][1]
-    kept = [(a, e) for a, e in kept if (e - e_min) <= window_eV]
-    weights = boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
-    logger.info(
-        f"Final ensemble: {len(kept)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
-    )
-    return [(a, e, float(w)) for (a, e), w in zip(kept, weights)]
+    return _window_and_weight(kept)
 
 
 def _expand_ensemble_with_rotamers(

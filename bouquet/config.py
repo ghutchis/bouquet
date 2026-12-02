@@ -258,11 +258,11 @@ DEFAULT_PRIOR_DECAY = 0.5
 # ~40% of t_acq in a d=12 profile. 0 restores the old always-on behaviour (the paired
 # control arm). The prior MODULE is unaffected: category warmup and peak init still use it.
 DEFAULT_PRIOR_EXPONENT_FLOOR = 1e-4
-# Cap on von Mises concentration when fitted priors are used for search; see
-# bouquet.priors.DEFAULT_MAX_CONCENTRATION.
+# Cap on von Mises concentration when fitted priors are used for search
+# (kappa = 50 is a ~8 deg basin); the library default too (bouquet.priors).
 DEFAULT_PRIOR_MAX_CONCENTRATION = 50.0
-# Uniform background weight mixed into each univariate prior; see
-# bouquet.priors.DEFAULT_BACKGROUND_WEIGHT. 0.0 disables it.
+# Uniform background weight mixed into each univariate prior, for the CLI and the
+# library alike. 0.0 disables it.
 DEFAULT_PRIOR_BACKGROUND_WEIGHT = 0.05
 
 KCAL_TO_EV = 1.0 / 23.0605

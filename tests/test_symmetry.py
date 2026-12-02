@@ -177,6 +177,7 @@ class TestSymmetryInSurrogateAndEnsemble:
             univariate_priors={},
             bivariate_priors={},
             input_in_degrees=False,
+            background_weight=0.0,  # the expected value below is the pure mixture
         )
         wrapped = _SymmetryScaledPrior(pm, (3, 2))
         u = torch.tensor([[[0.5, 0.5]]], dtype=torch.float64)

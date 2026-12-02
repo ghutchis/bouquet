@@ -22,6 +22,8 @@ import torch.nn as nn
 from torch import Tensor
 from torch.distributions import Categorical, MixtureSameFamily, VonMises
 
+from bouquet.config import DEFAULT_PRIOR_BACKGROUND_WEIGHT, DEFAULT_PRIOR_MAX_CONCENTRATION
+
 # Re-exported (``X as X``) for callers that imported the SMARTS types from here.
 from bouquet.torsion_types import BUILTIN_UNIVARIATE_SMARTS as BUILTIN_UNIVARIATE_SMARTS
 from bouquet.torsion_types import BivariateAssignment as BivariateAssignment
@@ -36,17 +38,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Default cap on von Mises concentration (kappa) when a fitted prior is used as a
-# PiBO search prior. kappa=50 corresponds to a ~8 deg (1-sigma) basin, broad enough
-# for the acquisition optimizer to climb while still expressing a clear preference.
-# Raw histogram fits can reach kappa ~ 1e4 (~0.5 deg), which is unusable for search.
-DEFAULT_MAX_CONCENTRATION: float = 50.0
-
-# Default weight of a uniform background component mixed into each univariate prior.
-# 0.0 disables it (pure fitted mixture). A small weight (e.g. 0.05-0.2) bounds the
-# prior's dynamic range so no single mode can dominate the acquisition, and replaces
-# the hard log-prob clamp with a smooth, principled floor.
-DEFAULT_BACKGROUND_WEIGHT: float = 0.0
+# Library defaults for search priors; defined once in bouquet.config (the CLI uses
+# the same values): kappa cap 50 (~8 deg basins, climbable by the acquisition
+# optimizer; raw fits reach kappa ~ 1e4) and a 0.05 uniform background, which
+# bounds the prior's dynamic range with a smooth floor instead of a hard clamp.
+DEFAULT_MAX_CONCENTRATION: float = DEFAULT_PRIOR_MAX_CONCENTRATION
+DEFAULT_BACKGROUND_WEIGHT: float = DEFAULT_PRIOR_BACKGROUND_WEIGHT
 
 
 def _try_int(value: Any) -> PriorTypeId:
@@ -547,144 +544,79 @@ class DihedralPriorModule(nn.Module):
 # ============================================================================
 
 
-def load_univariate_priors_from_json(filepath: str | Path) -> dict[str, Any]:
-    """
-    Load univariate prior definitions from a JSON file.
+# Fitted-parameter fields carried from a priors JSON entry, per prior kind.
+_PRIOR_FIELDS = {
+    "univariate": ("means_deg", "concentrations", "weights"),
+    "bivariate": ("components", "weights"),
+}
 
-    Expected format:
-    {
-        "type_id": {
-            "smarts": "[*:1]~[CX4:2]!@[n:3]~[*:4]",
-            "description": "Fit from N obs.",
-            "means_deg": [...],
-            "concentrations": [...],
-            "weights": [...]
-        },
-        ...
-    }
 
-    Each entry contains both the SMARTS pattern and the fitted parameters.
-
-    Args:
-        filepath: Path to the JSON file
-
-    Returns:
-        Dict with keys:
-            - "priors": {type_id: prior_definition} - the fit parameters
-            - "smarts": List[UnivariateSMARTS] - SMARTS patterns for matching
-    """
+def _load_prior_json(filepath: str | Path, kind: str) -> dict[str, Any]:
+    """Shared reader for :func:`load_univariate_priors_from_json` and
+    :func:`load_bivariate_priors_from_json` (``kind`` selects which)."""
     filepath = Path(filepath)
-
     with filepath.open("r") as f:
         data = json.load(f)
 
-    result = {
-        "priors": {},
-        "smarts": [],
-    }
-
+    result: dict[str, Any] = {"priors": {}, "smarts": []}
     for type_id, defn in data.items():
         type_key = _try_int(type_id)
-
-        # Extract SMARTS pattern from the entry
+        description = defn.get("description", "")
         smarts = defn.get("smarts")
         if smarts:
-            result["smarts"].append(
-                UnivariateSMARTS(
+            if kind == "univariate":
+                pattern = UnivariateSMARTS(
+                    smarts=smarts, prior_type=type_key, description=description, priority=50
+                )
+            else:
+                pattern = BivariateSMARTS(
                     smarts=smarts,
                     prior_type=type_key,
-                    description=defn.get("description", ""),
-                    priority=50,  # Default priority for loaded patterns
+                    topology=BivariateTopology(defn.get("topology", "adjacent")),
+                    description=description,
+                    priority=50,
                 )
-            )
-
-        # Store the prior definition (without smarts, for the prior module)
+            result["smarts"].append(pattern)
+        # The prior definition, without the SMARTS, for the prior module.
         result["priors"][type_key] = {
-            "description": defn.get("description", ""),
-            "means_deg": defn.get("means_deg", []),
-            "concentrations": defn.get("concentrations", []),
-            "weights": defn.get("weights", []),
+            "description": description,
+            **{field: defn.get(field, []) for field in _PRIOR_FIELDS[kind]},
         }
 
     logger.info(
-        f"Loaded {len(result['priors'])} univariate priors with "
+        f"Loaded {len(result['priors'])} {kind} priors with "
         f"{len(result['smarts'])} SMARTS patterns from {filepath}"
     )
-
     return result
+
+
+def load_univariate_priors_from_json(filepath: str | Path) -> dict[str, Any]:
+    """Load univariate prior definitions from a JSON file.
+
+    Expected format::
+
+        {"type_id": {"smarts": "[*:1]~[CX4:2]!@[n:3]~[*:4]", "description": "...",
+                     "means_deg": [...], "concentrations": [...], "weights": [...]}, ...}
+
+    Returns ``{"priors": {type_id: fit parameters}, "smarts": [UnivariateSMARTS]}``.
+    """
+    return _load_prior_json(filepath, "univariate")
 
 
 def load_bivariate_priors_from_json(filepath: str | Path) -> dict[str, Any]:
+    """Load bivariate prior definitions from a JSON file.
+
+    Expected format::
+
+        {"type_id": {"smarts": "[CX4:1]-[CX4:2]-[CX4:3]-[CX4:4]-[CX4:5]",
+                     "topology": "adjacent", "description": "...",
+                     "components": [{"mu1_deg": ..., "mu2_deg": ..., "kappa1": ...,
+                                     "kappa2": ..., "correlation": ...}, ...],
+                     "weights": [...]}, ...}
+
+    Returns ``{"priors": {type_id: fit parameters}, "smarts": [BivariateSMARTS]}``.
     """
-    Load bivariate prior definitions from a JSON file.
-
-    Expected format:
-    {
-        "type_id": {
-            "smarts": "[CX4:1]-[CX4:2]-[CX4:3]-[CX4:4]-[CX4:5]",
-            "topology": "adjacent",
-            "description": "...",
-            "components": [
-                {"mu1_deg": ..., "mu2_deg": ..., "kappa1": ..., "kappa2": ..., "correlation": ...},
-                ...
-            ],
-            "weights": [...]
-        },
-        ...
-    }
-
-    Each entry contains the SMARTS pattern, topology, and fitted parameters.
-
-    Args:
-        filepath: Path to the JSON file
-
-    Returns:
-        Dict with keys:
-            - "priors": {type_id: prior_definition} - the fit parameters
-            - "smarts": List[BivariateSMARTS] - SMARTS patterns for matching
-    """
-    filepath = Path(filepath)
-
-    with filepath.open("r") as f:
-        data = json.load(f)
-
-    result = {
-        "priors": {},
-        "smarts": [],
-    }
-
-    for type_id, defn in data.items():
-        type_key = _try_int(type_id)
-
-        # Extract SMARTS pattern from the entry
-        smarts = defn.get("smarts")
-        if smarts:
-            topology_str = defn.get("topology", "adjacent")
-            topology = BivariateTopology(topology_str)
-
-            result["smarts"].append(
-                BivariateSMARTS(
-                    smarts=smarts,
-                    prior_type=type_key,
-                    topology=topology,
-                    description=defn.get("description", ""),
-                    priority=50,  # Default priority for loaded patterns
-                )
-            )
-
-        # Store the prior definition
-        result["priors"][type_key] = {
-            "description": defn.get("description", ""),
-            "components": defn.get("components", []),
-            "weights": defn.get("weights", []),
-        }
-
-    logger.info(
-        f"Loaded {len(result['priors'])} bivariate priors with "
-        f"{len(result['smarts'])} SMARTS patterns from {filepath}"
-    )
-
-    return result
+    return _load_prior_json(filepath, "bivariate")
 
 
 def create_prior_module(
