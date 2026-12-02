@@ -18,6 +18,7 @@ __lazy_modules__ = [
     "botorch.acquisition.prior_guided",
     "botorch.optim.fit",
     "botorch.optim",
+    "botorch.optim.initializers",
     "botorch.models",
     "gpytorch",
     "gpytorch.mlls",
@@ -34,11 +35,16 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-from botorch.acquisition.analytic import LogExpectedImprovement
+from botorch.acquisition.analytic import (
+    LogExpectedImprovement,
+    _log_ei_helper,
+    _scaled_improvement,
+)
 from botorch.acquisition.prior_guided import PriorGuidedAcquisitionFunction
 from botorch.optim.fit import fit_gpytorch_mll_torch
 from botorch.models import SingleTaskGP
 from botorch.optim import optimize_acqf
+from botorch.optim.initializers import gen_batch_initial_conditions
 from botorch.utils.sampling import draw_sobol_samples
 from gpytorch import kernels as gpykernels
 from gpytorch.mlls import ExactMarginalLogLikelihood
@@ -48,6 +54,7 @@ from bouquet.config import (
     ACQ_NUM_RESTARTS,
     ACQ_RAW_SAMPLES,
     DEFAULT_CERTIFICATE_BETAS,
+    DEFAULT_PRIOR_EXPONENT_FLOOR,
     ENERGY_CLIP_OFFSET,
     GP_PERIOD_LENGTH_MEAN,
     GP_PERIOD_LENGTH_STD,
@@ -522,6 +529,69 @@ def _draw_feasible_pool(
     return torch.cat(kept) if kept else None
 
 
+@contextmanager
+def _count_module_calls(module: torch.nn.Module | None, stats: dict | None,
+                        calls_key: str | None = None, points_key: str | None = None,
+                        time_key: str | None = None):
+    """Accumulate call count, batch points and/or forward time of ``module`` into
+    ``stats`` while the block runs (forward hooks, removed on exit).
+
+    Diagnostics only: the hooks read the input shape and the clock, never the
+    values, so the optimization is unchanged. ``points`` is the product of the
+    input's batch dims (for an acquisition ``(b, q=1, d)`` input, the number of
+    restarts still active in that call). No-op when ``module`` or ``stats`` is None.
+    """
+    if module is None or stats is None:
+        yield
+        return
+    for k in (calls_key, points_key, time_key):
+        if k is not None:
+            stats.setdefault(k, 0)
+    t_start: list[float] = []
+
+    def pre(_mod, args):
+        if time_key is not None:
+            t_start.append(time.perf_counter())
+        if calls_key is not None:
+            stats[calls_key] += 1
+        if points_key is not None and args:
+            stats[points_key] += int(math.prod(args[0].shape[:-1]))
+
+    def post(_mod, _args, _out):
+        if time_key is not None and t_start:
+            stats[time_key] += time.perf_counter() - t_start.pop()
+
+    handles = [module.register_forward_pre_hook(pre),
+               module.register_forward_hook(post)]
+    try:
+        yield
+    finally:
+        for h in handles:
+            h.remove()
+
+
+def botorch_fast_path_blockers() -> list[str]:
+    """Why BoTorch would NOT use its batched L-BFGS-B for bouquet's acquisition.
+
+    ``optimize_acqf`` runs each restart as its own problem through
+    ``fmin_l_bfgs_b_batched`` only when the installed SciPy is in the range that
+    BoTorch has tested (1.13-1.17 for BoTorch 0.17-0.18). Outside it, BoTorch logs at
+    DEBUG and falls back to one coupled problem over all restarts, which runs until
+    the whole batch converges. At d=12 that makes ~5-6x more acquisition calls and
+    2-5x slower acquisition, with nothing in the output to show it.
+
+    Returns:
+        The reasons BoTorch gives, or an empty list when the fast path is used.
+        bouquet calls ``optimize_acqf`` with default options and analytic
+        gradients, so in practice only the SciPy-version gate can fire.
+    """
+    try:
+        from botorch.generation.gen import get_reasons_against_fast_path
+    except ImportError:  # BoTorch older than the batched L-BFGS-B
+        return ["this BoTorch has no batched L-BFGS-B fast path"]
+    return list(get_reasons_against_fast_path("L-BFGS-B", True, {}, None))
+
+
 def _optimize_acqf_clash_free(
     acqf,
     bounds: torch.Tensor,
@@ -530,6 +600,7 @@ def _optimize_acqf_clash_free(
     feasible,
     seed_offset: int = 0,
     periods_deg: np.ndarray | float = 360.0,
+    stats: dict | None = None,
 ) -> torch.Tensor:
     """``optimize_acqf`` restricted to the clash-free region of the torsion box.
 
@@ -549,6 +620,13 @@ def _optimize_acqf_clash_free(
     Falls back to the unconstrained optimizer when ``feasible`` is None or no
     feasible point is found, so a molecule whose box is (by this criterion)
     entirely clashed still makes progress.
+
+    ``stats`` (optional, diagnostics only) receives the L-BFGS refinement's cost:
+    ``acq_calls`` (acquisition forward calls -- with botorch's batched L-BFGS-B
+    every call includes the slowest restart, so this tracks its evaluation count,
+    plus one final scoring call), ``acq_points`` (sum of active restarts over those
+    calls; ``acq_points / acq_restarts`` is the mean evaluations per restart) and
+    ``acq_restarts``. Initialization scoring (feasible pool or raw samples) is excluded.
     """
     num_dims = bounds.shape[1]
     pool = None if feasible is None else _draw_feasible_pool(
@@ -556,26 +634,36 @@ def _optimize_acqf_clash_free(
         seed_offset=seed_offset, periods_deg=periods_deg,
     )
     if pool is None:
-        candidate, _ = optimize_acqf(
-            acqf, bounds=bounds, q=1,
-            num_restarts=num_restarts, raw_samples=raw_samples,
-        )
-        return candidate
+        # Unconstrained: the same raw-sample initialization optimize_acqf would run
+        # itself, done here so its scoring calls stay out of the refinement counters
+        # below (matching the feasible branch, whose pool scoring is also excluded).
+        restart_kwargs = {
+            "num_restarts": num_restarts,
+            "batch_initial_conditions": gen_batch_initial_conditions(
+                acq_function=acqf, bounds=bounds, q=1,
+                num_restarts=num_restarts, raw_samples=raw_samples, options={},
+            ),
+        }
+    else:
+        # Clash-free: start the restarts from the best-scoring feasible pool points.
+        with torch.no_grad():
+            values = acqf(pool.unsqueeze(1))
+        n_ic = min(num_restarts, len(pool))
+        top = torch.topk(values, n_ic).indices
+        restart_kwargs = {
+            "num_restarts": n_ic,
+            "batch_initial_conditions": pool[top].unsqueeze(1),
+        }
 
-    with torch.no_grad():
-        values = acqf(pool.unsqueeze(1))
-    n_ic = min(num_restarts, len(pool))
-    top = torch.topk(values, n_ic).indices
-    best_pool_point = pool[top[0]].unsqueeze(0)
+    if stats is not None:
+        stats["acq_restarts"] = restart_kwargs["num_restarts"]
+    with _count_module_calls(acqf, stats, "acq_calls", "acq_points"):
+        candidate, _ = optimize_acqf(acqf, bounds=bounds, q=1, **restart_kwargs)
 
-    candidate, _ = optimize_acqf(
-        acqf, bounds=bounds, q=1,
-        num_restarts=n_ic,
-        batch_initial_conditions=pool[top].unsqueeze(1),
-    )
-    if bool(feasible(candidate.detach().cpu().numpy() * periods_deg)[0]):
+    if pool is None or bool(feasible(candidate.detach().cpu().numpy() * periods_deg)[0]):
         return candidate
-    return best_pool_point
+    # The refined optimum drifted into a clash: fall back to the best pool point.
+    return pool[top[0]].unsqueeze(0)
 
 
 def _compute_certificate(
@@ -626,10 +714,20 @@ def _compute_certificate(
     with torch.no_grad():
         posterior = gp.posterior(pool)
         mu_std = posterior.mean.reshape(-1)  # maximize-space mean
-        sd_std = posterior.variance.clamp_min(0).sqrt().reshape(-1)
-        # base_acqf is the unwrapped LogExpectedImprovement (no PiBO term), so
+        var_std = posterior.variance.reshape(-1)
+        sd_std = var_std.clamp_min(0).sqrt()
+        # Plain EI from the SAME posterior. This used to call base_acqf(pool), which
+        # re-ran the posterior on the identical ~1024+n pool -- half the certificate's
+        # cost (~2.4 s/step late at d=12 on the cluster). The expression below is
+        # LogExpectedImprovement.forward verbatim (same 1e-12 variance clamp, same
+        # helpers), so alpha_max is unchanged; base_acqf supplies best_f/maximize and
+        # must stay the UNWRAPPED log-EI (no PiBO term) so the rule sees unbiased EI.
+        sigma = var_std.clamp_min(1e-12).sqrt()
+        u = _scaled_improvement(
+            mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize
+        )
         # exp() recovers plain EI; scale standardized -> energy units by y_std.
-        ei_energy = torch.exp(base_acqf(pool)) * y_std_s
+        ei_energy = torch.exp(_log_ei_helper(u) + sigma.log()) * y_std_s
 
     # min predicted energy = -(max standardized mean) mapped back.
     mu_min = -(float(mu_std.max()) * y_std_s + neg_mean_s)
@@ -648,6 +746,7 @@ def _select_next_points_botorch(
     train_y: torch.Tensor,
     prior_module: DihedralPriorModule | None = None,
     prior_exponent: float = 0.0,
+    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR,
     observed_gradients: torch.Tensor | None = None,
     use_gradients: bool = False,
     gp_frozen_hypers: dict | None = None,
@@ -674,6 +773,10 @@ def _select_next_points_botorch(
         train_y (torch.Tensor): Observed energies corresponding to train_X, shape (n_observations,).
         prior_module: Optional DihedralPriorModule for PiBO
         prior_exponent: Prior strength (0 = no prior influence)
+        prior_exponent_floor: The PiBO wrapper is used only while
+            ``prior_exponent > prior_exponent_floor``; below it the decayed prior
+            contributes nothing measurable and is dropped from the acquisition
+            (0 keeps it for any positive exponent). See config.DEFAULT_PRIOR_EXPONENT_FLOOR.
         observed_gradients: Optional dE/dtheta (eV/rad), shape (n_observations,
             n_dims), index-aligned with ``train_X``; NaN rows are dropped.
         use_gradients: If True (and gradients are provided), fit the
@@ -688,6 +791,11 @@ def _select_next_points_botorch(
             certificate ``{"mu_min", "lb", "alpha_max"}`` (relative eV) computed
             from the just-fitted GP -- see _compute_certificate. ``lb`` is a list
             aligned with ``cert_betas``. None skips the (small) extra work.
+            Also receives per-step cost diagnostics: ``t_gp_fit``, ``t_acq``,
+            ``t_cert`` (the certificate itself), ``t_prior`` (PiBO prior forward
+            time inside the acquisition; 0 when the prior is off), and the
+            ``acq_calls``/``acq_points``/``acq_restarts`` counters from
+            :func:`_optimize_acqf_clash_free`.
         cert_betas: Confidence multipliers for the certificate lower bound ``lb``
             (``mu - beta*sigma``); one bound is computed per beta so the offline
             replay can calibrate beta. Only used when ``cert_out`` is provided.
@@ -768,8 +876,10 @@ def _select_next_points_botorch(
         # LogExpectedImprovement has been the best-performing botorch acquisition here.
         base_acqf = LogExpectedImprovement(gp, best_f=torch.max(train_y), maximize=True)
 
-        # Wrap with PiBO if prior is provided and exponent > 0
-        if prior_module is not None and prior_exponent > 0:
+        # Wrap with PiBO while the (decaying) exponent still matters -- see
+        # prior_exponent_floor; with floor 0 this is the old "exponent > 0" test.
+        effective_prior = None
+        if prior_module is not None and prior_exponent > max(prior_exponent_floor, 0.0):
             # botorch optimizes over normalized [0, 1] bounds (see below), so the
             # prior must interpret its inputs the same way. A module built directly
             # with the DihedralPriorModule default (input_in_degrees=True) would
@@ -802,10 +912,13 @@ def _select_next_points_botorch(
         # bounds are [0, 1] for each dihedral since we standardized above
         bounds = torch.zeros(2, train_x.shape[1], dtype=train_x.dtype, device=train_x.device)
         bounds[1, :] = 1.0
-        candidate = _optimize_acqf_clash_free(
-            acqf, bounds, acq_num_restarts, acq_raw_samples, feasible,
-            seed_offset=feasible_seed_offset, periods_deg=periods_deg,
-        )
+        acq_stats: dict | None = {} if cert_out is not None else None
+        with _count_module_calls(effective_prior, acq_stats, time_key="t_prior"):
+            candidate = _optimize_acqf_clash_free(
+                acqf, bounds, acq_num_restarts, acq_raw_samples, feasible,
+                seed_offset=feasible_seed_offset, periods_deg=periods_deg,
+                stats=acq_stats,
+            )
         t_acq = time.perf_counter() - _t_acq0
 
     # Stopping-rule certificate: evaluate the just-fitted GP (and the unwrapped
@@ -815,11 +928,15 @@ def _select_next_points_botorch(
     if cert_out is not None:
         cert_out["t_gp_fit"] = t_gp_fit  # GP construction + fit/condition
         cert_out["t_acq"] = t_acq        # acquisition build + optimize_acqf
+        cert_out["t_prior"] = 0.0        # overwritten below when PiBO was active
+        cert_out.update(acq_stats)
+        _t_cert0 = time.perf_counter()
         cert_out.update(
             _compute_certificate(
                 gp, base_acqf, train_x, candidate, y_std, neg_mean, cert_betas
             )
         )
+        cert_out["t_cert"] = time.perf_counter() - _t_cert0
 
     # Convert the candidate from [0, 1]^d back to degrees in [0, 360 / m_j)
     # (.cpu() so a CUDA run can hand the array back to numpy).

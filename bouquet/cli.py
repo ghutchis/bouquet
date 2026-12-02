@@ -23,9 +23,8 @@ from bouquet.config import (
     DEFAULT_PRIOR_BACKGROUND_WEIGHT,
     DEFAULT_PRIOR_DECAY,
     DEFAULT_PRIOR_EXPONENT,
+    DEFAULT_PRIOR_EXPONENT_FLOOR,
     DEFAULT_PRIOR_MAX_CONCENTRATION,
-    DEFAULT_RING_DEDUP_RMSD,
-    DEFAULT_RING_EMBED_POOL,
     DEFAULT_RING_GRAFTS,
     ENSEMBLE_EXPLORE_MODES,
     GRADIENT_MATRIX_CAP,
@@ -35,7 +34,6 @@ from bouquet.config import (
     KERNEL_ARMS,
     Configuration,
     RunOptions,
-    etkdg_seed_pool_size,
     format_certificate_betas,
     parse_certificate_betas,
 )
@@ -373,6 +371,14 @@ def build_parser() -> ArgumentParser:
         default=DEFAULT_PRIOR_DECAY,
         help=SUPPRESS,
     )
+    # Drop the PiBO acquisition wrapper once the decayed exponent falls below this
+    # (0 = never drop, the pre-cutoff behaviour). See config.DEFAULT_PRIOR_EXPONENT_FLOOR.
+    parser.add_argument(
+        "--prior-exponent-floor",
+        type=float,
+        default=DEFAULT_PRIOR_EXPONENT_FLOOR,
+        help=SUPPRESS,
+    )
     # Cap on fitted von Mises concentration (kappa) used as a search prior.
     # Raw histogram fits might be near-delta (kappa ~1e4); capping keeps the prior
     # smooth enough for the acquisition optimizer to follow (<=0 disables the cap).
@@ -645,6 +651,7 @@ def main(argv=None):
             rotamer_polish=args.rotamer_polish,
             initial_prior_exponent=args.prior_exponent,
             prior_exponent_decay=args.prior_decay,
+            prior_exponent_floor=args.prior_exponent_floor,
             cert_log_path=Path(args.certificate_log) if args.certificate_log else None,
             cert_betas=parse_certificate_betas(args.certificate_betas),
             geom_log_path=Path(args.geometry_log) if args.geometry_log else None,
@@ -706,12 +713,12 @@ def main(argv=None):
     from bouquet.setup import (
         align_conformers_to_mol,
         apply_charge_spin,
-        count_flexible_ring_atoms,
         default_multiplicity,
         detect_dihedrals,
         get_conformers_from_file,
         get_initial_candidates,
         get_initial_structure_from_file,
+        initial_pool_size,
         plan_etkdg_initial_points,
         select_initial_structure,
     )
@@ -771,43 +778,41 @@ def main(argv=None):
     # Set up the logging
     logger = setup_logging(out_dir)
     logger.info(f"Started optimizing the conformers for {config.name}")
+    from bouquet.surrogate import botorch_fast_path_blockers
+
+    if blockers := botorch_fast_path_blockers():
+        logger.warning(
+            "BoTorch is NOT using its batched L-BFGS-B (%s); acquisition will be "
+            "several times slower. Install the locked environment (scipy<1.18).",
+            "; ".join(blockers),
+        )
 
     # Make the initial guess
     if config.input_file is None:
         # Embed a single unified ETKDGv3 + MMFF94 conformer pool so both
         # flexible-ring initial structure selection (deduped to <= candidate_cap
-        # distinct low-MMFF structures before scoring with calc) and Phase 4
+        # distinct low-MMFF structures before scoring with calc) and
         # --init-method etkdg BO cluster seeding share the exact same embeddings
-        # without re-running RDKit twice.
+        # without re-running RDKit twice. A conformer file supplies its own
+        # starting points, so it needs neither.
         candidate_cap = (
             1 if config.conformer_file is not None else config.init_conformer_cap
         )
-        pool_size = None
-        if config.conformer_file is None and (
-            candidate_cap > 1 or config.init_method == "etkdg"
-        ):
-            preview = Chem.MolFromSmiles(config.smiles)
-            if preview is not None:
-                preview = Chem.AddHs(preview)
-                n_flex = count_flexible_ring_atoms(preview)
-                n_active = len(
-                    detect_dihedrals(
-                        preview, drop_h_c3=config.drop_h_c3 and config.relax
-                    )
-                )
-                target = 0
-                if candidate_cap > 1 and n_flex > 0:
-                    target = max(target, DEFAULT_RING_EMBED_POOL)
-                if config.init_method == "etkdg" and n_active > 0:
-                    target = max(target, etkdg_seed_pool_size(n_active))
-                if target > 0:
-                    pool_size = target
+        pool_size = (
+            initial_pool_size(
+                config.smiles,
+                candidate_cap=candidate_cap,
+                init_method=config.init_method,
+                drop_h_c3=config.drop_h_c3 and config.relax,
+            )
+            if config.conformer_file is None
+            else None
+        )
         candidates, mol = get_initial_candidates(
             config.smiles,
             seed=config.seed,
             max_confs=candidate_cap,
             pool_size=pool_size,
-            dedup_rmsd=DEFAULT_RING_DEDUP_RMSD,
         )
     else:
         # this will just read the geometry from the file (single candidate)

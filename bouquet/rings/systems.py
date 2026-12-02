@@ -27,7 +27,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from bouquet.ensemble import _HAVE_IRMSD, _rmsd
-from bouquet.rings.bias import kabsch_rotation
+# Proper-rotation Kabsch RMSD, shared with the core package; used here for the cheap
+# coarse pre-dedup in harvest (where over-splitting is harmless) and as the iRMSD
+# fallback when the wheel is absent. Re-exported for harvest/mtd/select.
+from bouquet.setup import _kabsch_rmsd
 
 logger = logging.getLogger(__name__)
 _WARNED_NO_IRMSD = False
@@ -125,19 +128,6 @@ def perceive_ring_systems(mol, spiro_split: bool = True,
             spiro_partners=tuple(sorted(spiro_pairs[sid])),
         ))
     return systems
-
-
-def _kabsch_rmsd(P: np.ndarray, Q: np.ndarray) -> float:
-    """Proper-rotation Kabsch RMSD between two (n,3) sets (centered internally).
-
-    Used for the cheap coarse pre-dedup in harvest (where over-splitting is harmless) and
-    as the iRMSD fallback when the wheel is absent.
-    """
-    Pc = P - P.mean(axis=0)
-    Qc = Q - Q.mean(axis=0)
-    R, _ = kabsch_rotation(Pc, Qc)
-    diff = Pc @ R.T - Qc
-    return float(np.sqrt((diff * diff).sum() / len(P)))
 
 
 def ring_state_distance(system: RingSystem, coords_a: np.ndarray,

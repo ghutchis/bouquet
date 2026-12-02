@@ -42,6 +42,7 @@ from bouquet.config import (
     DEFAULT_RELAXATION_STEPS,
     DEFAULT_PRIOR_DECAY,
     DEFAULT_PRIOR_EXPONENT,
+    DEFAULT_PRIOR_EXPONENT_FLOOR,
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
@@ -83,6 +84,7 @@ from bouquet.solver_moves import (
     _species_guard,
     build_graph_cuts,
     build_ring_graft_candidates,
+    make_graft_validator,
     rotamer_flip_moves,
     rotamer_flip_start,
 )
@@ -260,6 +262,7 @@ class OptimizationState:
     prior_module: DihedralPriorModule | None = None
     prior_exponent: float = DEFAULT_PRIOR_EXPONENT
     prior_decay: float = DEFAULT_PRIOR_DECAY
+    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
     # Exact per-dihedral rotational symmetry orders (m_j in {1, 2, 3, 6});
     # each dihedral j has irreducible period 360 / m_j degrees.
     symmetry_orders: tuple[int, ...] | None = None
@@ -1022,6 +1025,7 @@ def _run_optimization_loop(
                     state.observed_coords, state.observed_energies,
                     prior_module=state.prior_module,
                     prior_exponent=state.prior_exponent,
+                    prior_exponent_floor=state.prior_exponent_floor,
                     observed_gradients=state.observed_gradients,
                     use_gradients=step_uses_gradients,
                     gp_frozen_hypers=frozen_hypers,
@@ -1192,6 +1196,9 @@ def _perform_final_relaxation(
         logger.warning(revert_reason)
         constrained_atoms = observed_atoms.copy()
         constrained_energy = observed_energy
+        # The rejected geometry may have left a broken SCF solution as the restart
+        # guess; don't let it seed the unconstrained relaxation of the reverted one.
+        _reset_calculators(calc, relaxCalc)
 
     # (E-E0 is logged once at the end, after any failed-relax fallback, so the value
     # the sweep log-parser reads is always the trustworthy final energy.)
@@ -1207,6 +1214,7 @@ def _perform_final_relaxation(
     # the --retain-bonds release check test a pinned geometry rather than a real
     # released one.
     best_energy, best_atoms = relax_structure(best_atoms, calc, relaxCalc, None)
+    released_rejected = False
     # If the final tight relaxation walked into a geometry the calculator cannot
     # evaluate (SCF non-convergence -> sentinel failure energy) or regressed to a
     # higher finite energy than the geometry it started from, revert to the
@@ -1217,6 +1225,7 @@ def _perform_final_relaxation(
             "non-convergence); reverting to the constrained/observed best."
         )
         best_atoms, best_energy = constrained_atoms, constrained_energy
+        released_rejected = True
     elif best_energy > constrained_energy + 1e-6:
         logger.warning(
             f"Final unconstrained relaxation regressed in energy "
@@ -1224,6 +1233,7 @@ def _perform_final_relaxation(
             f"reverting to the lower-energy geometry."
         )
         best_atoms, best_energy = constrained_atoms, constrained_energy
+        released_rejected = True
 
     # Species guard (always on): if releasing the dihedral constraints let the
     # geometry FORM or BREAK any bond relative to the constrained final geometry
@@ -1244,6 +1254,7 @@ def _perform_final_relaxation(
             "bond) vs the constrained geometry; reverting to the constrained best."
         )
         best_atoms, best_energy = constrained_atoms, constrained_energy
+        released_rejected = True
 
     # --retain-bonds: if releasing the dihedral constraints let the geometry
     # rearrange, keep the constrained (bond-preserving) result instead (only if
@@ -1260,6 +1271,13 @@ def _perform_final_relaxation(
         )
         best_atoms = constrained_atoms
         best_energy = constrained_energy
+        released_rejected = True
+
+    # A rejected release may have left a broken SCF solution as the calculators'
+    # restart guess; reset before ring grafts / rotamer polish relax anything else.
+    # (An accepted release keeps the restart, and its speedup.)
+    if released_rejected:
+        _reset_calculators(calc, relaxCalc)
 
     # Log the FINAL energies here -- after any failed-relax fallback above -- so the
     # values the sweep log-parser scrapes are always trustworthy and never the sentinel
@@ -1306,7 +1324,8 @@ def _rotamer_polish(
     Candidates that change connectivity in ANY way (formed or broken bond vs the
     incoming structure) are discarded: a rotor flip can swing a reactive group
     into contact, e.g. a nitrile cyclizing onto an aromatic ring, which xTB places
-    several kcal/mol below the real conformers.
+    several kcal/mol below the real conformers. Every rejected candidate resets the
+    calculators so its (possibly broken) SCF solution can't seed the next flip.
 
     Cost: at most ``max_passes * 3 * d`` tight relaxations (fewer for symmetric
     rotors), negligible next to the BO budget.
@@ -1337,9 +1356,11 @@ def _rotamer_polish(
             energy, rel = relax_structure(trial, calc, relaxCalc, None)
             if not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV:
                 n_rejected += 1
+                _reset_calculators(calc, relaxCalc)
                 continue
             if geometry_bond_set(rel) != ref_bonds:
                 n_rejected += 1
+                _reset_calculators(calc, relaxCalc)
                 logger.info(
                     f"Rotamer polish: rotor {k} {offset:+.0f} deg changed "
                     f"connectivity; discarding."
@@ -1634,6 +1655,7 @@ def run_optimization(
     state.prior_module = prior_module
     state.prior_exponent = opts.initial_prior_exponent
     state.prior_decay = opts.prior_exponent_decay
+    state.prior_exponent_floor = opts.prior_exponent_floor
 
     # Evaluate initial guesses (conformers, prior peaks, or random)
     _evaluate_initial_guesses(
@@ -1669,17 +1691,12 @@ def run_optimization(
             f"before any energy evaluation."
         )
 
-    # Post-BO ring-exocyclic grafting (Plan 2 Phase 2): on flexible-ring
-    # molecules with alternate ring puckers in `mol`'s conformer pool, graft
-    # BO's top exocyclic folds onto alternate rings so single-scaffold BO isn't
-    # trapped on a suboptimal ring pucker.
+    # Post-BO ring-exocyclic grafting: on flexible-ring molecules with alternate
+    # ring puckers in `mol`'s conformer pool, graft BO's top exocyclic folds onto
+    # alternate rings so single-scaffold BO isn't trapped on a suboptimal ring
+    # pucker. (build_ring_graft_candidates returns [] when there is nothing to graft.)
     ring_grafts: list[Atoms] = []
-    if (
-        opts.ring_grafts > 0
-        and relax
-        and mol is not None
-        and mol.GetNumConformers() >= 2
-    ):
+    if opts.ring_grafts > 0 and relax:
         ring_grafts = build_ring_graft_candidates(
             state,
             mol,
@@ -1698,32 +1715,17 @@ def run_optimization(
             _perform_ensemble_exploration(
                 state, dihedrals, calc, relaxCalc, relax, opts, seed=seed
             )
-        extra_ens = list(ensemble_seed_geometries or [])
-        # Ring grafts get the same guards as _evaluate_ring_grafts: after the tight
-        # opt, connectivity must match the START structure (not just the graft's own
-        # pre-opt bonds) and stereochemistry must be retained.
-        graft_validator = None
-        if ring_grafts:
-            from bouquet.rings.harvest import stereo_retained, stereo_signature
-
-            start_sig = stereo_signature(mol, state.start_atoms)
-            ref_bonds = geometry_bond_set(state.start_atoms)
-
-            def graft_validator(rel_a: Atoms) -> str | None:
-                if geometry_bond_set(rel_a) != ref_bonds:
-                    return "ring graft connectivity changed vs start structure"
-                if not stereo_retained(mol, rel_a, start_sig):
-                    return "ring graft stereochemistry inverted"
-                return None
-
         # Select and tightly optimize the low-energy ensemble. The best member
         # is the lowest-energy conformer; fall back to single-best relaxation if
         # the ensemble comes back empty (e.g. all evaluations failed).
         ensemble = _perform_ensemble_relaxation(
             state, dihedrals, calc, relaxCalc,
-            extra_candidates=extra_ens or None,
+            extra_candidates=ensemble_seed_geometries,
             graft_candidates=ring_grafts or None,
-            graft_validator=graft_validator,
+            # Same guard as _evaluate_ring_grafts on the single-best path.
+            graft_validator=(
+                make_graft_validator(mol, state.start_atoms) if ring_grafts else None
+            ),
         )
         # Rotamer polish, ensemble flavour: rotor-flip minima of the lowest members
         # join the ensemble (and can replace its minimum).

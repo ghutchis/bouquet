@@ -243,7 +243,20 @@ CERTIFICATE_BASE_FIELDNAMES = [
     "t_acq",      # subset of t_select: acquisition build + optimize_acqf
     "t_collective",  # collective (low-mode/category) step: kick + unconstrained relax
                      # (GFN2). 0 on standard BO steps; t_select/t_eval are 0 on these.
-    # ... then one lb_b<beta> column per beta (the certificate lower bound).
+    # ... then one lb_b<beta> column per beta (the certificate lower bound),
+    # ... then CERTIFICATE_DIAG_FIELDNAMES.
+]
+
+# Per-step acquisition cost diagnostics, appended AFTER the lb_b<beta> columns so
+# positional readers of older layouts are unaffected. Blank on rows with no GP step
+# (collective / graph-crossover). See surrogate._select_next_points_botorch.
+CERTIFICATE_DIAG_FIELDNAMES = [
+    "t_cert",        # subset of t_select: the certificate computation itself
+    "t_prior",       # subset of t_acq: PiBO prior forward time (0 when inactive)
+    "acq_calls",     # acquisition forward calls in the L-BFGS refinement (~ evals
+                     # of the slowest restart, + 1 final scoring call)
+    "acq_points",    # sum of active restarts over those calls
+    "acq_restarts",  # restarts run; acq_points / acq_restarts = mean evals/restart
 ]
 
 
@@ -272,7 +285,7 @@ def create_certificate_logger(
         Callable that appends one certificate row per step.
     """
     lb_cols = [certificate_lb_column(b) for b in betas]
-    fieldnames = CERTIFICATE_BASE_FIELDNAMES + lb_cols
+    fieldnames = CERTIFICATE_BASE_FIELDNAMES + lb_cols + CERTIFICATE_DIAG_FIELDNAMES
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", newline="") as fp:
         DictWriter(fp, fieldnames).writeheader()
@@ -301,6 +314,8 @@ def create_certificate_logger(
         }
         for col, val in zip(lb_cols, cert.get("lb", [])):
             row[col] = val
+        for col in CERTIFICATE_DIAG_FIELDNAMES:
+            row[col] = cert.get(col)
         with log_path.open("a", newline="") as fp:
             DictWriter(fp, fieldnames).writerow(row)
 

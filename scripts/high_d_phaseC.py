@@ -46,7 +46,23 @@ _WARMUP = ["--lowmode-warmup", "55"]  # init(5) + grad Phase A(50)
 # SMARTS categories + warmup seeds, with PiBO steering disabled so only the move differs.
 _CAT_WARMUP = ["--category-warmup", "55"]
 PRIORS = "bouquet/data/gfn2_priors.json"  # bundled fitted 1D prior library; run cd's to $BOUQUET
-CONFIG_NAMES = ["base", "lm_pca", "lm_enm", "lmonly_enm", "cat", "cat_pca"]
+# PRODUCTION-BASED ARMS (manuscript, 2026-11). The arms above pin July-era Phase-A
+# settings -- notably --gradient-steps 50, the value-only-late GP that was later REJECTED
+# for degrading high-d search -- so they no longer describe what bouquet ships. These
+# start from the production command (the same arm stop_benchmark.py calibrates) and
+# switch the auto-enabled collective moves off one at a time. --priors is on in every
+# arm (required by the category move; PiBO steering at the default exponent is then
+# common to all four), so the only thing that differs is which collective moves fire.
+_PROD = ["--use-gradients", "--priors"]
+PROD_ARMS = {
+    "prod": list(_PROD),                                        # cat + PCA low-mode on auto
+    "prod_nocat": _PROD + ["--category-prob", "0"],             # low-mode only
+    "prod_nolm": _PROD + ["--lowmode-prob", "0"],               # category only
+    "prod_nocoll": _PROD + ["--category-prob", "0", "--lowmode-prob", "0"],  # plain BO
+}
+CONFIG_NAMES = ["base", "lm_pca", "lm_enm", "lmonly_enm", "cat", "cat_pca", *PROD_ARMS]
+# The paired baseline for the old arms. For the production arms pass
+# `analyze --baseline prod_nocoll` (and the same for `traj`).
 BASELINE_LABEL = "base"
 
 
@@ -69,6 +85,7 @@ def build_configurations() -> dict:
         "cat_pca": PHASE_A + ["--category-prob", "0.5", "--lowmode-prob", "0.5"]
         + _CAT_WARMUP + _WARMUP + ["--lowmode-kick-dir", "pca"]
         + ["--priors", PRIORS, "--prior-exponent", "0"],
+        **{name: list(args) for name, args in PROD_ARMS.items()},
     }
 
 

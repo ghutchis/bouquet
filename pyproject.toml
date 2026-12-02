@@ -92,6 +92,12 @@ pytest-cov = ">=7.0.0,<8"
 python = "==3.12"
 pandas = ">=3.0.3,<4"
 statsmodels = ">=0.14.6,<0.15"
+# BoTorch only uses its batched (decoupled) L-BFGS-B for SciPy 1.13-1.17; on 1.18+
+# it silently falls back to one coupled problem over all restarts: ~5-6x more
+# acquisition calls and 2-5x slower acquisition at d=12. bouquet logs a warning when
+# that happens (surrogate.botorch_fast_path_blockers). Raise the ceiling only once
+# BoTorch accepts the newer SciPy.
+scipy = ">=1.15,<1.18"
 
 # Optional Psi4 DFT stack
 # supplies the geometric-counterpoise / dispersion tooling those methods rely on.
