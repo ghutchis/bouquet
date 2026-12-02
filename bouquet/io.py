@@ -195,6 +195,9 @@ def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tup
     with log_path.open("w", newline="") as fp:
         writer = DictWriter(fp, ["time", "coords", "xyz", "energy", "ediff"])
         writer.writeheader()
+    # The structure logger appends each evaluated geometry to ens_path; start it
+    # empty too, so a rerun into the same directory keeps the two files in step.
+    ens_path.open("w").close()
 
     return log_path, ens_path
 

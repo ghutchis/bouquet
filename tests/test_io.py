@@ -208,6 +208,24 @@ class TestInitializeStructureLog:
         assert "energy" in content
         assert "ediff" in content
 
+    def test_rerun_truncates_both_files(self, temp_dir, simple_atoms):
+        """A rerun into the same directory starts the CSV and the ensemble XYZ
+        afresh, so the two stay aligned row-for-frame."""
+        import numpy as np
+
+        for _ in range(2):
+            log_path, ens_path = initialize_structure_log(temp_dir)
+            add_entry = create_structure_logger(log_path, ens_path, -100.0)
+            add_entry(np.array([180.0, 60.0]), simple_atoms, -99.5)
+
+        import csv
+
+        with log_path.open(newline="") as fp:
+            n_rows = len(list(csv.DictReader(fp)))
+        lines = ens_path.read_text().splitlines()
+        n_frames = sum(line.strip() == str(len(simple_atoms)) for line in lines)
+        assert n_rows == n_frames == 1
+
 
 class TestCreateStructureLogger:
     """Tests for the create_structure_logger function."""
