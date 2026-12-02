@@ -40,14 +40,16 @@ def _module_available(module: str) -> bool:
     # Already-imported (or test-injected) modules count as available without
     # re-importing -- mirrors __import__'s sys.modules-first lookup and lets tests
     # inject mocks via patch.dict("sys.modules", ...).
+    # sys.modules[name] = None is the standard way to block an import.
     if module in sys.modules:
-        return True
+        return sys.modules[module] is not None
     # Otherwise check importability without executing the module, so building the
     # registry never eagerly imports heavy backends. For dotted names, find_spec
-    # imports the parent packages and raises ModuleNotFoundError if one is missing.
+    # imports the parent packages and raises ModuleNotFoundError if one is missing
+    # (ValueError if a parent is a stub without __spec__).
     try:
         return importlib.util.find_spec(module) is not None
-    except ModuleNotFoundError:
+    except (ModuleNotFoundError, ValueError):
         return False
 
 
@@ -75,6 +77,7 @@ def _psi4_calculator(
     solvent: str | None = None,
 ) -> "Calculator":
     try:
+        import psi4  # noqa: F401 -- the ASE wrapper below imports without psi4
         from ase.calculators.psi4 import Psi4
     except ImportError as e:
         raise RuntimeError("Psi4 is required for this method") from e

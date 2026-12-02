@@ -1562,7 +1562,9 @@ def run_optimization(
         coords = np.zeros(n_dihedrals, dtype=float)
         if out_dir is not None or opts.structure_log_path is not None:
             log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
-            add_entry = create_structure_logger(log_path, ens_path, energy)
+            # ediff is relative to the relaxed start, so an adopted pucker shows
+            # its gain (energy may have moved to the ensemble minimum above).
+            add_entry = create_structure_logger(log_path, ens_path, start_energy)
             add_entry(coords, best_atoms, energy)
         if out_dir is not None:
             if relax:
@@ -1574,7 +1576,11 @@ def run_optimization(
             geom_log_path = Path(opts.geom_log_path)
             geom_log_path.parent.mkdir(parents=True, exist_ok=True)
             geom_log_path.open("w").close()
-            append_xyz_frame(geom_log_path, best_atoms, "n_calls=1 e_e0_eV=0.000000 kind=final")
+            append_xyz_frame(
+                geom_log_path,
+                best_atoms,
+                f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
+            )
         if return_ensemble:
             # Singleton fallback when no seeds were supplied (or all seeds failed).
             ensemble = ensemble if ensemble else [(best_atoms, 0.0, 1.0)]

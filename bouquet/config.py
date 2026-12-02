@@ -455,9 +455,9 @@ class RunOptions:
         if isinstance(self.structure_log_path, str):
             self.structure_log_path = Path(self.structure_log_path)
 
-        # Validate the gradient-windowing knobs up front: solver._restrict_gradient_mask
-        # silently treats window <= 0 as keep-all and any unknown mode as "both", so an
-        # out-of-range value would otherwise change the surrogate without warning.
+        # Validate the gradient-windowing knobs up front, so a bad value fails at
+        # configuration time rather than at the first surrogate fit
+        # (surrogate._restrict_gradient_mask treats window <= 0 as keep-all).
         if self.gradient_keep not in GRADIENT_KEEP_MODES:
             raise ValueError(
                 f"gradient_keep must be one of {GRADIENT_KEEP_MODES}, got {self.gradient_keep!r}"

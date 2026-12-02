@@ -36,9 +36,8 @@ class RDKitCalculator(Calculator, ABC):
         - energy (in eV)
         - forces
 
-    Subclasses should implement:
-        - _setup_force_field
-        - _create_force_field
+    Subclasses implement ``_create_force_field`` and may override the optional
+    ``_setup_force_field`` hook (MMFF uses it to precompute atom types).
     """
 
     implemented_properties = ["energy", "forces"]
@@ -79,7 +78,7 @@ class RDKitCalculator(Calculator, ABC):
         """
 
     @abstractmethod
-    def _create_force_field(self, conf_id: int = 0):
+    def _create_force_field(self, conf_id: int):
         """Create a force field instance for the current geometry.
 
         Args:
@@ -144,7 +143,7 @@ class RDKitMMFFCalculator(RDKitCalculator):
                 "The molecule may contain unsupported atom types."
             )
 
-    def _create_force_field(self, conf_id: int = 0):
+    def _create_force_field(self, conf_id: int):
         """Create an MMFF force field instance."""
         return AllChem.MMFFGetMoleculeForceField(
             self.mol, self.mmff_props, nonBondedThresh=_ALL_PAIRS_THRESH, confId=conf_id
@@ -154,7 +153,7 @@ class RDKitMMFFCalculator(RDKitCalculator):
 class RDKitUFFCalculator(RDKitCalculator):
     """ASE Calculator wrapper for RDKit's UFF (Universal Force Field)."""
 
-    def _create_force_field(self, conf_id: int = 0):
+    def _create_force_field(self, conf_id: int):
         """Create a UFF force field instance."""
         return AllChem.UFFGetMoleculeForceField(
             self.mol, vdwThresh=_ALL_PAIRS_THRESH, confId=conf_id

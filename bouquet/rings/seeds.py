@@ -52,7 +52,8 @@ def seeds_to_dict(mol, systems, result, config, wall_seconds: float | None = Non
     else:
         atomic_numbers = [a.GetAtomicNum() for a in Chem.AddHs(mol).GetAtoms()]
     # Distinct states per system among the kept seeds. (Not max(id) + 1: state ids
-    # come from clustering before the stereo/energy filters, so they can have gaps.)
+    # are assigned at clustering, and the energy window applied afterwards can drop
+    # states, leaving gaps.)
     states: dict = {s.id: set() for s in systems}
     for seed in result.seeds:
         for sid, st in seed.ring_state.items():

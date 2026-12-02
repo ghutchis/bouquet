@@ -161,6 +161,16 @@ class TestCalculatorFactory:
         assert not any(CalculatorFactory.uses_psi4(m) for m in available)
         assert "mmff" in available
 
+    def test_blocked_module_is_unavailable(self):
+        """sys.modules[name] = None blocks an import, so it must read as missing."""
+        from bouquet.calculator import _module_available
+
+        with patch.dict("sys.modules", {"psi4": None}):
+            assert not _module_available("psi4")
+            assert not any(
+                CalculatorFactory.uses_psi4(m) for m in CalculatorFactory.available_methods()
+            )
+
     def test_create_aimnet2_passes_charge(self):
         """AIMNet2 is charge-aware: charge must reach the AIMNet2ASE constructor."""
         mock_aimnet2_class = MagicMock()
