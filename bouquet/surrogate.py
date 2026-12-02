@@ -18,6 +18,7 @@ __lazy_modules__ = [
     "botorch.acquisition.prior_guided",
     "botorch.optim.fit",
     "botorch.optim",
+    "botorch.optim.initializers",
     "botorch.models",
     "gpytorch",
     "gpytorch.mlls",
@@ -43,6 +44,7 @@ from botorch.acquisition.prior_guided import PriorGuidedAcquisitionFunction
 from botorch.optim.fit import fit_gpytorch_mll_torch
 from botorch.models import SingleTaskGP
 from botorch.optim import optimize_acqf
+from botorch.optim.initializers import gen_batch_initial_conditions
 from botorch.utils.sampling import draw_sobol_samples
 from gpytorch import kernels as gpykernels
 from gpytorch.mlls import ExactMarginalLogLikelihood
@@ -624,7 +626,7 @@ def _optimize_acqf_clash_free(
     every call includes the slowest restart, so this tracks its evaluation count,
     plus one final scoring call), ``acq_points`` (sum of active restarts over those
     calls; ``acq_points / acq_restarts`` is the mean evaluations per restart) and
-    ``acq_restarts``. Pool scoring is excluded.
+    ``acq_restarts``. Initialization scoring (feasible pool or raw samples) is excluded.
     """
     num_dims = bounds.shape[1]
     pool = None if feasible is None else _draw_feasible_pool(
@@ -632,8 +634,16 @@ def _optimize_acqf_clash_free(
         seed_offset=seed_offset, periods_deg=periods_deg,
     )
     if pool is None:
-        # Unconstrained: botorch draws its own raw samples for the restarts.
-        restart_kwargs = {"num_restarts": num_restarts, "raw_samples": raw_samples}
+        # Unconstrained: the same raw-sample initialization optimize_acqf would run
+        # itself, done here so its scoring calls stay out of the refinement counters
+        # below (matching the feasible branch, whose pool scoring is also excluded).
+        restart_kwargs = {
+            "num_restarts": num_restarts,
+            "batch_initial_conditions": gen_batch_initial_conditions(
+                acq_function=acqf, bounds=bounds, q=1,
+                num_restarts=num_restarts, raw_samples=raw_samples, options={},
+            ),
+        }
     else:
         # Clash-free: start the restarts from the best-scoring feasible pool points.
         with torch.no_grad():

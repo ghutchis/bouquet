@@ -123,32 +123,20 @@ def test_end_to_end_run_optimization_with_ring_grafts_is_monotonic():
     assert e_on <= e_off + 1e-5
 
 
-def test_ensemble_path_validates_only_ring_grafts(monkeypatch):
-    """On the ensemble path, grafts join the tight-opt candidates and only they
-    go through the graft validator; adding them never raises the ensemble minimum."""
+def test_ensemble_path_builds_grafts_only_when_enabled(monkeypatch):
+    """End-to-end: grafts are built only with --ring-grafts on the ensemble path, and
+    adding them never raises the ensemble minimum."""
     cands, mol, dihs, calc = _flex_ring_setup(2)
 
     built: list[int] = []
-    validated: list[int] = []
     real_build = solver_mod.build_ring_graft_candidates
-    real_make = solver_mod.make_graft_validator
 
     def counting_build(*args, **kwargs):
         grafts = real_build(*args, **kwargs)
         built.append(len(grafts))
         return grafts
 
-    def counting_make(*args, **kwargs):
-        validate = real_make(*args, **kwargs)
-
-        def wrapped(relaxed):
-            validated.append(1)
-            return validate(relaxed)
-
-        return wrapped
-
     monkeypatch.setattr(solver_mod, "build_ring_graft_candidates", counting_build)
-    monkeypatch.setattr(solver_mod, "make_graft_validator", counting_make)
 
     def run(ring_grafts):
         _best, ensemble = run_optimization(
@@ -160,10 +148,61 @@ def test_ensemble_path_validates_only_ring_grafts(monkeypatch):
         return ensemble
 
     ens_off = run(0)
-    assert built == [] and validated == []
+    assert built == []
 
     ens_on = run(4)
     assert len(built) == 1 and built[0] >= 1
-    # Called once per graft that survived relaxation -- never for the BO candidates.
-    assert 1 <= len(validated) <= built[0]
     assert ens_on[0][1] <= ens_off[0][1] + 1e-5
+
+
+def test_ensemble_relaxation_routes_only_grafts_to_validator(monkeypatch):
+    """Controlled routing: to_optimize is extras + grafts + BO candidates, and only the
+    graft slice goes through graft_validator. A rejected graft is dropped; the extras
+    and BO candidates survive untouched."""
+    from types import SimpleNamespace
+
+    from ase.build import molecule
+
+    import bouquet.solver_ensemble as ens_mod
+
+    def tagged(tag):
+        a = molecule("H2O")
+        a.info["tag"] = tag
+        return a
+
+    extras = [tagged("extra0")]
+    grafts = [tagged("graft0"), tagged("graft1"), tagged("graft2")]
+    bo = [tagged("bo0"), tagged("bo1")]
+    energy = {t: 0.001 * i for i, t in enumerate(
+        ["extra0", "graft0", "graft1", "graft2", "bo0", "bo1"])}
+
+    monkeypatch.setattr(
+        ens_mod, "_select_ensemble_candidates", lambda *a, **k: [(None, b) for b in bo]
+    )
+    # Identity "relaxation" with a per-candidate energy; no dedup/window, so the
+    # returned ensemble is exactly the set of candidates that survived.
+    monkeypatch.setattr(
+        ens_mod, "relax_structure",
+        lambda a, *args, **kw: (energy[a.info["tag"]], a),
+    )
+    monkeypatch.setattr(
+        ens_mod, "_dedup_window_weight",
+        lambda opt: [(a, rel, 1.0) for a, rel in sorted(opt, key=lambda t: t[1])],
+    )
+
+    seen: list[str] = []
+
+    def validator(relaxed):
+        seen.append(relaxed.info["tag"])
+        return "stereochemistry inverted" if relaxed.info["tag"] == "graft1" else None
+
+    state = SimpleNamespace(start_energy=0.0, add_entry=None)
+    ensemble = ens_mod._perform_ensemble_relaxation(
+        state, [], calc=None, relaxCalc=None,
+        extra_candidates=extras, graft_candidates=grafts, graft_validator=validator,
+    )
+
+    assert seen == ["graft0", "graft1", "graft2"]
+    assert [a.info["tag"] for a, _e, _w in ensemble] == [
+        "extra0", "graft0", "graft2", "bo0", "bo1"
+    ]

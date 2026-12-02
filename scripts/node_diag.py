@@ -238,6 +238,9 @@ def _synthetic_gp(n, n_cold, D=12):
     t = np.deg2rad(X)
     E = 0.03 * np.cos(t).sum(1) + 0.01 * np.cos(2 * t[:, 0] - t[:, 1])
     G = -0.03 * np.sin(t)
+    coupling = np.sin(2 * t[:, 0] - t[:, 1])
+    G[:, 0] -= 0.02 * coupling
+    G[:, 1] += 0.01 * coupling
     E = E - E[0]
     tx, raw, grad = torch.tensor(X / 360.0), torch.tensor(E), torch.tensor(G)
     big = torch.full((n,), 1e9, dtype=torch.float64)
@@ -409,7 +412,7 @@ def compare(base, others):
     for n in names:
         b = base["kernels"].get(n, {})
         bm = b.get("median_ms")
-        row = f"{n:18s} {bm if bm is None else f'{bm:9.2f}':>9}"
+        row = f"{n:18s} {'-' if bm is None else f'{bm:9.2f}':>9}"
         for o in others:
             r = o["kernels"].get(n, {})
             if bm and r.get("median_ms"):

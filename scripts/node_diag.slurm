@@ -42,9 +42,20 @@ echo "== alone_t4"
 NODE_DIAG_THREADS=4 pixi run --frozen python scripts/node_diag.py --skip-xtb --json "diag/alone_t4_${TAG}.json" "${CMP[@]}"
 
 echo "== conc4_t1"
+PIDS=()
 for i in 0 1 2 3; do
     NODE_DIAG_THREADS=1 pixi run --frozen python scripts/node_diag.py --json "diag/conc4_t1_${TAG}_c${i}.json" \
         > "logs/node_diag_${TAG}_c${i}.txt" 2>&1 &
+    PIDS+=($!)
 done
-wait
-pixi run --frozen python scripts/node_diag.py --load diag/conc4_t1_"${TAG}"_c*.json "${CMP[@]}" || true
+# A bare `wait` returns 0 even when a copy failed; check each one so an incomplete
+# four-copy layout fails the task instead of reporting a partial comparison.
+FAILED=0
+for i in "${!PIDS[@]}"; do
+    if ! wait "${PIDS[$i]}"; then
+        echo "conc4_t1 copy c${i} failed (see logs/node_diag_${TAG}_c${i}.txt)" >&2
+        FAILED=1
+    fi
+done
+[ "$FAILED" -eq 0 ] || exit 1
+pixi run --frozen python scripts/node_diag.py --load diag/conc4_t1_"${TAG}"_c*.json "${CMP[@]}"

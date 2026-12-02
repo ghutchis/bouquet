@@ -3,6 +3,7 @@ the PiBO exponent floor (plans/acquisition_speedup_plan_v2.md, Phase 0/1)."""
 
 import csv
 import math
+import os
 
 import numpy as np
 import pytest
@@ -171,9 +172,14 @@ def test_certificate_logger_appends_diag_columns_last(tmp_path):
     assert math.isclose(float(rows[0]["t_cert"]), 0.05)
 
 
+@pytest.mark.skipif(
+    not os.environ.get("PIXI_ENVIRONMENT_NAME"),
+    reason="only the locked pixi environment pins scipy<1.18; a pip install may "
+    "legitimately be off the fast path (bouquet warns about it at startup)",
+)
 def test_botorch_fast_path_in_locked_environment():
     """The pixi environment pins scipy<1.18 so BoTorch keeps its batched L-BFGS-B.
-    If this fails, the installed environment is not the locked one."""
+    If this fails under ``pixi run``, the installed environment is not the locked one."""
     from bouquet.surrogate import botorch_fast_path_blockers
 
     assert botorch_fast_path_blockers() == []

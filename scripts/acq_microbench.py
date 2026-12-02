@@ -57,7 +57,7 @@ n_sf = int(0.3 * N_OBS)
 X = rng.uniform(0, 360, size=(n_sf, D))
 E, _ = energy_grad(X)
 best = X[np.argsort(E)[:20]]
-Xc = best[rng.integers(0, 20, size=N_OBS - n_sf)] + rng.normal(0, 25, size=(N_OBS - n_sf, D))
+Xc = best[rng.integers(0, len(best), size=N_OBS - n_sf)] + rng.normal(0, 25, size=(N_OBS - n_sf, D))
 X = np.vstack([X, np.mod(Xc, 360)])
 E, G = energy_grad(X)
 E = E - E[0]

@@ -1196,6 +1196,9 @@ def _perform_final_relaxation(
         logger.warning(revert_reason)
         constrained_atoms = observed_atoms.copy()
         constrained_energy = observed_energy
+        # The rejected geometry may have left a broken SCF solution as the restart
+        # guess; don't let it seed the unconstrained relaxation of the reverted one.
+        _reset_calculators(calc, relaxCalc)
 
     # (E-E0 is logged once at the end, after any failed-relax fallback, so the value
     # the sweep log-parser reads is always the trustworthy final energy.)
@@ -1211,6 +1214,7 @@ def _perform_final_relaxation(
     # the --retain-bonds release check test a pinned geometry rather than a real
     # released one.
     best_energy, best_atoms = relax_structure(best_atoms, calc, relaxCalc, None)
+    released_rejected = False
     # If the final tight relaxation walked into a geometry the calculator cannot
     # evaluate (SCF non-convergence -> sentinel failure energy) or regressed to a
     # higher finite energy than the geometry it started from, revert to the
@@ -1221,6 +1225,7 @@ def _perform_final_relaxation(
             "non-convergence); reverting to the constrained/observed best."
         )
         best_atoms, best_energy = constrained_atoms, constrained_energy
+        released_rejected = True
     elif best_energy > constrained_energy + 1e-6:
         logger.warning(
             f"Final unconstrained relaxation regressed in energy "
@@ -1228,6 +1233,7 @@ def _perform_final_relaxation(
             f"reverting to the lower-energy geometry."
         )
         best_atoms, best_energy = constrained_atoms, constrained_energy
+        released_rejected = True
 
     # Species guard (always on): if releasing the dihedral constraints let the
     # geometry FORM or BREAK any bond relative to the constrained final geometry
@@ -1248,6 +1254,7 @@ def _perform_final_relaxation(
             "bond) vs the constrained geometry; reverting to the constrained best."
         )
         best_atoms, best_energy = constrained_atoms, constrained_energy
+        released_rejected = True
 
     # --retain-bonds: if releasing the dihedral constraints let the geometry
     # rearrange, keep the constrained (bond-preserving) result instead (only if
@@ -1264,6 +1271,13 @@ def _perform_final_relaxation(
         )
         best_atoms = constrained_atoms
         best_energy = constrained_energy
+        released_rejected = True
+
+    # A rejected release may have left a broken SCF solution as the calculators'
+    # restart guess; reset before ring grafts / rotamer polish relax anything else.
+    # (An accepted release keeps the restart, and its speedup.)
+    if released_rejected:
+        _reset_calculators(calc, relaxCalc)
 
     # Log the FINAL energies here -- after any failed-relax fallback above -- so the
     # values the sweep log-parser scrapes are always trustworthy and never the sentinel
