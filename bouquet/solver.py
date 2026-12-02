@@ -152,7 +152,9 @@ class OptimizationState:
     observed_atoms: list[Atoms] = field(default_factory=list)
     device: torch.device = field(default_factory=_get_device)
     init_steps: int = 0
-    best_step: int = 0
+    # 0-based BO step of the last best-so-far improvement; None until the BO loop
+    # improves on the initial observations (including when it runs no steps).
+    best_step: int | None = None
     # Species guard: the covalent bond set of the initial structure, used as the
     # reference for both directions of connectivity change (None disables both
     # checks). Rejected evaluations get a failure energy so they're never selected.
@@ -500,7 +502,6 @@ def _setup_initial_state(
         ),
         use_gradients=use_gradients,
         device=device,
-        best_step=0,
         add_entry=add_entry,
         symmetry_orders=tuple(d.symmetry_order for d in dihedrals),
     )
@@ -1169,7 +1170,8 @@ def _write_run_result(
 def _search_milestones(state: OptimizationState) -> dict[str, int | None]:
     """BO-step milestones of the search, as reported in the run log and result.json.
 
-    ``best_step`` is the 1-based BO step of the last best-so-far improvement.
+    ``best_step`` is the 1-based BO step of the last best-so-far improvement, or
+    None if no BO step improved on the initial observations.
     ``low_step`` / ``good_step`` are when the search first came within 10 / 1
     kcal/mol of the best observed energy, counted in BO steps (negative or zero
     when an initial guess already got there); None if never.
@@ -1179,7 +1181,7 @@ def _search_milestones(state: OptimizationState) -> dict[str, int | None]:
     near = torch.nonzero(delta < KCAL_TO_EV * 10.0, as_tuple=False)
     good = torch.nonzero(delta < KCAL_TO_EV, as_tuple=False)
     return {
-        "best_step": state.best_step + 1,
+        "best_step": state.best_step + 1 if state.best_step is not None else None,
         "low_step": near[0].item() - state.init_steps if near.numel() else None,
         "good_step": good[0].item() - state.init_steps if good.numel() else None,
     }
@@ -1208,7 +1210,9 @@ def _perform_final_relaxation(
     best_coords = state.observed_coords[best_idx].cpu().numpy()
 
     milestones = _search_milestones(state)
-    logger.info(f"Best energy found on step {milestones['best_step']}")
+    # The log keeps its historical "step 1" when no BO step improved (log parsers
+    # read this line); result.json reports None for that case.
+    logger.info(f"Best energy found on step {milestones['best_step'] or 1}")
     if milestones["low_step"] is not None:
         logger.info(f"Found low energy on step {milestones['low_step']}")
     if milestones["good_step"] is not None:

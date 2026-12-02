@@ -33,6 +33,7 @@ import argparse
 import csv
 import json
 import os
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -86,14 +87,20 @@ RUN_TIMEOUT_S = 1800  # a panel run takes minutes; anything longer is hung
 
 # Columns/keys that carry wall-clock time and so differ run to run.
 _TIMING_COLS = {"time", "wall_s"}
+# The child's exit status, written by `run`; `compare` requires 0 on both sides.
+_RETURNCODE_FILE = "returncode"
 # Outputs that legitimately differ run to run (timestamps, paths) and are not compared.
-_UNCOMPARED_FILES = {"stdout.txt", "runtime.log"}
+_UNCOMPARED_FILES = {"stdout.txt", "runtime.log", _RETURNCODE_FILE}
 _RUN_PARAMS_PATH_KEYS = {"out_dir", "certificate_log"}
 
 
 def _run_one(out_root: Path, name: str, smiles: str, arm: str) -> tuple[str, int]:
     out = out_root / f"{name}_{arm}"
-    out.mkdir(parents=True, exist_ok=True)
+    # Start empty: a stale output left by an earlier run could otherwise pass as
+    # this run's (e.g. if this run crashes before rewriting it).
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
     cmd = [
         sys.executable,
         "-m",
@@ -114,6 +121,7 @@ def _run_one(out_root: Path, name: str, smiles: str, arm: str) -> tuple[str, int
         cmd += ["--bivariate-priors", biv]
     output, rc = subprocess_run(cmd, timeout=RUN_TIMEOUT_S, env=single_thread_env())
     (out / "stdout.txt").write_text(output)
+    (out / _RETURNCODE_FILE).write_text(f"{rc}\n")
     return f"{name}_{arm}", rc
 
 
@@ -183,13 +191,41 @@ def _compare_run(a: Path, b: Path) -> list[str]:
     return problems
 
 
+def _run_failed(run: Path) -> str | None:
+    """Why ``run`` cannot be compared (missing or non-zero exit status), or None."""
+    rc_file = run / _RETURNCODE_FILE
+    if not rc_file.is_file():
+        return f"no {_RETURNCODE_FILE} file (run incomplete?)"
+    rc = rc_file.read_text().strip()
+    return None if rc == "0" else f"run exited with code {rc}"
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
     base, cur = Path(args.baseline), Path(args.current)
+    for root in (base, cur):
+        if not root.is_dir():
+            print(f"panel directory not found: {root}")
+            return 2
+    runs = sorted(p for p in base.iterdir() if p.is_dir())
+    if not runs:
+        print(f"baseline {base} contains no runs")
+        return 2
     n_bad = 0
-    for run in sorted(p for p in base.iterdir() if p.is_dir()):
+    for run in runs:
         other = cur / run.name
         if not other.is_dir():
             print(f"MISSING {run.name}")
+            n_bad += 1
+            continue
+        failures = [
+            f"{side}: {why}"
+            for side, path in (("baseline", run), ("current", other))
+            if (why := _run_failed(path))
+        ]
+        if failures:
+            print(f"FAIL {run.name}")
+            for f in failures:
+                print(f"    {f}")
             n_bad += 1
             continue
         problems = _compare_run(run, other)
@@ -197,7 +233,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         for p in problems:
             print(f"    {p}")
         n_bad += bool(problems)
-    print(f"\n{n_bad} run(s) differ" if n_bad else "\npanel bit-identical")
+    print(f"\n{n_bad} run(s) differ or failed" if n_bad else "\npanel bit-identical")
     return 1 if n_bad else 0
 
 

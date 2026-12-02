@@ -44,6 +44,7 @@ def parse_log_output(log_text: str) -> dict:
         "e_e0_constrained": None,
         "e_e0_unconstrained": None,
         "num_dihedrals": None,
+        "completed": False,
     }
 
     # Parse number of dihedral angles
@@ -55,6 +56,7 @@ def parse_log_output(log_text: str) -> dict:
     match = re.search(r"Best energy found on step (\d+)", log_text)
     if match:
         results["best_step"] = int(match.group(1))
+        results["completed"] = True  # the legacy success marker
 
     # Parse low energy step
     match = re.search(r"Found low energy on step (\d+)", log_text)
@@ -119,6 +121,7 @@ def parse_run_output(log_text: str) -> dict:
         "good_step": run["good_step"],
         "e_e0_constrained": run["e_e0_constrained_eV"],
         "e_e0_unconstrained": run["e_e0_final_eV"],
+        "completed": True,
     }
 
 
@@ -203,7 +206,7 @@ def process_molecule(
                 results, success, log_text = run_single(
                     smiles, name, seed, energy_method, optimizer_method
                 )
-                if success and results["best_step"] is not None:
+                if success and results["completed"]:
                     if num_dihedrals is None and results["num_dihedrals"] is not None:
                         num_dihedrals = results["num_dihedrals"]
                     seed_results[seed] = [
@@ -239,7 +242,7 @@ def process_molecule(
                 seed = future_to_seed[future]
                 try:
                     results, success, log_text = future.result()
-                    if success and results["best_step"] is not None:
+                    if success and results["completed"]:
                         if num_dihedrals is None and results["num_dihedrals"] is not None:
                             num_dihedrals = results["num_dihedrals"]
                         seed_results[seed] = [
@@ -438,9 +441,9 @@ def main():
         for j, _seed in enumerate(seeds):
             best_step_idx = 3 + 5 * j
             best_step = row[best_step_idx]
-            if best_step != "":  # successful trial
+            if best_step != "":  # successful trial ("" marks a failed one)
                 total_trials += 1
-                if best_step > 1:
+                if best_step is not None and best_step > 1:
                     improved_trials += 1
 
     # Print summary

@@ -286,8 +286,8 @@ def run_one(
     proc, returncode = subprocess_run(cmd, timeout=timeout, env=env)
     parsed = parse_run_output(proc)
     # Mirror batch.py: a trial only counts as successful when the process exited
-    # cleanly AND a best step was parsed from the log.
-    ok = returncode == 0 and parsed["best_step"] is not None
+    # cleanly AND it completed (result.json, or the legacy best-step log line).
+    ok = returncode == 0 and parsed["completed"]
     row = {
         "config": config,
         "name": name,
@@ -884,7 +884,9 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
 
     df["improved_init"] = df["e_e0_unconstrained"] < -tol  # better than start geom
     df["bo_improved"] = df["best_step"] > 1  # BO beat the first guess
-    df["stuck_step1"] = df["best_step"] == 1  # best came from step 1
+    # Best came from step 1 or no BO step improved at all (blank best_step in
+    # result.json-era rows; older log-parsed rows reported 1 for that case).
+    df["stuck_step1"] = (df["best_step"] == 1) | df["best_step"].isna()
 
     # Step/trapping summary over ALL successful trials (energy magnitude irrelevant).
     print("\n=== Per-config step/trapping summary (all successful trials) ===")
