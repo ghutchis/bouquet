@@ -1324,7 +1324,8 @@ def _rotamer_polish(
     Candidates that change connectivity in ANY way (formed or broken bond vs the
     incoming structure) are discarded: a rotor flip can swing a reactive group
     into contact, e.g. a nitrile cyclizing onto an aromatic ring, which xTB places
-    several kcal/mol below the real conformers.
+    several kcal/mol below the real conformers. Every rejected candidate resets the
+    calculators so its (possibly broken) SCF solution can't seed the next flip.
 
     Cost: at most ``max_passes * 3 * d`` tight relaxations (fewer for symmetric
     rotors), negligible next to the BO budget.
@@ -1355,9 +1356,11 @@ def _rotamer_polish(
             energy, rel = relax_structure(trial, calc, relaxCalc, None)
             if not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV:
                 n_rejected += 1
+                _reset_calculators(calc, relaxCalc)
                 continue
             if geometry_bond_set(rel) != ref_bonds:
                 n_rejected += 1
+                _reset_calculators(calc, relaxCalc)
                 logger.info(
                     f"Rotamer polish: rotor {k} {offset:+.0f} deg changed "
                     f"connectivity; discarding."

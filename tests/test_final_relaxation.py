@@ -274,3 +274,69 @@ def test_ensemble_rotamer_expansion_never_drops_existing_members(populated_state
     kept = [a for a, _e, _w in out]
     assert any(a is gauche for a in kept) and any(a is twin for a in kept)
     assert len(out) >= 3  # both originals + at least the anti rotamer
+
+
+# --------------------------------------------------------------------------- #
+# Calculator resets after rejected relaxations (xtb restart-wavefunction guard)
+# --------------------------------------------------------------------------- #
+def _record_resets(monkeypatch, module):
+    resets: list[int] = []
+    monkeypatch.setattr(module, "_reset_calculators", lambda *calcs: resets.append(len(calcs)))
+    return resets
+
+
+def test_final_relaxation_resets_only_on_rejection(populated_state, monkeypatch):
+    """A rejected release resets the calculators before grafts/polish run; an
+    accepted one keeps the restart guess."""
+    state, dihedrals, calc = populated_state
+
+    resets = _record_resets(monkeypatch, solver)
+    solver._perform_final_relaxation(state, dihedrals, calc, calc)
+    assert resets == []  # real MMFF: constrained + release both accepted
+
+    monkeypatch.setattr(
+        solver, "relax_structure", lambda atoms, *a, **k: (RELAX_FAILURE_ENERGY_EV, atoms)
+    )
+    solver._perform_final_relaxation(state, dihedrals, calc, calc)
+    assert resets == [2]
+
+
+def test_rotamer_polish_resets_after_each_rejected_flip(populated_state, monkeypatch):
+    state, dihedrals, calc = populated_state
+    resets = _record_resets(monkeypatch, solver)
+    tried: list[int] = []
+
+    def failing_relax(atoms, energyCalc, relaxCalc, steps):
+        tried.append(1)
+        return RELAX_FAILURE_ENERGY_EV, atoms.copy()
+
+    monkeypatch.setattr(solver, "relax_structure", failing_relax)
+    solver._rotamer_polish(state.start_atoms.copy(), 0.0, state, dihedrals, calc, calc)
+    assert tried and len(resets) == len(tried)
+
+    # Valid but not lower: nothing rejected, so the restart guess is kept.
+    resets.clear()
+    monkeypatch.setattr(
+        solver, "relax_structure", lambda atoms, *a, **k: (0.0, atoms.copy())
+    )
+    solver._rotamer_polish(state.start_atoms.copy(), -1.0, state, dihedrals, calc, calc)
+    assert resets == []
+
+
+def test_ensemble_rotamer_expansion_resets_after_each_rejected_flip(
+    populated_state, monkeypatch
+):
+    from bouquet import solver_ensemble
+
+    state, dihedrals, calc = populated_state
+    resets = _record_resets(monkeypatch, solver_ensemble)
+    tried: list[int] = []
+
+    def failing_relax(atoms, energyCalc, relaxCalc, steps=None):
+        tried.append(1)
+        return RELAX_FAILURE_ENERGY_EV, atoms.copy()
+
+    monkeypatch.setattr(solver_ensemble, "relax_structure", failing_relax)
+    ensemble = [(state.start_atoms.copy(), 0.0, 1.0)]
+    solver._expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
+    assert tried and len(resets) == len(tried)

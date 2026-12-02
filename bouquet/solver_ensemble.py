@@ -452,9 +452,11 @@ def _expand_ensemble_with_rotamers(
                 rel = energy - state.start_energy
                 if not np.isfinite(rel) or rel >= FAILURE_ENERGY_EV:
                     n_rejected += 1
+                    _reset_calculators(calc, relaxCalc)
                     continue
                 if geometry_bond_set(rel_a) != ref_bonds:
                     n_rejected += 1
+                    _reset_calculators(calc, relaxCalc)
                     logger.info(
                         f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg changed "
                         f"connectivity; discarding."
