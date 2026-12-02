@@ -44,6 +44,7 @@ from bouquet.config import (
     DEFAULT_PRIOR_EXPONENT,
     DEFAULT_PRIOR_EXPONENT_FLOOR,
     DEFAULT_RELAXATION_STEPS,
+    FAILURE_ENERGY_EV,
     GRADIENT_MATRIX_CAP,
     GRADIENT_WINDOW_MIN,
     INITIAL_GUESS_STD,
@@ -59,6 +60,7 @@ from bouquet.io import (
     create_structure_logger,
     initialize_structure_log,
     save_structure,
+    start_xyz_trail,
     write_run_result,
 )
 from bouquet.priors import DihedralPriorModule
@@ -338,6 +340,24 @@ class OptimizationState:
         self._energies_buf = _grown(self._energies_buf, (need,))
         if self._grads_buf is not None:
             self._grads_buf = _grown(self._grads_buf, (need, d))
+
+    def record(
+        self,
+        coords: np.ndarray,
+        energy: float,
+        atoms: Atoms,
+        gradient: np.ndarray | None = None,
+    ) -> None:
+        """Record an evaluation: append it as an observation (relative energy) and
+        write it to the structure log (absolute energy ``energy``, eV)."""
+        self.append_observation(coords, energy - self.start_energy, atoms, gradient)
+        if self.add_entry is not None:
+            self.add_entry(coords, atoms, energy)
+
+    def valid_indices(self, cutoff_eV: float = FAILURE_ENERGY_EV) -> torch.Tensor:
+        """Indices of observations below the relative-energy failure cutoff (drops
+        the ~1000 eV failure sentinels, which would wreck a GP fit)."""
+        return torch.nonzero(self.observed_energies < cutoff_eV, as_tuple=False).flatten()
 
     def append_observation(
         self,
@@ -817,9 +837,7 @@ def _evaluate_initial_guesses(
         logger.info(
             f"Evaluated {label} {i + 1: >3}/{state.init_steps}. Energy-E0: {rel_energy:12.6f}"
         )
-        state.append_observation(guess, rel_energy, cur_atoms, gradient)
-        if state.add_entry is not None:
-            state.add_entry(guess, cur_atoms, energy)
+        state.record(guess, energy, cur_atoms, gradient)
 
 
 def _grad_gp_refit_decision(
@@ -1058,10 +1076,7 @@ def _run_optimization_loop(
                 e_e0_eV=rel_energy,
             )
 
-        if state.add_entry is not None:
-            state.add_entry(next_coords, cur_atoms, energy)
-
-        state.append_observation(next_coords, rel_energy, cur_atoms, gradient)
+        state.record(next_coords, energy, cur_atoms, gradient)
 
         # Per-step stopping-rule certificate row. cert_out was filled during
         # selection (GP fit on data through step-1, predicting this step); pair it
@@ -1269,64 +1284,54 @@ def _perform_final_relaxation(
     # the --retain-bonds release check test a pinned geometry rather than a real
     # released one.
     best_energy, best_atoms = relax_structure(best_atoms, calc, relaxCalc, None)
-    released_rejected = False
-    # If the final tight relaxation walked into a geometry the calculator cannot
-    # evaluate (SCF non-convergence -> sentinel failure energy) or regressed to a
-    # higher finite energy than the geometry it started from, revert to the
-    # lower-energy constrained/observed geometry.
-    if is_failed(best_energy):
-        logger.warning(
-            "Final unconstrained relaxation failed (calculator error, e.g. SCF "
-            "non-convergence); reverting to the constrained/observed best."
-        )
-        best_atoms, best_energy = constrained_atoms, constrained_energy
-        released_rejected = True
-    elif best_energy > constrained_energy + 1e-6:
-        logger.warning(
-            f"Final unconstrained relaxation regressed in energy "
-            f"({best_energy - constrained_energy:+.4f} eV vs constrained/observed best); "
-            f"reverting to the lower-energy geometry."
-        )
-        best_atoms, best_energy = constrained_atoms, constrained_energy
-        released_rejected = True
 
-    # Species guard (always on): if releasing the dihedral constraints let the
-    # geometry FORM or BREAK any bond relative to the constrained final geometry
-    # (same fold, trusted species), the released structure is a different chemical
-    # species -- proton transfer, ring closure, H2 collapse -- which xTB can place
-    # hundreds of kcal below the true conformers, so it would be recorded as a bogus
-    # global minimum (and poison any reference anchored on this trail). Revert to the
-    # constrained best. This is broader than the --retain-bonds check below (that only
-    # catches BROKEN bonds, vs the START structure, and only when requested); a
-    # formed-bond species is never a valid conformer answer, so this is unconditional.
-    if (
-        not is_failed(best_energy)
-        and not is_failed(constrained_energy)
-        and geometry_bond_set(best_atoms) != geometry_bond_set(constrained_atoms)
-    ):
-        logger.warning(
-            "Final unconstrained relaxation changed connectivity (formed/broke a "
-            "bond) vs the constrained geometry; reverting to the constrained best."
-        )
-        best_atoms, best_energy = constrained_atoms, constrained_energy
-        released_rejected = True
+    def release_problem(atoms: Atoms, energy: float) -> str | None:
+        """Why the released (unconstrained) geometry must be rejected, or None.
 
-    # --retain-bonds: if releasing the dihedral constraints let the geometry
-    # rearrange, keep the constrained (bond-preserving) result instead (only if
-    # the constrained relaxation actually succeeded).
-    if (
-        state.check_bond_breaks
-        and state.required_bonds is not None
-        and not is_failed(constrained_energy)
-        and bonds_broken(best_atoms, state.required_bonds)
-    ):
-        logger.warning(
-            "Final unconstrained relaxation broke a bond; "
-            "reverting to the constrained best (--retain-bonds)."
-        )
-        best_atoms = constrained_atoms
-        best_energy = constrained_energy
-        released_rejected = True
+        In order: the calculator failed (SCF non-convergence -> sentinel energy);
+        the energy regressed above the constrained/observed geometry; the release
+        FORMED or BROKE a bond relative to the constrained geometry (a different
+        species -- proton transfer, ring closure, H2 collapse -- which xTB can
+        place hundreds of kcal below the true conformers, so it would be recorded
+        as a bogus global minimum; unconditional, since a formed-bond species is
+        never a valid conformer answer); or, under --retain-bonds, it broke a bond
+        of the START structure.
+        """
+        if is_failed(energy):
+            return (
+                "Final unconstrained relaxation failed (calculator error, e.g. SCF "
+                "non-convergence); reverting to the constrained/observed best."
+            )
+        if energy > constrained_energy + 1e-6:
+            return (
+                f"Final unconstrained relaxation regressed in energy "
+                f"({energy - constrained_energy:+.4f} eV vs constrained/observed best); "
+                f"reverting to the lower-energy geometry."
+            )
+        if not is_failed(constrained_energy) and geometry_bond_set(atoms) != geometry_bond_set(
+            constrained_atoms
+        ):
+            return (
+                "Final unconstrained relaxation changed connectivity (formed/broke a "
+                "bond) vs the constrained geometry; reverting to the constrained best."
+            )
+        if (
+            state.check_bond_breaks
+            and state.required_bonds is not None
+            and not is_failed(constrained_energy)
+            and bonds_broken(atoms, state.required_bonds)
+        ):
+            return (
+                "Final unconstrained relaxation broke a bond; "
+                "reverting to the constrained best (--retain-bonds)."
+            )
+        return None
+
+    released_problem = release_problem(best_atoms, best_energy)
+    released_rejected = released_problem is not None
+    if released_rejected:
+        logger.warning(released_problem)
+        best_atoms, best_energy = constrained_atoms, constrained_energy
 
     # A rejected release may have left a broken SCF solution as the calculators'
     # restart guess; reset before ring grafts / rotamer polish relax anything else.
@@ -1565,11 +1570,8 @@ def run_optimization(
         # Benchmark geometry trail (no-op unless --geom-log is set): one 'final'
         # frame, matching _log_improvement_geometry(state, best_atoms, "final").
         if opts.geom_log_path is not None:
-            geom_log_path = Path(opts.geom_log_path)
-            geom_log_path.parent.mkdir(parents=True, exist_ok=True)
-            geom_log_path.open("w").close()
             append_xyz_frame(
-                geom_log_path,
+                start_xyz_trail(opts.geom_log_path),
                 best_atoms,
                 f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
             )
@@ -1725,9 +1727,7 @@ def run_optimization(
     # at each best-so-far improvement (and the final relaxed best) for the offline
     # RMSD-identity / distinct-conformer analysis.
     if opts.geom_log_path is not None:
-        state.geom_log_path = Path(opts.geom_log_path)
-        state.geom_log_path.parent.mkdir(parents=True, exist_ok=True)
-        state.geom_log_path.open("w").close()
+        state.geom_log_path = start_xyz_trail(opts.geom_log_path)
 
     # Add prior settings to state
     state.prior_module = prior_module

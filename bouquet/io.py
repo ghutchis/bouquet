@@ -142,6 +142,14 @@ def save_structure(out_dir: Path, atoms: Atoms, filename: str, comment: str = ""
         simple_write_xyz(fp, [atoms], comment=comment)
 
 
+def start_xyz_trail(path: str | Path) -> Path:
+    """Create (or truncate) an empty multi-frame XYZ file for :func:`append_xyz_frame`."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.open("w").close()
+    return path
+
+
 def append_xyz_frame(path: Path, atoms: Atoms, comment: str = "") -> None:
     """Append one structure as a frame to a multi-frame XYZ file (created if absent).
 

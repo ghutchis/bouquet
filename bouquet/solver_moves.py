@@ -647,7 +647,7 @@ def build_ring_graft_candidates(
     periods_deg = dihedral_periods(dihedrals)
     obs_coords = state.observed_coords.cpu().numpy() % periods_deg
     obs_e = state.observed_energies.cpu().numpy()
-    valid = np.nonzero(obs_e < FAILURE_ENERGY_EV)[0]
+    valid = state.valid_indices().cpu().numpy()
     order = valid[np.argsort(obs_e[valid])]
     keep = greedy_distinct(
         obs_coords[order],

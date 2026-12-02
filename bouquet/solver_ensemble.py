@@ -150,8 +150,7 @@ def _select_ensemble_candidates(
     coords = state.observed_coords
 
     # Drop failed evaluations BEFORE fitting (the ~1000 eV sentinel wrecks the GP).
-    valid = energies < failure_energy_eV
-    idx = torch.nonzero(valid, as_tuple=False).flatten()
+    idx = state.valid_indices(failure_energy_eV)
     if idx.numel() == 0:
         logger.warning("No valid observations for ensemble selection.")
         return []
@@ -164,17 +163,9 @@ def _select_ensemble_candidates(
         # Too few points for a meaningful posterior: fall back to a flat window.
         mu, sigma = e, torch.full_like(e, sigma_floor_eV)
     else:
-        with _suppress_fit_warnings():
-            gp = _build_selection_gp(
-                x,
-                e,
-                periods_deg=periods_t,
-                symmetry_orders=state.symmetry_orders,
-            )
-            gp.eval()
-            xq = _deg_to_unit(x, periods_t)
-            with torch.no_grad():
-                post = gp.posterior(xq)
+        gp = _fit_selection_gp_on(state, idx)
+        with _suppress_fit_warnings(), torch.no_grad():
+            post = gp.posterior(_deg_to_unit(x, periods_t))
         mu = post.mean.flatten()
         sigma = post.variance.clamp_min(0.0).sqrt().flatten()
     sigma = sigma.clamp_min(sigma_floor_eV)
@@ -488,10 +479,19 @@ def _expand_ensemble_with_rotamers(
 # ---------------------------------------------------------------------------
 
 
-def _valid_observation_idx(state: OptimizationState) -> torch.Tensor:
-    """Indices of observations that are not failure sentinels (rel E below the
-    ~1000 eV cutoff), which would otherwise wreck a GP fit or basin seeding."""
-    return torch.nonzero(state.observed_energies < FAILURE_ENERGY_EV, as_tuple=False).flatten()
+def _fit_selection_gp_on(state: OptimizationState, idx: torch.Tensor) -> SingleTaskGP:
+    """Fit the selection GP on observations ``idx`` (in eval mode)."""
+    x = state.observed_coords[idx]
+    periods_t, _ = _state_periods(state, x.dtype, x.device)
+    with _suppress_fit_warnings():
+        gp = _build_selection_gp(
+            x,
+            state.observed_energies[idx],
+            periods_deg=periods_t,
+            symmetry_orders=state.symmetry_orders,
+        )
+        gp.eval()
+    return gp
 
 
 def _fit_selection_gp_valid(
@@ -503,21 +503,10 @@ def _fit_selection_gp_valid(
     observations exist (too few for a meaningful posterior). Failure sentinels
     are dropped exactly as in ``_select_ensemble_candidates``.
     """
-    idx = _valid_observation_idx(state)
+    idx = state.valid_indices()
     if idx.numel() < 3:
         return None, None
-    e = state.observed_energies[idx]
-    x = state.observed_coords[idx]
-    periods_t, _ = _state_periods(state, x.dtype, x.device)
-    with _suppress_fit_warnings():
-        gp = _build_selection_gp(
-            x,
-            e,
-            periods_deg=periods_t,
-            symmetry_orders=state.symmetry_orders,
-        )
-    gp.eval()
-    return gp, float(e.min())
+    return _fit_selection_gp_on(state, idx), float(state.observed_energies[idx].min())
 
 
 def _max_posterior_sigma(
@@ -546,7 +535,7 @@ def _initial_basins(state: OptimizationState, delta_eV: float, basin_deg: float)
     """
     coords = state.observed_coords
     d = coords.shape[1]
-    idx = _valid_observation_idx(state)
+    idx = state.valid_indices()
     if idx.numel() == 0:
         return coords.new_zeros((0, d))
     e = state.observed_energies[idx]
@@ -712,9 +701,7 @@ def _perform_ensemble_exploration(
             state, coords_deg, dihedrals, calc, relaxCalc, relax
         )
         rel = energy - state.start_energy
-        if state.add_entry is not None:
-            state.add_entry(coords_deg, atoms, energy)
-        state.append_observation(coords_deg, rel, atoms, gradient)
+        state.record(coords_deg, energy, atoms, gradient)
 
         # New-basin bookkeeping: only in-window, non-failed points can seed a
         # basin, and only if far enough (in wrapped torsion space) from every
