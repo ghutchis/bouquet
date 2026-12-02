@@ -33,6 +33,7 @@ from bouquet.topology import (
     count_flexible_ring_atoms,
     detect_dihedrals,
     dihedral_angles,
+    dihedral_periods,
     heavy_atom_indices,
     mol_bond_set,
 )
@@ -703,7 +704,7 @@ def plan_etkdg_initial_points(
         return np.empty((0, d_eff), dtype=float)
 
     n_pool = pool_size if pool_size is not None else etkdg_seed_pool_size(d_eff)
-    periods_deg = np.array([di.period_deg for di in dihedrals], dtype=float)
+    periods_deg = dihedral_periods(dihedrals)
     start_coords = dihedral_angles(start_atoms, dihedrals) % periods_deg
 
     reused = False

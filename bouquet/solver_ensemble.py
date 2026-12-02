@@ -72,6 +72,8 @@ from bouquet.surrogate import (
     _optimize_acqf_clash_free,
     _periodic_covar_module,
     _suppress_fit_warnings,
+    fold_periods,
+    unit_bounds,
 )
 from bouquet.topology import DihedralInfo, dihedral_angles, geometry_bond_set
 
@@ -84,13 +86,8 @@ logger = logging.getLogger(__name__)
 def _state_periods(
     state: OptimizationState, dtype: torch.dtype, device: torch.device
 ) -> tuple[torch.Tensor | float, np.ndarray | float]:
-    """Per-dihedral irreducible periods in degrees (torch + numpy), or scalar 360.0."""
-    orders = getattr(state, "symmetry_orders", None)
-    if orders is not None and any(m > 1 for m in orders):
-        p_np = 360.0 / np.asarray(orders, dtype=float)
-        p_t = torch.as_tensor(p_np, dtype=dtype, device=device)
-        return p_t, p_np
-    return 360.0, 360.0
+    """:func:`bouquet.surrogate.fold_periods` for the run's dihedrals."""
+    return fold_periods(state.symmetry_orders, state.observed_coords.shape[1], dtype, device)
 
 
 def _build_selection_gp(
@@ -172,7 +169,7 @@ def _select_ensemble_candidates(
                 x,
                 e,
                 periods_deg=periods_t,
-                symmetry_orders=getattr(state, "symmetry_orders", None),
+                symmetry_orders=state.symmetry_orders,
             )
             gp.eval()
             xq = _deg_to_unit(x, periods_t)
@@ -517,7 +514,7 @@ def _fit_selection_gp_valid(
             x,
             e,
             periods_deg=periods_t,
-            symmetry_orders=getattr(state, "symmetry_orders", None),
+            symmetry_orders=state.symmetry_orders,
         )
     gp.eval()
     return gp, float(e.min())
@@ -615,8 +612,7 @@ def _select_exploration_point(
             diversity_lambda=diversity_lambda,
             periods_deg=p_buf,
         )
-    bounds = torch.zeros(2, d, dtype=tx.dtype, device=tx.device)
-    bounds[1, :] = 1.0
+    bounds = unit_bounds(d, tx.dtype, tx.device)
     with _suppress_fit_warnings():
         # Level-set exploration deliberately walks *up* to an energy offset, so it
         # is more likely than the main loop to wander into clashed geometry; apply

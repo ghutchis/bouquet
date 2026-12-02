@@ -107,8 +107,8 @@ from bouquet.solver_moves import (
 )
 from bouquet.surrogate import (
     _FEASIBLE_MAX_CHUNKS,
-    _periods_deg_array,
     _select_next_points_botorch,
+    periods_deg_array,
 )
 from bouquet.surrogate import (
     _fit_gradient_gp as _fit_gradient_gp,
@@ -551,7 +551,7 @@ def plan_initial_points(
     """
     axes, uniform_dims = prior_module.peak_modes()
     start_coords = np.asarray(start_coords, dtype=float)
-    periods_deg = _periods_deg_array(n_dihedrals, symmetry_orders)
+    periods_deg = periods_deg_array(n_dihedrals, symmetry_orders)
     rng = np.random.default_rng(seed)
 
     grid_size = 1
@@ -769,7 +769,7 @@ def _evaluate_initial_guesses(
     # only the source and a log label differ, so a single evaluation loop follows.
     # Conformer angles are used as reported by get_angle; peak/random guesses are
     # wrapped to [0, 360) so standardization later sees a consistent range.
-    periods_deg = _periods_deg_array(len(dihedrals), state.symmetry_orders)
+    periods_deg = periods_deg_array(len(dihedrals), state.symmetry_orders)
     if initial_conformers is not None:
         guesses = [dihedral_angles(conformer, dihedrals) for conformer in initial_conformers]
         label = "provided conformer"

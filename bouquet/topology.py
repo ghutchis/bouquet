@@ -85,6 +85,11 @@ class DihedralInfo:
         return atoms.get_dihedral(*self.chain)
 
 
+def dihedral_periods(dihedrals: Sequence[DihedralInfo]) -> np.ndarray:
+    """Irreducible period (degrees, ``360 / symmetry_order``) of every dihedral."""
+    return np.array([d.period_deg for d in dihedrals], dtype=float)
+
+
 def dihedral_angles(atoms: Atoms, dihedrals: Sequence[DihedralInfo]) -> np.ndarray:
     """Current value (degrees) of every dihedral in ``dihedrals`` for ``atoms``."""
     return np.array([d.get_angle(atoms) for d in dihedrals], dtype=float)

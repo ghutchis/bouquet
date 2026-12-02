@@ -52,6 +52,7 @@ from bouquet.topology import (
     bonds_broken,
     bonds_formed,
     dihedral_angles,
+    dihedral_periods,
     flex_ring_heavy_indices,
     geometry_bond_set,
     heavy_atom_indices,
@@ -224,7 +225,7 @@ def _low_mode_move(
     k = min(state.lowmode_modes, coords.shape[1])
     ss = LowEnergySubspace(
         n_dihedrals=coords.shape[1],
-        symmetry_orders=getattr(state, "symmetry_orders", None),
+        symmetry_orders=state.symmetry_orders,
     )
     ss.update(coords, energies)
     if ss.n_elite < k + 1:
@@ -496,7 +497,7 @@ def _propose_gc_crossover(
     if not cuts or mol_ref is None or rng is None:
         return None
 
-    periods_deg = np.array([di.period_deg for di in dihedrals], dtype=float)
+    periods_deg = dihedral_periods(dihedrals)
     obs_coords = state.observed_coords.cpu().numpy() % periods_deg
     obs_e = state.observed_energies.cpu().numpy()
     elites = _elite_basins_for_gc(obs_coords, obs_e, periods_deg)
@@ -643,7 +644,7 @@ def build_ring_graft_candidates(
         return []
 
     # 2. BO's top distinct lowest-energy exocyclic torsion states.
-    periods_deg = np.array([di.period_deg for di in dihedrals], dtype=float)
+    periods_deg = dihedral_periods(dihedrals)
     obs_coords = state.observed_coords.cpu().numpy() % periods_deg
     obs_e = state.observed_energies.cpu().numpy()
     valid = np.nonzero(obs_e < FAILURE_ENERGY_EV)[0]
