@@ -184,7 +184,6 @@ def test_dihedral_detection():
     for dih in dihedrals:
         assert len(dih.chain) == 4, "Dihedral chain should have 4 atoms"
         assert dih.group is not None, "Dihedral should have a rotation group"
-        assert dih.type is not None, "Dihedral should have a type"
 
     print("  ✓ Dihedral detection test passed\n")
 

@@ -67,36 +67,12 @@ def test_run_optimization_records_aligned_gradients(butane_calc):
     assert finite >= n - 1
 
 
-def test_gradient_steps_switches_to_value_only(butane_calc, monkeypatch):
-    """gradient_steps caps the gradient-enhanced GP to the first N BO steps; the
-    rest fall back to the value-only GP."""
+def test_gradient_gp_used_every_step(butane_calc, monkeypatch):
+    """With use_gradients, every BO step uses the gradient-enhanced GP."""
     atoms, _, dihedrals, calc = butane_calc
     state = solver._setup_initial_state(
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
-    state.gradient_steps = 2
-    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
-
-    # Spy on the per-step use_gradients flag without paying for the real GP fit.
-    seen = []
-
-    def spy(*args, **kwargs):
-        seen.append(kwargs.get("use_gradients"))
-        return np.zeros(len(dihedrals))  # valid degrees; stays at a fixed point
-
-    monkeypatch.setattr(solver, "_select_next_points_botorch", spy)
-    solver._run_optimization_loop(state, 5, dihedrals, calc, calc, False, None)
-
-    assert seen == [True, True, False, False, False]
-
-
-def test_gradient_steps_zero_keeps_gradients_whole_run(butane_calc, monkeypatch):
-    """gradient_steps <= 0 (default) keeps the gradient GP for every BO step."""
-    atoms, _, dihedrals, calc = butane_calc
-    state = solver._setup_initial_state(
-        atoms, dihedrals, calc, calc, False, None, use_gradients=True
-    )
-    assert state.gradient_steps == 0  # dataclass default
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     seen = []
@@ -136,7 +112,6 @@ def test_grad_refit_freeze_schedule(butane_calc, monkeypatch):
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
     state.grad_refit_dense_until = 3
-    state.grad_refit_every = 0  # freeze after the dense phase
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     frozen = _record_frozen(monkeypatch, dihedrals)
@@ -145,25 +120,6 @@ def test_grad_refit_freeze_schedule(butane_calc, monkeypatch):
     # steps 0,1,2: cold fits; steps 3-5: condition-only on the frozen hypers.
     assert frozen == [False, False, False, True, True, True]
     assert state.grad_gp_hypers is not None  # frozen after the dense phase
-
-
-def test_grad_refit_periodic_cold_refresh(butane_calc, monkeypatch):
-    """grad_refit_every > 0 cold-refreshes the frozen hypers on a stride, with
-    condition-only updates between."""
-    atoms, _, dihedrals, calc = butane_calc
-    state = solver._setup_initial_state(
-        atoms, dihedrals, calc, calc, False, None, use_gradients=True
-    )
-    state.grad_refit_dense_until = 3
-    state.grad_refit_every = 2
-    solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
-
-    frozen = _record_frozen(monkeypatch, dihedrals)
-    solver._run_optimization_loop(state, 8, dihedrals, calc, calc, False, None)
-
-    # dense 0,1,2 cold; then cold refit when (step-3)%2==0 -> steps 3,5,7 cold,
-    # steps 4,6 condition-only on frozen hypers.
-    assert frozen == [False, False, False, False, True, False, True, False]
 
 
 def test_grad_refit_dense_zero_fits_every_step(butane_calc, monkeypatch):

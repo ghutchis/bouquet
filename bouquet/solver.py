@@ -194,23 +194,13 @@ class OptimizationState:
     # When True, evaluations also record dE/dtheta and the acquisition GP uses
     # the gradient-enhanced surrogate (see GradientEnhancedPeriodicGP).
     use_gradients: bool = False
-    # Number of leading BO steps that use the gradient-enhanced GP; once the loop
-    # passes this many steps it switches to the value-only GP (gradients are still
-    # recorded, just not fed to the surrogate). The gradient GP's per-step cost
-    # grows as O((n*(1+d))^3), so on large/floppy molecules it becomes intractable
-    # late in the run; spending the gradient signal early -- where it helps most --
-    # and then dropping to the cheap n*n GP keeps the search tractable. <=0 means
-    # never switch (gradient GP for the whole run).
-    gradient_steps: int = 0
     # Gradient-GP hyperparameter refit schedule (see _run_optimization_loop). Cold
     # full fits for the first `grad_refit_dense_until` BO steps, then the
-    # hyperparameters are frozen and later steps only re-condition; `grad_refit_every`
-    # > 0 optionally cold-refreshes them every that many post-dense steps. Default
-    # (20, 0) = the "gradfreeze" schedule; set grad_refit_dense_until=0 for a full fit
-    # every step. `grad_gp_hypers` holds the last cold-fitted hyperparameters (frozen
-    # on condition-only steps).
+    # hyperparameters are frozen and later steps only re-condition (the "gradfreeze"
+    # schedule); set grad_refit_dense_until=0 for a full fit every step.
+    # `grad_gp_hypers` holds the last cold-fitted hyperparameters (frozen on
+    # condition-only steps).
     grad_refit_dense_until: int = 20
-    grad_refit_every: int = 0
     grad_gp_hypers: dict | None = None
     # Acquisition-optimizer effort (optimize_acqf); see Configuration.
     acq_num_restarts: int = ACQ_NUM_RESTARTS
@@ -405,9 +395,7 @@ class OptimizationState:
         two collective-move RNGs when their move is enabled. Prior (PiBO) settings
         are set by the caller since ``prior_module`` is not a ``RunOptions`` field.
         """
-        self.gradient_steps = opts.gradient_steps
         self.grad_refit_dense_until = opts.grad_refit_dense_until
-        self.grad_refit_every = opts.grad_refit_every
         self.acq_num_restarts = opts.acq_num_restarts
         self.acq_raw_samples = opts.acq_raw_samples
         self.kernel_arm = opts.kernel_arm
@@ -841,10 +829,8 @@ def _evaluate_initial_guesses(
 
 def _grad_gp_refit_decision(
     step: int,
-    step_uses_gradients: bool,
-    schedule_active: bool,
+    use_gradients: bool,
     dense_until: int,
-    refit_every: int,
     grad_gp_hypers: dict | None,
 ) -> tuple[dict | None, dict | None]:
     """Decide the gradient-GP fit mode for one BO step.
@@ -853,20 +839,17 @@ def _grad_gp_refit_decision(
     - ``frozen_hypers`` is None on a cold fit (optimize fresh hyperparameters) or
       the stored hyperparameters on a condition-only update (reuse them, no Adam).
     - ``hyper_out`` is a fresh dict to capture the fitted hyperparameters, but only
-      when a cold fit runs under an active schedule (so a later step can freeze on
+      when a cold fit runs under the freeze schedule (so a later step can freeze on
       them); otherwise None.
 
-    A cold fit happens when there is no active schedule, no frozen hyperparameters
-    yet, we are still in the dense phase (``step < dense_until``), or a periodic
-    refresh is due. See the schedule notes in ``_run_optimization_loop`` and
-    ``_fit_gradient_gp``.
+    Steps past the dense phase (``step >= dense_until > 0``) condition on the frozen
+    hyperparameters once a cold fit has stored them; every other step cold-fits.
+    See the schedule notes in ``_run_optimization_loop`` and ``_fit_gradient_gp``.
     """
-    cold_fit = True
-    if step_uses_gradients and schedule_active and grad_gp_hypers is not None:
-        on_refit = refit_every > 0 and (step - dense_until) % refit_every == 0
-        cold_fit = step < dense_until or on_refit
-    frozen_hypers = None if cold_fit else grad_gp_hypers
-    hyper_out = {} if step_uses_gradients and cold_fit and schedule_active else None
+    schedule_active = use_gradients and dense_until > 0
+    frozen = schedule_active and grad_gp_hypers is not None and step >= dense_until
+    frozen_hypers = grad_gp_hypers if frozen else None
+    hyper_out = {} if schedule_active and not frozen else None
     return frozen_hypers, hyper_out
 
 
@@ -916,10 +899,6 @@ def _run_optimization_loop(
         relax: Whether to relax non-dihedral degrees of freedom
         out_dir: Output path for saving best structure
     """
-    # Optional grad->value handoff: use the gradient-enhanced GP only for the first
-    # `gradient_steps` BO steps, then the cheap value-only GP (see OptimizationState).
-    switch_at = state.gradient_steps if state.gradient_steps > 0 else None
-
     # Gradient-GP hyperparameter refit schedule. A full fit runs ~200 Choleskys and
     # its cost grows steeply with the observation count, so fitting every step
     # dominates the run late on. Instead: full (cold) fits for the first
@@ -927,15 +906,11 @@ def _run_optimization_loop(
     # still small -- then FREEZE them and only re-condition, which folds each new
     # point in under the frozen hyperparameters for one Cholesky instead of ~200
     # (a cold fit vs. a condition-only update, selected per step below via
-    # `gp_frozen_hypers`). `refit_every > 0` optionally refreshes the frozen
-    # hyperparameters with a *cold* refit every that many post-dense steps (cold,
-    # not warm-started: warm-starting the fit drifts the hyperparameters and
-    # degrades the search). The shipped default freezes after `dense_until` steps;
-    # the opt-out `dense_until=0` (with `refit_every<=1`) refits every step -- the
-    # slow full-gradient reference. See _fit_gradient_gp.
+    # `gp_frozen_hypers`). Every fit is cold: warm-starting from the previous
+    # hyperparameters drifts them and degrades the search. The opt-out
+    # `dense_until=0` refits every step -- the slow full-gradient reference. See
+    # _fit_gradient_gp.
     dense_until = max(0, state.grad_refit_dense_until)
-    refit_every = state.grad_refit_every
-    schedule_active = dense_until > 0 or refit_every > 1
 
     # Geometry trail (benchmark): snapshot the best after the initial guesses, so a
     # global minimum already found in the init phase is captured before any BO step.
@@ -954,23 +929,11 @@ def _run_optimization_loop(
 
     loop_start = time.perf_counter()
     for step in range(n_steps):
-        step_uses_gradients = state.use_gradients and (switch_at is None or step < switch_at)
-        if switch_at is not None and state.use_gradients and step == switch_at:
-            logger.info(
-                f"Switching to value-only GP after {switch_at} gradient-enhanced "
-                f"step(s) (gradient GP cost grows with observation count)."
-            )
-
         # Per-step gradient-GP cost: a cold full fit vs. a condition-only update that
         # reuses the frozen hyperparameters and runs no Adam (see the schedule notes
         # above and _grad_gp_refit_decision).
         frozen_hypers, hyper_out = _grad_gp_refit_decision(
-            step,
-            step_uses_gradients,
-            schedule_active,
-            dense_until,
-            refit_every,
-            state.grad_gp_hypers,
+            step, state.use_gradients, dense_until, state.grad_gp_hypers
         )
 
         # Collective moves: with some probability (past a warmup) this step is replaced
@@ -1046,7 +1009,7 @@ def _run_optimization_loop(
                     prior_exponent=state.prior_exponent,
                     prior_exponent_floor=state.prior_exponent_floor,
                     observed_gradients=state.observed_gradients,
-                    use_gradients=step_uses_gradients,
+                    use_gradients=state.use_gradients,
                     gp_frozen_hypers=frozen_hypers,
                     gp_hyper_out=hyper_out,
                     cert_out=cert_out,

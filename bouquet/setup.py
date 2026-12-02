@@ -725,12 +725,6 @@ class DihedralInfo:
     """Atoms that form the dihedral. ASE rotates the last atom when setting a dihedral angle"""
     group: set[int] = None
     """List of atoms that should rotate along with this dihedral"""
-    type: str = None
-    """Optional classification of the dihedral (e.g., 'backbone', 'sidechain')"""
-    prior_type: str | int | None = None
-    """Prior type ID for PiBO (assigned by SMARTS matching)"""
-    correlated_with: int | None = None
-    """Index of correlated dihedral (for bivariate priors)"""
     symmetry_order: int = 1
     """Exact local rotational symmetry order m (period = 360 / m degrees).
 
@@ -931,9 +925,9 @@ def get_dihedral_info(
 
     # Determine which component rotates
     if bond[1] in a:
-        return DihedralInfo(chain=tuple(points), group=a, type="backbone")
+        return DihedralInfo(chain=tuple(points), group=a)
     else:
-        return DihedralInfo(chain=tuple(points), group=b, type="backbone")
+        return DihedralInfo(chain=tuple(points), group=b)
 
 
 def _side_symmetry_order(

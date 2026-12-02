@@ -360,9 +360,7 @@ class RunOptions:
 
     # Gradient-enhanced surrogate + its cost controls
     use_gradients: bool = False
-    gradient_steps: int = 0
     grad_refit_dense_until: int = 20
-    grad_refit_every: int = 0
     # High-leverage gradient subset. gradient_window > 0 pins W explicitly and ignores
     # the cap; gradient_window == 0 derives W from gradient_matrix_cap (see the
     # GRADIENT_MATRIX_CAP comment). Set gradient_matrix_cap = 0 for the old keep-all

@@ -110,7 +110,7 @@ def test_evaluate_energy_resets_after_calculator_failure():
 
     atoms = Atoms("H4", positions=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [1, 1, 1.0]])
     calc = _PoisoningCalculator()
-    dihedrals = [DihedralInfo(chain=(0, 1, 2, 3), group=[3], type="rotatable")]
+    dihedrals = [DihedralInfo(chain=(0, 1, 2, 3), group=[3])]
 
     energy, _ = evaluate_energy([60.0], atoms, dihedrals, calc, calc, relax=False)
 

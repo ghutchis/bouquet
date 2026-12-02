@@ -426,17 +426,10 @@ def _flag_int(extra_args: list[str], flag: str) -> int | None:
 
 def arm_gradient_steps(extra_args: list[str], budget: int) -> int:
     """Number of BO steps this arm would run the *gradient-enhanced* GP for, given
-    a molecule's BO ``budget``.
-
-    0 if the arm is value-only. A ``--gradient-steps N`` cap (e.g. the hybrid arm)
-    limits it to ``min(N, budget)``; an uncapped ``--use-gradients`` arm runs the
-    gradient GP for the whole ``budget``. This is what the predictive skip tests
-    against, so capped arms are never skipped for being long.
+    a molecule's BO ``budget``: the whole budget for a ``--use-gradients`` arm, 0
+    for a value-only arm. This is what the predictive skip tests against.
     """
-    if "--use-gradients" not in extra_args:
-        return 0
-    cap = _flag_int(extra_args, "--gradient-steps")
-    return min(cap, budget) if cap and cap > 0 else budget
+    return budget if "--use-gradients" in extra_args else 0
 
 
 def arm_freezes_hypers(extra_args: list[str]) -> bool:
@@ -1415,8 +1408,7 @@ def add_run_args(
         "for a molecule (estimated from its dihedral count and the "
         "--auto budget), instead of grinding to a timeout. The "
         "gradient GP's per-step cost grows steeply, so large "
-        "molecules can run for hours. A --gradient-steps N cap "
-        "counts only N, so capped arms (e.g. gradhybrid) stay in. "
+        "molecules can run for hours. "
         "0 (default) disables.",
     )
     if gradients_default is not None:

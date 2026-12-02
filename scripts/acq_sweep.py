@@ -8,9 +8,6 @@ already cheap via the freeze schedule) nor xTB (~20%). Two levers reduce it:
 
   * acquisition effort -- fewer optimize_acqf restarts/raw-samples (a ~constant
     factor; arms acq32/acq16/acq8 vs the 64/64 baseline);
-  * gradient-step cap -- switch to the value-only GP after N steps, so each
-    acquisition posterior eval is O(n) instead of O(n*(1+d)) (attacks the growth
-    at high d; arms hybrid75/hybrid100).
 
 Each is a speed gain only if search QUALITY holds, so this measures both on the
 same molecules: per-step t_acq (speed) AND whether the arm still reaches the
@@ -37,17 +34,16 @@ from stop_benchmark import ceiling, dihedral_count  # noqa: E402
 KCAL = 23.060541945
 BASELINE = "base"
 
-# Arms: the 64/64 full-gradient baseline, the acquisition-effort diagonal, and two
-# value-only-late (hybrid) switch points. All keep gradients on otherwise.
+# Arms: the 64/64 full-gradient baseline, the acquisition-effort diagonal, and the
+# gradient-window variants. All keep gradients on. (The value-only-late "hybrid"
+# arms were dropped with --gradient-steps: that approach was rejected.)
 CONFIGS = {
     "base": ["--use-gradients"],  # acq 64/64 (bouquet default)
     "acq32": ["--use-gradients", "--acq-num-restarts", "32", "--acq-raw-samples", "32"],
     "acq16": ["--use-gradients", "--acq-num-restarts", "16", "--acq-raw-samples", "16"],
     "acq8": ["--use-gradients", "--acq-num-restarts", "8", "--acq-raw-samples", "8"],
-    "hybrid75": ["--use-gradients", "--gradient-steps", "75"],
-    "hybrid100": ["--use-gradients", "--gradient-steps", "100"],
     # High-leverage gradient subset: keep gradients on only N points, so the
-    # augmented GP stays ~n + N*d. Unlike hybrid, gradients stay live in the active
+    # augmented GP stays ~n + N*d. Gradients stay live in the active
     # region. At window 75, three arms DISENTANGLE the selection criterion --
     # recency (search frontier) vs near-best (incumbent basin) vs both -- and
     # gwin150 adds the window-size axis (2x) at the best-performing criterion's
@@ -225,7 +221,7 @@ def analyze(args):
     print(f"\nwrote {out_csv}")
     print(
         "Read: an arm wins if reliability ~= base AND speedup > 1. acq* = constant "
-        "speedup; hybrid* should help more at high d (cheaper posterior)."
+        "speedup; gwin* should help more at high d (smaller gradient GP)."
     )
 
 
@@ -312,7 +308,7 @@ def main():
     )
     sub = p.add_subparsers(dest="command", required=True)
 
-    r = sub.add_parser("run", help="Run the acquisition/hybrid arm sweep")
+    r = sub.add_parser("run", help="Run the acquisition arm sweep")
     sc.add_run_args(r, list(CONFIGS))  # provides --input (the manifest .smi), --output, etc.
     r.add_argument(
         "--arms", default=None, help=f"comma-subset of arms (default all: {','.join(CONFIGS)})"
