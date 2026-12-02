@@ -120,6 +120,15 @@ def save_run_parameters(out_dir: Path, args_dict: dict) -> None:
         json.dump(args_dict, fp, default=str)
 
 
+def write_run_result(out_dir: Path, result: dict) -> None:
+    """Write the run summary to ``out_dir/result.json`` (see solver._write_run_result)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / "result.json").open("w", encoding="utf-8") as fp:
+        json.dump(result, fp, indent=2, sort_keys=True)
+        fp.write("\n")
+
+
 def save_structure(out_dir: Path, atoms: Atoms, filename: str, comment: str = "") -> None:
     """Save an atomic structure to an XYZ file.
 

@@ -7,6 +7,7 @@ Runs multiple seeds for each molecule in a CSV file and collects results.
 
 import argparse
 import csv
+import json
 import re
 import subprocess
 import sys
@@ -85,6 +86,44 @@ def parse_log_output(log_text: str) -> dict:
     return results
 
 
+def read_run_result(log_text: str) -> dict | None:
+    """Load the run's ``result.json``, located via the CLI's final "Done" log line.
+
+    Returns None for runs that predate result.json, or that did not finish.
+    Relative output directories resolve against the current directory, which is
+    where the subprocess ran.
+    """
+    match = re.search(r"Done\. Files are stored in (.+)$", log_text, re.MULTILINE)
+    if not match:
+        return None
+    path = Path(match.group(1).strip()) / "result.json"
+    if not path.is_file():
+        return None
+    with path.open(encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+def parse_run_output(log_text: str) -> dict:
+    """Run metrics in :func:`parse_log_output`'s format, preferring ``result.json``.
+
+    ``result.json`` is exact and independent of log wording; the log scrape is the
+    fallback for runs that predate it.
+    """
+    results = parse_log_output(log_text)
+    run = read_run_result(log_text)
+    if run is None:
+        return results
+    results.update(
+        num_dihedrals=run["n_dihedrals"],
+        best_step=run["best_step"],
+        low_step=run["low_step"],
+        good_step=run["good_step"],
+        e_e0_constrained=run["e_e0_constrained_eV"],
+        e_e0_unconstrained=run["e_e0_final_eV"],
+    )
+    return results
+
+
 def run_single(
     smiles: str,
     name: str,
@@ -125,7 +164,7 @@ def run_single(
     # Combine stdout and stderr since logging might go to either
     log_text = result.stdout + "\n" + result.stderr
 
-    return parse_log_output(log_text), result.returncode == 0, log_text
+    return parse_run_output(log_text), result.returncode == 0, log_text
 
 
 def build_header(seeds: list[int]) -> list[str]:

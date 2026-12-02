@@ -20,9 +20,11 @@ category and graph-crossover moves, and the --ensemble finish. Budgets are small
 so the panel finishes in minutes on GFN-FF. It checks coverage of code paths,
 not search quality.
 
-Wall-clock fields (``structures.csv:time``, ``cert.csv:wall_s`` and ``t_*``) are
-excluded from the comparison; ``run_params.json`` is reported but not enforced,
-because removing or renaming a flag changes it legitimately.
+Wall-clock fields (``structures.csv:time``, ``cert.csv:wall_s`` and ``t_*``,
+``result.json:wall_s``) are excluded from the comparison. An output file that
+only the current tree has is reported as a note, not a failure, and so are
+``run_params.json`` changes, because removing or renaming a flag changes it
+legitimately.
 """
 
 from __future__ import annotations
@@ -140,8 +142,10 @@ def _compare_run(a: Path, b: Path) -> list[str]:
     problems = []
     files_a = {p.name for p in a.iterdir()} - {"stdout.txt", "runtime.log"}
     files_b = {p.name for p in b.iterdir()} - {"stdout.txt", "runtime.log"}
-    for missing in sorted(files_a ^ files_b):
-        problems.append(f"only in {'baseline' if missing in files_a else 'current'}: {missing}")
+    for missing in sorted(files_a - files_b):
+        problems.append(f"only in baseline: {missing}")
+    for added in sorted(files_b - files_a):  # a new output is not a regression
+        print(f"    note {a.name}: new output {added}")
     for fname in sorted(files_a & files_b):
         fa, fb = a / fname, b / fname
         if fname == "run_params.json":
@@ -153,6 +157,13 @@ def _compare_run(a: Path, b: Path) -> list[str]:
             )
             if changed:
                 print(f"    note {a.name}: run_params keys changed: {changed}")
+        elif fname == "result.json":
+            ja, jb = json.loads(fa.read_text()), json.loads(fb.read_text())
+            ja.pop("wall_s", None)
+            jb.pop("wall_s", None)
+            if ja != jb:
+                keys = sorted(k for k in ja.keys() | jb.keys() if ja.get(k) != jb.get(k))
+                problems.append(f"result.json: differs in {keys}")
         elif fname.endswith(".csv"):
             ra, rb = _csv_rows(fa), _csv_rows(fb)
             if ra != rb:

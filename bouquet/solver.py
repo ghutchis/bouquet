@@ -49,6 +49,7 @@ from bouquet.config import (
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
     ROTAMER_POLISH_MIN_GAIN_KCAL,
+    RUN_RESULT_SCHEMA,
     RunOptions,
 )
 from bouquet.io import (
@@ -57,6 +58,7 @@ from bouquet.io import (
     create_structure_logger,
     initialize_structure_log,
     save_structure,
+    write_run_result,
 )
 from bouquet.priors import DihedralPriorModule
 from bouquet.setup import (
@@ -171,6 +173,9 @@ class OptimizationState:
     n_bond_breaks: int = 0
     n_bond_forms: int = 0
     n_collective_clash_rejects: int = 0
+    # E-E0 (eV) of the final constrained relaxation, for result.json; None until the
+    # single-best finish runs it (the ensemble finish usually does not).
+    e_e0_constrained: float | None = None
     # Steric-clash feasibility test restricting the acquisition domain to the
     # clash-free region (None searches the full torsion box). See bouquet.clash.
     clash_feasibility: Callable | None = None
@@ -1137,6 +1142,91 @@ def _run_optimization_loop(
         )
 
 
+def _write_run_result(
+    out_dir: Path | None,
+    state: OptimizationState | None,
+    *,
+    n_dihedrals: int,
+    start_energy: float,
+    e_e0_final: float,
+    ensemble: list | None,
+    t_start: float,
+) -> None:
+    """Write ``out_dir/result.json``: the run's outcome in machine-readable form.
+
+    Benchmark harnesses read this instead of scraping ``runtime.log``. Energies are
+    in eV; ``e_e0_*`` are relative to the relaxed start structure. ``state`` is None
+    on the zero-rotor path, which has no search to report.
+    """
+    if out_dir is None:
+        return
+    result: dict = {
+        "schema": RUN_RESULT_SCHEMA,
+        "n_dihedrals": n_dihedrals,
+        "start_energy_eV": float(start_energy),
+        "final_energy_eV": float(start_energy + e_e0_final),
+        "e_e0_final_eV": float(e_e0_final),
+        "e_e0_constrained_eV": None,
+        "ensemble_size": len(ensemble) if ensemble is not None else None,
+        "n_calls": 1,
+        "init_steps": 0,
+        "best_step": None,
+        "low_step": None,
+        "good_step": None,
+        "moves": {"lowmode": 0, "category": 0, "graph_crossover": 0},
+        "rejections": {
+            "bond_formed": 0,
+            "bond_broken": 0,
+            "collective_clash": 0,
+            "clash_screened": 0,
+            "clash_rejected": 0,
+        },
+        "wall_s": time.perf_counter() - t_start,
+    }
+    if state is not None:
+        clash = state.clash_feasibility
+        result.update(
+            e_e0_constrained_eV=(
+                float(state.e_e0_constrained) if state.e_e0_constrained is not None else None
+            ),
+            n_calls=len(state.observed_energies),
+            init_steps=state.init_steps,
+            **_search_milestones(state),
+            moves={
+                "lowmode": state.lowmode_count,
+                "category": state.category_count,
+                "graph_crossover": state.gc_count,
+            },
+            rejections={
+                "bond_formed": state.n_bond_forms,
+                "bond_broken": state.n_bond_breaks,
+                "collective_clash": state.n_collective_clash_rejects,
+                "clash_screened": clash.n_screened if clash is not None else 0,
+                "clash_rejected": clash.n_rejected if clash is not None else 0,
+            },
+        )
+    write_run_result(out_dir, result)
+
+
+def _search_milestones(state: OptimizationState) -> dict[str, int | None]:
+    """BO-step milestones of the search, as reported in the run log and result.json.
+
+    ``best_step`` is the 1-based BO step of the last best-so-far improvement.
+    ``low_step`` / ``good_step`` are when the search first came within 10 / 1
+    kcal/mol of the best observed energy, counted in BO steps (negative or zero
+    when an initial guess already got there); None if never.
+    """
+    energies = state.observed_energies
+    delta = (energies - energies.min()).abs()
+    near = torch.nonzero(delta < KCAL_TO_EV * 10.0, as_tuple=False)
+    good = torch.nonzero(delta < KCAL_TO_EV, as_tuple=False)
+    return {
+        "best_step": state.best_step + 1,
+        "low_step": near[0].item() - state.init_steps if near.numel() else None,
+        "good_step": good[0].item() - state.init_steps if good.numel() else None,
+    }
+
+
 def _perform_final_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
@@ -1159,18 +1249,12 @@ def _perform_final_relaxation(
     best_idx = state.observed_energies.argmin().item()
     best_coords = state.observed_coords[best_idx].cpu().numpy()
 
-    logger.info(f"Best energy found on step {state.best_step + 1}")
-
-    # Report when the search first entered the best basin (within 10 kcal/mol of the
-    # best energy) and first reached it (within 1 kcal/mol). Step numbers are offset
-    # by init_steps so they count BO steps rather than initial guesses.
-    delta = (state.observed_energies - state.observed_energies[best_idx]).abs()
-    near = torch.nonzero(delta < KCAL_TO_EV * 10.0, as_tuple=False)
-    good = torch.nonzero(delta < KCAL_TO_EV, as_tuple=False)
-    if near.numel():
-        logger.info(f"Found low energy on step {near[0].item() - state.init_steps}")
-    if good.numel():
-        logger.info(f"Found first good energy on step {good[0].item() - state.init_steps}")
+    milestones = _search_milestones(state)
+    logger.info(f"Best energy found on step {milestones['best_step']}")
+    if milestones["low_step"] is not None:
+        logger.info(f"Found low energy on step {milestones['low_step']}")
+    if milestones["good_step"] is not None:
+        logger.info(f"Found first good energy on step {milestones['good_step']}")
 
     # Seed from the actual best observation (aligned with best_idx/best_coords),
     # which may come from the initial point, a seeded conformer, a random guess,
@@ -1301,9 +1385,10 @@ def _perform_final_relaxation(
     report_constrained = (
         constrained_energy if constrained_energy < RELAX_FAILURE_ENERGY_EV else best_energy
     )
+    state.e_e0_constrained = report_constrained - state.start_energy
     logger.info(
         f"Performed final relaxation with dihedral constraints. "
-        f"E: {report_constrained}. E-E0: {report_constrained - state.start_energy}"
+        f"E: {report_constrained}. E-E0: {state.e_e0_constrained}"
     )
     logger.info(
         f"Performed final relaxation without dihedral constraints. "
@@ -1470,6 +1555,7 @@ def run_optimization(
     """
     # RunOptions.__post_init__ has already validated the gradient-windowing knobs.
     opts = opts if opts is not None else RunOptions()
+    t_start = time.perf_counter()
 
     n_dihedrals = len(dihedrals)
 
@@ -1488,6 +1574,7 @@ def run_optimization(
             except Exception:
                 energy = RELAX_FAILURE_ENERGY_EV
         logger.info(f"Energy (no rotatable dihedrals): {energy}")
+        start_energy = energy
         # Ring-pucker seeds are the ONLY conformational diversity a zero-rotor
         # molecule has: the BO loop turns rotors and there are none, so the seed
         # full geometries (distinct ring puckers from ETKDG / --conformer-file) are
@@ -1528,7 +1615,18 @@ def run_optimization(
             append_xyz_frame(geom_log_path, best_atoms, "n_calls=1 e_e0_eV=0.000000 kind=final")
         if return_ensemble:
             # Singleton fallback when no seeds were supplied (or all seeds failed).
-            return best_atoms, ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
+            ensemble = ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
+        _write_run_result(
+            out_dir,
+            None,
+            n_dihedrals=0,
+            start_energy=start_energy,
+            e_e0_final=energy - start_energy,
+            ensemble=ensemble if return_ensemble else None,
+            t_start=t_start,
+        )
+        if return_ensemble:
+            return best_atoms, ensemble
         return best_atoms
 
     # Resolve the "auto"/None search knobs now that the dihedral count is known
@@ -1759,6 +1857,15 @@ def run_optimization(
         else:
             best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
         _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
+        _write_run_result(
+            out_dir,
+            state,
+            n_dihedrals=n_dihedrals,
+            start_energy=state.start_energy,
+            e_e0_final=best_e_e0,
+            ensemble=ensemble,
+            t_start=t_start,
+        )
         return best_atoms, ensemble
 
     # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish, and
@@ -1773,4 +1880,13 @@ def run_optimization(
             best_atoms, best_e_e0, state, dihedrals, calc, relaxCalc
         )
     _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
+    _write_run_result(
+        out_dir,
+        state,
+        n_dihedrals=n_dihedrals,
+        start_energy=state.start_energy,
+        e_e0_final=best_e_e0,
+        ensemble=None,
+        t_start=t_start,
+    )
     return best_atoms

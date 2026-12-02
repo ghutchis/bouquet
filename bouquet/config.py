@@ -68,6 +68,10 @@ def auto_total_budget(num_dihedrals: int) -> int:
 # replay can pick/calibrate beta without re-running. See solver._compute_certificate.
 DEFAULT_CERTIFICATE_BETAS = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
 
+# Version of the out_dir/result.json run summary (solver._write_run_result). Bump
+# when a field is renamed or removed so readers can tell old files apart.
+RUN_RESULT_SCHEMA = 1
+
 
 def format_certificate_betas(betas: tuple) -> str:
     """Serialize a certificate beta grid to the comma-separated CLI form."""

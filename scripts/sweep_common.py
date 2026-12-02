@@ -44,7 +44,7 @@ from pathlib import Path
 
 # Reuse the log parser from batch.py (same directory).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from batch import parse_log_output  # noqa: E402
+from batch import parse_run_output  # noqa: E402
 
 from bouquet.calculator import CalculatorFactory  # noqa: E402
 
@@ -284,7 +284,7 @@ def run_one(
         cmd += ["--optimizer", optimizer_method]
 
     proc, returncode = subprocess_run(cmd, timeout=timeout, env=env)
-    parsed = parse_log_output(proc)
+    parsed = parse_run_output(proc)
     # Mirror batch.py: a trial only counts as successful when the process exited
     # cleanly AND a best step was parsed from the log.
     ok = returncode == 0 and parsed["best_step"] is not None
