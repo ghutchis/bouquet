@@ -35,7 +35,7 @@ from ase.calculators.calculator import Calculator
 from botorch.models import SingleTaskGP
 from botorch.models.transforms.outcome import Standardize
 
-from bouquet.assess import _reset_calculators, relax_structure
+from bouquet.assess import _reset_calculators, is_failed_rel, relax_structure
 from bouquet.config import (
     ENSEMBLE_BASIN_DEG,
     ENSEMBLE_BOUNDARY_HI_KCAL,
@@ -305,7 +305,7 @@ def tight_optimize_and_weight(
         bonds_before = geometry_bond_set(a)  # connectivity before unconstrained opt
         energy, a = relax_structure(a, calc, relaxCalc, steps=None)
         rel = energy - start_energy
-        if rel >= FAILURE_ENERGY_EV:  # relative cutoff, as in candidate selection
+        if is_failed_rel(rel):  # relative cutoff, as in candidate selection
             _reset_calculators(calc, relaxCalc)
             continue
         # A tight, unconstrained opt that formed/broke a bond is a different species,
@@ -439,7 +439,7 @@ def _expand_ensemble_with_rotamers(
                 n_tried += 1
                 energy, rel_a = relax_structure(trial, calc, relaxCalc, steps=None)
                 rel = energy - state.start_energy
-                if not np.isfinite(rel) or rel >= FAILURE_ENERGY_EV:
+                if is_failed_rel(rel):
                     n_rejected += 1
                     _reset_calculators(calc, relaxCalc)
                     continue
@@ -725,7 +725,7 @@ def _perform_ensemble_exploration(
         # known basin -- a coarse in-search analog of the final RMSD dedup.
         e_min = state.observed_energies.min().item()
         is_new = False
-        if rel < FAILURE_ENERGY_EV and rel <= e_min + delta_eV:
+        if not is_failed_rel(rel) and rel <= e_min + delta_eV:
             c = torch.as_tensor(coords_deg, dtype=dtype, device=device)
             if minima_deg.shape[0] == 0 or (
                 float(_periodic_min_dist(c, minima_deg, periods_deg=periods_t))

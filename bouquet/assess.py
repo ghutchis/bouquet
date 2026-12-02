@@ -32,6 +32,7 @@ from bouquet.clash import DegenerateDihedralError, TorsionGeometry
 from bouquet.config import (
     DEFAULT_FMAX,
     DEFAULT_RELAXATION_STEPS,
+    FAILURE_ENERGY_EV,
     RELAX_FAILURE_ENERGY_EV,
     TIGHT_FMAX,
     TIGHT_MAX_STEPS,
@@ -40,6 +41,18 @@ from bouquet.gradients import compute_torsion_gradient
 from bouquet.topology import DihedralInfo
 
 logger = logging.getLogger(__name__)
+
+
+def is_failed(energy: float) -> bool:
+    """True for a failed evaluation: the ``RELAX_FAILURE_ENERGY_EV`` sentinel (or
+    above) or a non-finite energy. Use on absolute energies (eV)."""
+    return not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV
+
+
+def is_failed_rel(rel_energy: float) -> bool:
+    """True for a failed evaluation expressed relative to the start structure:
+    at or above ``FAILURE_ENERGY_EV``, or non-finite."""
+    return not np.isfinite(rel_energy) or rel_energy >= FAILURE_ENERGY_EV
 
 
 def evaluate_energy(
@@ -108,7 +121,7 @@ def evaluate_energy(
         _reset_calculators(guard_calc)
         energy = RELAX_FAILURE_ENERGY_EV
 
-    if not relax or energy >= RELAX_FAILURE_ENERGY_EV:
+    if not relax or is_failed(energy):
         # too high energy, just return
         return energy, atoms
 
@@ -232,7 +245,7 @@ def evaluate_energy_with_gradient(
         angles, atoms, dihedrals, calc, relaxCalc, relax=relax, steps=steps
     )
 
-    if energy >= RELAX_FAILURE_ENERGY_EV:
+    if is_failed(energy):
         gradient = np.full(len(dihedrals), np.nan, dtype=float)
         return energy, relaxed, gradient
 

@@ -31,6 +31,7 @@ from bouquet.assess import (
     _reset_calculators,
     evaluate_energy,
     evaluate_energy_with_gradient,
+    is_failed,
     relax_structure,
 )
 from bouquet.clash import build_feasibility
@@ -1228,7 +1229,7 @@ def _perform_final_relaxation(
     # stepping onto a higher-energy surface while still returning a finite energy
     # below RELAX_FAILURE_ENERGY_EV). Reverting BEFORE releasing constraints lets
     # the unconstrained relaxation start from the clean best observed geometry.
-    if not np.isfinite(constrained_energy) or constrained_energy >= RELAX_FAILURE_ENERGY_EV:
+    if is_failed(constrained_energy):
         revert_reason = (
             "Final constrained relaxation failed (calculator error, e.g. SCF "
             "non-convergence); seeding unconstrained relaxation from best observed."
@@ -1273,7 +1274,7 @@ def _perform_final_relaxation(
     # evaluate (SCF non-convergence -> sentinel failure energy) or regressed to a
     # higher finite energy than the geometry it started from, revert to the
     # lower-energy constrained/observed geometry.
-    if not np.isfinite(best_energy) or best_energy >= RELAX_FAILURE_ENERGY_EV:
+    if is_failed(best_energy):
         logger.warning(
             "Final unconstrained relaxation failed (calculator error, e.g. SCF "
             "non-convergence); reverting to the constrained/observed best."
@@ -1299,8 +1300,8 @@ def _perform_final_relaxation(
     # catches BROKEN bonds, vs the START structure, and only when requested); a
     # formed-bond species is never a valid conformer answer, so this is unconditional.
     if (
-        best_energy < RELAX_FAILURE_ENERGY_EV
-        and constrained_energy < RELAX_FAILURE_ENERGY_EV
+        not is_failed(best_energy)
+        and not is_failed(constrained_energy)
         and geometry_bond_set(best_atoms) != geometry_bond_set(constrained_atoms)
     ):
         logger.warning(
@@ -1316,7 +1317,7 @@ def _perform_final_relaxation(
     if (
         state.check_bond_breaks
         and state.required_bonds is not None
-        and constrained_energy < RELAX_FAILURE_ENERGY_EV
+        and not is_failed(constrained_energy)
         and bonds_broken(best_atoms, state.required_bonds)
     ):
         logger.warning(
@@ -1337,9 +1338,7 @@ def _perform_final_relaxation(
     # values the sweep log-parser scrapes are always trustworthy and never the sentinel
     # failure energy. If the constrained final relax itself failed, report the reverted
     # best in its place rather than the sentinel.
-    report_constrained = (
-        constrained_energy if constrained_energy < RELAX_FAILURE_ENERGY_EV else best_energy
-    )
+    report_constrained = best_energy if is_failed(constrained_energy) else constrained_energy
     state.e_e0_constrained = report_constrained - state.start_energy
     logger.info(
         f"Performed final relaxation with dihedral constraints. "
@@ -1409,7 +1408,7 @@ def _rotamer_polish(
                 continue
             n_tried += 1
             energy, rel = relax_structure(trial, calc, relaxCalc, None)
-            if not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV:
+            if is_failed(energy):
                 n_rejected += 1
                 _reset_calculators(calc, relaxCalc)
                 continue

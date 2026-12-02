@@ -176,3 +176,17 @@ def test_reference_optimize_stamps_molecular_charge():
     _, energy = reference._optimize(atoms, calc)
     assert energy == pytest.approx(1.0), "the +1 charge must reach the calculator"
     assert atoms.get_initial_charges().sum() == 0, "caller's Atoms must not be mutated"
+
+
+def test_failure_predicates_reject_non_finite():
+    """A calculator that returns NaN/inf without raising is a failure, not a
+    success that slips under the sentinel comparison."""
+    import math
+
+    from bouquet.assess import is_failed, is_failed_rel
+    from bouquet.config import FAILURE_ENERGY_EV, RELAX_FAILURE_ENERGY_EV
+
+    for bad in (math.nan, math.inf, -math.inf):
+        assert is_failed(bad) and is_failed_rel(bad)
+    assert is_failed(RELAX_FAILURE_ENERGY_EV) and not is_failed(-250.0)
+    assert is_failed_rel(FAILURE_ENERGY_EV) and not is_failed_rel(0.5)

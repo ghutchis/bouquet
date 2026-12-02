@@ -31,7 +31,7 @@ import torch
 from ase import Atoms
 from ase.calculators.calculator import Calculator
 
-from bouquet.assess import _reset_calculators, evaluate_energy, relax_structure
+from bouquet.assess import _reset_calculators, evaluate_energy, is_failed, relax_structure
 from bouquet.config import (
     DEFAULT_CLASH_RATIO,
     DEFAULT_RING_DEDUP_RMSD,
@@ -97,15 +97,10 @@ def _collective_kick_relax(
         relax=True,
         steps=_LOWMODE_CONSTRAINED_STEPS,
     )
-    if _relax_failed(constrained_energy):
+    if is_failed(constrained_energy):
         return RELAX_FAILURE_ENERGY_EV, atoms
     atoms.set_constraint()
     return relax_structure(atoms, calc, relaxCalc, _LOWMODE_FREE_STEPS)
-
-
-def _relax_failed(energy: float) -> bool:
-    """True for a calculator failure: the sentinel energy or a non-finite value."""
-    return not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV
 
 
 def _collective_clash_reject(
@@ -164,7 +159,7 @@ def _collective_result(
     on the BO path. A rejected geometry also resets the calculators, since it may
     have left a broken SCF solution that would corrupt every later evaluation.
     """
-    if _relax_failed(energy):
+    if is_failed(energy):
         # Failed relaxation: reset the calculators (the guard does so on the
         # sentinel) and fall back to BO without committing the failed geometry.
         _species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relaxCalc)
@@ -192,14 +187,14 @@ def _species_guard(
     that path only (the normal path keeps the wavefunction restart and its speedup).
     """
     rejected = False
-    if state.required_bonds is not None and energy < RELAX_FAILURE_ENERGY_EV:
+    if state.required_bonds is not None and not is_failed(energy):
         if state.check_bond_forms and bonds_formed(atoms, state.required_bonds):
             state.n_bond_forms += 1
             rejected = True
         elif state.check_bond_breaks and bonds_broken(atoms, state.required_bonds):
             state.n_bond_breaks += 1
             rejected = True
-    if rejected or energy >= RELAX_FAILURE_ENERGY_EV:
+    if rejected or is_failed(energy):
         _reset_calculators(*(c for c in calcs if c is not None))
     return rejected
 
@@ -760,7 +755,7 @@ def _evaluate_ring_grafts(
 
     for k, graft in enumerate(grafts):
         energy, relaxed = relax_structure(graft.copy(), calc, relaxCalc, steps=None)
-        if _relax_failed(energy):
+        if is_failed(energy):
             _reset_calculators(calc, relaxCalc)
             continue
         reason = validate(relaxed)

@@ -48,6 +48,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from bouquet.config import FAILURE_ENERGY_EV
 from bouquet.config import KCAL_TO_EV as _KCAL_TO_EV
 
 
@@ -129,7 +130,7 @@ class LowEnergySubspace:
         energies_eV = np.asarray(energies_eV, dtype=float)
         finite = np.isfinite(energies_eV)
         # Guard against the ~1000 eV failure sentinel poisoning the selection.
-        finite &= energies_eV < 100.0
+        finite &= energies_eV < FAILURE_ENERGY_EV
         coords_deg, energies_eV = coords_deg[finite], energies_eV[finite]
         grads = None
         if gradients is not None:
