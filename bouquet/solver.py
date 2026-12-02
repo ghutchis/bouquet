@@ -46,6 +46,7 @@ from bouquet.config import (
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
+    ROTAMER_POLISH_MIN_GAIN_KCAL,
     RunOptions,
 )
 from bouquet.io import (
@@ -84,8 +85,11 @@ from bouquet.solver_moves import (
     build_graph_cuts,
     build_ring_graft_candidates,
     make_graft_validator,
+    rotamer_flip_moves,
+    rotamer_flip_start,
 )
 from bouquet.solver_ensemble import (
+    _expand_ensemble_with_rotamers,
     _build_selection_gp,
     _fit_selection_gp_valid,
     _initial_basins,
@@ -1284,6 +1288,92 @@ def _perform_final_relaxation(
     return best_atoms, best_energy - state.start_energy
 
 
+def _rotamer_polish(
+    best_atoms: Atoms,
+    best_e_e0: float,
+    state: OptimizationState,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relaxCalc: Calculator,
+    max_passes: int = 2,
+) -> tuple[Atoms, float]:
+    """Greedy one-rotor-at-a-time rotamer polish of the final structure.
+
+    The BO search ranks points by CONSTRAINED energy, and the final relaxation only
+    releases the single best one. When releasing the constraints reorders two
+    rotamers of one polar group (CHO, OH, CH2OH, amide), every seed can end in the
+    same wrong rotamer 0.5-2 kcal/mol above the global minimum. For each rotor this
+    tries +120/+180/+240 degrees (skipping offsets that are symmetry-equivalent to
+    the current angle), tight-relaxes unconstrained, and keeps the first lower
+    structure. Passes repeat (up to ``max_passes``) only while something improved.
+
+    Candidates that change connectivity in ANY way (formed or broken bond vs the
+    incoming structure) are discarded: a rotor flip can swing a reactive group
+    into contact, e.g. a nitrile cyclizing onto an aromatic ring, which xTB places
+    several kcal/mol below the real conformers.
+
+    Cost: at most ``max_passes * 3 * d`` tight relaxations (fewer for symmetric
+    rotors), negligible next to the BO budget.
+
+    Returns:
+        (best Atoms, its energy relative to state.start_energy)
+    """
+    if not dihedrals or max_passes < 1:
+        return best_atoms, best_e_e0
+
+    ref_bonds = geometry_bond_set(best_atoms)
+    best_energy = state.start_energy + best_e_e0
+    initial = best_energy
+    min_gain = ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV
+    n_tried = n_rejected = n_accepted = 0
+    moves = rotamer_flip_moves(dihedrals)
+
+    for _ in range(max_passes):
+        improved = False
+        done_rotor = -1
+        for k, offset in moves:
+            if k == done_rotor:
+                continue  # already improved this rotor; move on from the new structure
+            trial = rotamer_flip_start(best_atoms, dihedrals, k, offset)
+            if trial is None:
+                continue
+            n_tried += 1
+            energy, rel = relax_structure(trial, calc, relaxCalc, None)
+            if not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV:
+                n_rejected += 1
+                continue
+            if geometry_bond_set(rel) != ref_bonds:
+                n_rejected += 1
+                logger.info(
+                    f"Rotamer polish: rotor {k} {offset:+.0f} deg changed "
+                    f"connectivity; discarding."
+                )
+                continue
+            if energy < best_energy - min_gain:
+                logger.info(
+                    f"Rotamer polish: rotor {k} {offset:+.0f} deg lowered the energy "
+                    f"by {(best_energy - energy) / KCAL_TO_EV:.2f} kcal/mol."
+                )
+                best_energy, best_atoms = float(energy), rel
+                n_accepted += 1
+                improved = True
+                done_rotor = k
+                if state.add_entry is not None:
+                    coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
+                    state.add_entry(coords, best_atoms, best_energy)
+        if not improved:
+            break
+
+    best_e_e0 = best_energy - state.start_energy
+    logger.info(
+        f"Rotamer polish: {n_tried} candidate(s), {n_rejected} rejected, "
+        f"{n_accepted} accepted; total gain "
+        f"{(initial - best_energy) / KCAL_TO_EV:.2f} kcal/mol. "
+        f"E: {best_energy}. E-E0: {best_e_e0}"
+    )
+    return best_atoms, best_e_e0
+
+
 def run_optimization(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],
@@ -1620,6 +1710,12 @@ def run_optimization(
                 make_graft_validator(mol, state.start_atoms) if ring_grafts else None
             ),
         )
+        # Rotamer polish, ensemble flavour: rotor-flip minima of the lowest members
+        # join the ensemble (and can replace its minimum).
+        if ensemble and opts.rotamer_polish:
+            ensemble = _expand_ensemble_with_rotamers(
+                ensemble, state, dihedrals, calc, relaxCalc
+            )
         if ensemble:
             best_atoms, best_e_e0, _weight = ensemble[0]
         else:
@@ -1627,11 +1723,16 @@ def run_optimization(
         _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
         return best_atoms, ensemble
 
-    # Final relaxation, optional post-BO alternate-ring grafts, and return best
+    # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish, and
+    # return best
     best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
     if ring_grafts:
         best_atoms, best_e_e0 = _evaluate_ring_grafts(
             ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relaxCalc
+        )
+    if opts.rotamer_polish:
+        best_atoms, best_e_e0 = _rotamer_polish(
+            best_atoms, best_e_e0, state, dihedrals, calc, relaxCalc
         )
     _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
     return best_atoms

@@ -141,3 +141,37 @@ def test_reference_optimize_resets_after_failure():
     assert calc.n_failures == 1
     assert calc.n_resets >= 1, "_optimize must reset a calculator that threw"
     assert not calc.poisoned, "the next pool member must not inherit the bad SCF guess"
+
+
+class _ChargeEchoCalculator(Calculator):
+    """Energy = total initial charge on the Atoms (zero forces), so a test can see
+    which charge the calculator actually received -- xtb reads it off the Atoms."""
+
+    implemented_properties = ["energy", "forces"]
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        self.results["energy"] = float(self.atoms.get_initial_charges().sum())
+        self.results["forces"] = np.zeros((len(self.atoms), 3))
+
+
+def test_reference_optimize_stamps_molecular_charge():
+    """scripts/reference.py::_optimize must evaluate charged molecules AT their charge.
+
+    Geometries come from .xyz trails and CREST files, which carry no charges, and xtb
+    takes the charge from the Atoms rather than the calculator constructor. Without the
+    stamp every net-charged molecule was scored on the neutral surface (m036_d02's cation
+    landed ~10 eV away from the energies bouquet itself reported).
+    """
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import reference
+
+    atoms = Atoms("H3", positions=[[0, 0, 0], [0, 0, 0.9], [0.8, 0, 0.45]])  # H3+
+    calc = _ChargeEchoCalculator()
+    calc._bouquet_charge = 1
+
+    _, energy = reference._optimize(atoms, calc)
+    assert energy == pytest.approx(1.0), "the +1 charge must reach the calculator"
+    assert atoms.get_initial_charges().sum() == 0, "caller's Atoms must not be mutated"

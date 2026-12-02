@@ -37,6 +37,7 @@ from bouquet.config import (
     FAILURE_ENERGY_EV,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
+    ROTAMER_POLISH_OFFSETS_DEG,
 )
 from bouquet.setup import (
     DihedralInfo,
@@ -789,3 +790,46 @@ def _evaluate_ring_grafts(
             f"graft(s); BO ring conformer remained lowest."
         )
     return best_atoms, best_e_e0
+
+
+# --------------------------------------------------------------------------- #
+# Rotamer flips (post-relaxation polish, single-best and ensemble modes)
+# --------------------------------------------------------------------------- #
+def rotamer_flip_moves(dihedrals: list[DihedralInfo]) -> list[tuple[int, float]]:
+    """Eligible ``(rotor index, offset_deg)`` pairs for the rotamer polish.
+
+    Each rotor gets the offsets in ``ROTAMER_POLISH_OFFSETS_DEG`` except those
+    equivalent to the current angle under its own symmetry (180 for a phenyl).
+    C3-or-higher tops (CF3, tBu, NH3+) are skipped entirely: they have a single
+    distinct staggered rotamer, so every offset maps onto itself or onto an
+    eclipsed point that relaxes straight back.
+    """
+    moves = []
+    for k, di in enumerate(dihedrals):
+        if di.symmetry_order >= 3:
+            continue
+        period = di.period_deg
+        for offset in ROTAMER_POLISH_OFFSETS_DEG:
+            r = offset % period
+            if min(r, period - r) >= 1.0:
+                moves.append((k, offset))
+    return moves
+
+
+def rotamer_flip_start(
+    atoms: Atoms, dihedrals: list[DihedralInfo], k: int, offset: float
+) -> Atoms | None:
+    """Unconstrained copy of ``atoms`` with rotor ``k`` turned by ``offset`` degrees
+    (its rotating group moved rigidly), or None if a dihedral is degenerate."""
+    from bouquet.clash import DegenerateDihedralError, TorsionGeometry
+
+    trial = atoms.copy()
+    trial.set_constraint()
+    try:
+        # ASE raises ZeroDivisionError measuring a collinear (undefined) torsion.
+        angles = np.array([d.get_angle(trial) for d in dihedrals])
+        angles[k] += offset
+        trial.positions[:] = TorsionGeometry(trial, dihedrals).build(angles)
+    except (ZeroDivisionError, DegenerateDihedralError):
+        return None
+    return trial
