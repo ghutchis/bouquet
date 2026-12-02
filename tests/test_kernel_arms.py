@@ -83,7 +83,7 @@ class TestGradientKernelArms:
         for arm in GRAD_KERNEL_ARMS:
             gp = GradientEnhancedPeriodicGP(X, Y, G, period=1.0, kernel_arm=arm)
             gp.fit(steps=10)
-            assert torch.isfinite(gp.posterior(torch.rand(4, d)).mean).all(), arm
+            assert torch.isfinite(gp.posterior(torch.rand(4, 1, d)).mean).all(), arm
 
     def test_ard_gives_the_gradient_kernel_per_torsion_lengthscales(self):
         n, d = 12, 4

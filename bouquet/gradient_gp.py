@@ -224,6 +224,17 @@ class GradientEnhancedPeriodicGP(Model):
         posterior_transform=None,
         **kwargs,
     ) -> GPyTorchPosterior:
+        # Only the marginal value variance is computed (see below), which is the
+        # exact posterior for q = 1 but would silently drop the joint covariance of a
+        # q > 1 batch. Every caller (analytic acquisition, certificate, ensemble
+        # pools) evaluates (..., 1, d); refuse anything else rather than mislead.
+        if X.dim() < 2 or X.shape[-2] != 1:
+            raise NotImplementedError(
+                "GradientEnhancedPeriodicGP.posterior supports q = 1 only; pass X "
+                f"shaped (..., 1, d), got {tuple(X.shape)}."
+            )
+        if output_indices is not None:
+            raise NotImplementedError("GradientEnhancedPeriodicGP has a single output.")
         if self._L is None or self._alpha is None:
             self._condition()
         d = self._d
