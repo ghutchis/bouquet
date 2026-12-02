@@ -1,0 +1,204 @@
+#!/usr/bin/env python
+"""Fixed-seed reproducibility panel for refactors.
+
+A refactor that is meant to be behavior-preserving must reproduce the panel
+bit-for-bit. Every panel run uses a fixed seed, so any change to the search path
+(an RNG draw moved, a comparison edge flipped, a default that drifted) shows up
+as a byte difference in the outputs.
+
+    # 1. freeze outputs from the reference commit
+    python scripts/repro_panel.py run repro_panel/baseline
+    # 2. after the change
+    python scripts/repro_panel.py run repro_panel/current
+    python scripts/repro_panel.py compare repro_panel/baseline repro_panel/current
+
+The panel covers d = 0, 2, 3, 5, 8 and 12 plus a flexible-ring molecule (ring
+grafts), each in two arms. The "value" arm runs the defaults: value-only GP and
+the single-best finish (final relaxation, ring grafts, rotamer polish). The
+"full" arm turns on gradients, uni- and bivariate priors, forced low-mode,
+category and graph-crossover moves, and the --ensemble finish. Budgets are small,
+so the panel finishes in minutes on GFN-FF. It checks coverage of code paths,
+not search quality.
+
+Wall-clock fields (``structures.csv:time``, ``cert.csv:wall_s`` and ``t_*``) are
+excluded from the comparison; ``run_params.json`` is reported but not enforced,
+because removing or renaming a flag changes it legitimately.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+PANEL = [
+    # (name, smiles); dihedral counts are from the stop-benchmark set.
+    ("m000_d00", "O=C1CCCCC1"),
+    ("m027_d02", "S1(=O)(=O)O[C@@H](C2CCCCC2)C[C@H](N1)C=C"),
+    ("m072_d03", "Brc1ccc(CN2CCN(C3CCCCCC3)CC2)cc1"),
+    # flexible ring with alternate puckers -> post-BO ring grafting (tests/test_ring_grafting.py)
+    ("flexring", "O[C@@H]1CCCC[C@H]1CCC(=O)Nc1ccccc1"),
+    ("m109_d05", "COc1ccc(cc1O[C@H]2C[C@@H]3CC[C@H]2C3)C4CNC(=O)NC4"),
+    ("m199_d08", "Cc1cc2c(cc1Cl)[C@H](NC(=O)C(=O)NC[C@@H]1CCN(c3ccccc3)C1)CO2"),
+    ("m297_d12", "CC(=O)OCC(=O)N1CC[C@H](C)[C@H](NC(=O)[C@@H](C)OC2CCCC2)C1"),
+]
+
+COMMON = [
+    "--method",
+    "gfnff",
+    "--seed",
+    "1",
+    "--num-steps",
+    "30",
+]
+ARMS = {
+    "value": [],
+    "full": [
+        "--ensemble",
+        "--ensemble-steps",
+        "8",
+        "--use-gradients",
+        "--priors",
+        "--lowmode-prob",
+        "0.3",
+        "--lowmode-warmup",
+        "10",
+        "--category-prob",  # hidden flag; auto only fires at d > 14 with repeats
+        "0.3",
+        "--category-warmup",
+        "10",
+        "--gc-every",
+        "5",
+    ],
+}
+BIVARIATE_ENV = "BOUQUET_PANEL_BIVARIATE"  # optional bivariate prior JSON for "full"
+
+# Columns that carry wall-clock time and so differ run to run.
+_TIMING_COLS = {"time", "wall_s"}
+
+_PINNED_ENV = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
+
+
+def _run_one(out_root: Path, name: str, smiles: str, arm: str) -> tuple[str, int]:
+    out = out_root / f"{name}_{arm}"
+    out.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        sys.executable,
+        "-m",
+        "bouquet.cli",
+        "--smiles",
+        smiles,
+        "--name",
+        name,
+        "--out-dir",
+        str(out),
+        "--certificate-log",
+        str(out / "cert.csv"),
+        *COMMON,
+        *ARMS[arm],
+    ]
+    biv = os.environ.get(BIVARIATE_ENV)
+    if arm == "full" and biv:
+        cmd += ["--bivariate-priors", biv]
+    env = {**os.environ, **_PINNED_ENV}
+    with (out / "stdout.txt").open("w") as fp:
+        rc = subprocess.run(cmd, stdout=fp, stderr=subprocess.STDOUT, env=env).returncode
+    return f"{name}_{arm}", rc
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    out_root = Path(args.out_dir)
+    jobs = [
+        (n, s, a)
+        for n, s in PANEL
+        for a in ARMS
+        if (not args.only or n in args.only) and (not args.arms or a in args.arms)
+    ]
+    failed = 0
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        for key, rc in pool.map(lambda j: _run_one(out_root, *j), jobs):
+            print(f"{'ok  ' if rc == 0 else 'FAIL'} {key} (rc={rc})", flush=True)
+            failed += rc != 0
+    return 1 if failed else 0
+
+
+def _is_timing(col: str) -> bool:
+    return col in _TIMING_COLS or col.startswith("t_")
+
+
+def _csv_rows(path: Path) -> list[dict]:
+    with path.open(newline="") as fp:
+        return [{k: v for k, v in row.items() if not _is_timing(k)} for row in csv.DictReader(fp)]
+
+
+def _compare_run(a: Path, b: Path) -> list[str]:
+    problems = []
+    files_a = {p.name for p in a.iterdir()} - {"stdout.txt", "runtime.log"}
+    files_b = {p.name for p in b.iterdir()} - {"stdout.txt", "runtime.log"}
+    for missing in sorted(files_a ^ files_b):
+        problems.append(f"only in {'baseline' if missing in files_a else 'current'}: {missing}")
+    for fname in sorted(files_a & files_b):
+        fa, fb = a / fname, b / fname
+        if fname == "run_params.json":
+            pa, pb = json.loads(fa.read_text()), json.loads(fb.read_text())
+            changed = sorted(
+                k
+                for k in pa.keys() | pb.keys()
+                if k not in ("out_dir", "certificate_log") and pa.get(k) != pb.get(k)
+            )
+            if changed:
+                print(f"    note {a.name}: run_params keys changed: {changed}")
+        elif fname.endswith(".csv"):
+            ra, rb = _csv_rows(fa), _csv_rows(fb)
+            if ra != rb:
+                first = next(
+                    (i for i, (x, y) in enumerate(zip(ra, rb)) if x != y), min(len(ra), len(rb))
+                )
+                problems.append(
+                    f"{fname}: differs (rows {len(ra)} vs {len(rb)}, first diff row {first})"
+                )
+        elif fa.read_bytes() != fb.read_bytes():
+            problems.append(f"{fname}: bytes differ")
+    return problems
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    base, cur = Path(args.baseline), Path(args.current)
+    n_bad = 0
+    for run in sorted(p for p in base.iterdir() if p.is_dir()):
+        other = cur / run.name
+        if not other.is_dir():
+            print(f"MISSING {run.name}")
+            n_bad += 1
+            continue
+        problems = _compare_run(run, other)
+        print(f"{'same' if not problems else 'DIFF'} {run.name}")
+        for p in problems:
+            print(f"    {p}")
+        n_bad += bool(problems)
+    print(f"\n{n_bad} run(s) differ" if n_bad else "\npanel bit-identical")
+    return 1 if n_bad else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_run = sub.add_parser("run", help="run the panel into OUT_DIR")
+    p_run.add_argument("out_dir")
+    p_run.add_argument("--workers", type=int, default=4)
+    p_run.add_argument("--only", nargs="*", help="restrict to these molecule names")
+    p_run.add_argument("--arms", nargs="*", choices=list(ARMS), help="restrict to these arms")
+    p_cmp = sub.add_parser("compare", help="compare two panel output trees")
+    p_cmp.add_argument("baseline")
+    p_cmp.add_argument("current")
+    args = parser.parse_args()
+    return cmd_run(args) if args.cmd == "run" else cmd_compare(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
