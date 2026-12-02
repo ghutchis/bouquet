@@ -22,7 +22,7 @@ def _run(smiles: str, out_dir, **kwargs):
         dihs,
         n_steps=4,
         calc=calc,
-        relaxCalc=calc,
+        relax_calc=calc,
         init_steps=2,
         out_dir=out_dir,
         relax=True,

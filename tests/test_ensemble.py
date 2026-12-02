@@ -248,7 +248,7 @@ class TestEnsembleIntegration:
             dihedrals,
             n_steps=4,
             calc=gfnff_calc,
-            relaxCalc=gfnff_calc,
+            relax_calc=gfnff_calc,
             init_steps=3,
             out_dir=None,
             relax=True,

@@ -795,7 +795,7 @@ def main(argv=None):
         apply_charge_spin(cand, config.charge, config.multiplicity)
 
     # Energy calculator, built early so we can score the initial-structure
-    # candidates with the run's energy method (relaxCalc is built later, just
+    # candidates with the run's energy method (relax_calc is built later, just
     # before the BO loop, since scoring needs single-point energies only).
     calc = CalculatorFactory.from_config(config, for_optimizer=False, mol=mol)
 
@@ -956,7 +956,7 @@ def main(argv=None):
 
     # Optimizer calculator for the BO relaxations (the energy calc was built
     # earlier to score the initial-structure candidates).
-    relaxCalc = CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
+    relax_calc = CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
 
     # Full geometries whose RING PUCKERS should be able to enter the ensemble: the
     # BO loop turns rotatable bonds only, so every evaluated point inherits the start
@@ -973,7 +973,7 @@ def main(argv=None):
         dihedrals,
         num_steps,
         calc,
-        relaxCalc,
+        relax_calc,
         init_steps,
         out_dir,
         relax=config.relax,

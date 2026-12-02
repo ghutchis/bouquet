@@ -237,7 +237,7 @@ class TestExplorationIntegration:
             dihedrals,
             n_steps=n_steps,
             calc=gfnff_calc,
-            relaxCalc=gfnff_calc,
+            relax_calc=gfnff_calc,
             init_steps=init_steps,
             out_dir=None,
             relax=True,

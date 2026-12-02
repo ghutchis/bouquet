@@ -196,7 +196,7 @@ def _perform_ensemble_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     extra_candidates: list[Atoms] | None = None,
     graft_candidates: list[Atoms] | None = None,
     graft_validator: Callable[[Atoms], str | None] | None = None,
@@ -253,7 +253,7 @@ def _perform_ensemble_relaxation(
     return tight_optimize_and_weight(
         to_optimize,
         calc,
-        relaxCalc,
+        relax_calc,
         state.start_energy,
         dihedrals=dihedrals,
         add_entry=state.add_entry,
@@ -264,7 +264,7 @@ def _perform_ensemble_relaxation(
 def tight_optimize_and_weight(
     to_optimize: list[Atoms],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     start_energy: float,
     dihedrals: list[DihedralInfo] | None = None,
     add_entry=None,
@@ -291,10 +291,10 @@ def tight_optimize_and_weight(
         a = atoms.copy()
         a.set_constraint()  # remove any dihedral constraints
         bonds_before = geometry_bond_set(a)  # connectivity before unconstrained opt
-        energy, a = relax_structure(a, calc, relaxCalc, steps=None)
+        energy, a = relax_structure(a, calc, relax_calc, steps=None)
         rel = energy - start_energy
         if is_failed_rel(rel):  # relative cutoff, as in candidate selection
-            reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relax_calc)
             continue
         # A tight, unconstrained opt that formed/broke a bond is a different species,
         # not a conformer of the input candidate -- discard it (cf. the final-relax
@@ -304,13 +304,13 @@ def tight_optimize_and_weight(
                 f"Tight opt {k + 1}/{len(to_optimize)}: connectivity changed "
                 f"(formed/broke a bond); discarding."
             )
-            reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relax_calc)
             continue
         if validate is not None:
             reason = validate(k, a)
             if reason is not None:
                 logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: {reason}; discarding.")
-                reset_calculators(calc, relaxCalc)
+                reset_calculators(calc, relax_calc)
                 continue
         optimized.append((a, rel))
         if add_entry is not None:
@@ -383,7 +383,7 @@ def _expand_ensemble_with_rotamers(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     max_members: int = ROTAMER_POLISH_ENSEMBLE_MEMBERS,
     max_rounds: int = 2,
 ) -> list[tuple[Atoms, float, float]]:
@@ -425,15 +425,15 @@ def _expand_ensemble_with_rotamers(
                 if trial is None:
                     continue
                 n_tried += 1
-                energy, rel_a = relax_structure(trial, calc, relaxCalc, steps=None)
+                energy, rel_a = relax_structure(trial, calc, relax_calc, steps=None)
                 rel = energy - state.start_energy
                 if is_failed_rel(rel):
                     n_rejected += 1
-                    reset_calculators(calc, relaxCalc)
+                    reset_calculators(calc, relax_calc)
                     continue
                 if geometry_bond_set(rel_a) != ref_bonds:
                     n_rejected += 1
-                    reset_calculators(calc, relaxCalc)
+                    reset_calculators(calc, relax_calc)
                     logger.info(
                         f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg changed "
                         f"connectivity; discarding."
@@ -623,7 +623,7 @@ def _perform_ensemble_exploration(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool,
     opts: RunOptions,
     seed: int = 0,
@@ -698,7 +698,7 @@ def _perform_ensemble_exploration(
             break
 
         energy, atoms, gradient = _evaluate_point(
-            state, coords_deg, dihedrals, calc, relaxCalc, relax
+            state, coords_deg, dihedrals, calc, relax_calc, relax
         )
         rel = energy - state.start_energy
         state.record(coords_deg, energy, atoms, gradient)

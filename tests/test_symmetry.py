@@ -441,7 +441,7 @@ class TestDropTrivialHC3Rotors:
             dihs,
             n_steps=5,
             calc=calc,
-            relaxCalc=calc,
+            relax_calc=calc,
             init_steps=2,
             out_dir=None,
             relax=True,

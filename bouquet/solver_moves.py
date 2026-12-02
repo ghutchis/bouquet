@@ -81,7 +81,7 @@ def _collective_kick_relax(
     anchor: Atoms,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
 ) -> tuple[float, Atoms]:
     """Shared collective-move evaluation: set the proposed dihedrals and short CONSTRAINED
     relax (clash cleanup), then release the constraint and relax UNCONSTRAINED to a local
@@ -94,14 +94,14 @@ def _collective_kick_relax(
         anchor,
         dihedrals,
         calc,
-        relaxCalc,
+        relax_calc,
         relax=True,
         steps=_LOWMODE_CONSTRAINED_STEPS,
     )
     if is_failed(constrained_energy):
         return RELAX_FAILURE_ENERGY_EV, atoms
     atoms.set_constraint()
-    return relax_structure(atoms, calc, relaxCalc, _LOWMODE_FREE_STEPS)
+    return relax_structure(atoms, calc, relax_calc, _LOWMODE_FREE_STEPS)
 
 
 def _collective_clash_reject(
@@ -148,7 +148,7 @@ def _collective_result(
     energy: float,
     dihedrals: list[DihedralInfo],
     calc: Calculator | None = None,
-    relaxCalc: Calculator | None = None,
+    relax_calc: Calculator | None = None,
 ) -> tuple[np.ndarray, Atoms, float] | None:
     """Finish a collective move: reject it (return None) if the relaxation failed or
     the UNCONSTRAINED relax changed connectivity, else return (relaxed dihedrals [deg], atoms, energy).
@@ -163,9 +163,9 @@ def _collective_result(
     if is_failed(energy):
         # Failed relaxation: reset the calculators (the guard does so on the
         # sentinel) and fall back to BO without committing the failed geometry.
-        _species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relaxCalc)
+        _species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relax_calc)
         return None
-    if _species_guard(state, atoms, energy, calc, relaxCalc):
+    if _species_guard(state, atoms, energy, calc, relax_calc):
         return None
     new_coords = dihedral_angles(atoms, dihedrals)
     return new_coords, atoms, energy
@@ -204,7 +204,7 @@ def _low_mode_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, Atoms, float] | None:
     """One low-mode / basin-hopping move: kick the incumbent along a soft (position-PCA)
@@ -264,8 +264,8 @@ def _low_mode_move(
 
     if _collective_clash_reject(state, target_deg, anchor, dihedrals):
         return None
-    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relaxCalc)
-    return _collective_result(state, atoms, energy, dihedrals, calc, relaxCalc)
+    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relax_calc)
+    return _collective_result(state, atoms, energy, dihedrals, calc, relax_calc)
 
 
 def _build_category_groups(category_assignments: dict | None, n_dihedrals: int) -> list[list[int]]:
@@ -325,7 +325,7 @@ def _category_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, Atoms, float] | None:
     """One category-tied collective move: choose a per-category value vector (from the
@@ -380,8 +380,8 @@ def _category_move(
         state._cat_Y.append(float(RELAX_FAILURE_ENERGY_EV - state.start_energy))
         return None
 
-    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relaxCalc)
-    result = _collective_result(state, atoms, energy, dihedrals, calc, relaxCalc)
+    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relax_calc)
+    result = _collective_result(state, atoms, energy, dihedrals, calc, relax_calc)
 
     # Record the reduced-space observation (energy relative to the run's start).
     # If the species guard rejected a collapsed geometry, record the failure energy
@@ -739,7 +739,7 @@ def _evaluate_ring_grafts(
     mol,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
 ) -> tuple[Atoms, float]:
     """Tightly relax post-BO ring grafts (stereo + connectivity guarded) and
     return the lowest-energy valid structure between the BO final and grafts.
@@ -755,14 +755,14 @@ def _evaluate_ring_grafts(
     n_valid = 0
 
     for k, graft in enumerate(grafts):
-        energy, relaxed = relax_structure(graft.copy(), calc, relaxCalc, steps=None)
+        energy, relaxed = relax_structure(graft.copy(), calc, relax_calc, steps=None)
         if is_failed(energy):
-            reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relax_calc)
             continue
         reason = validate(relaxed)
         if reason is not None:
             logger.info(f"Ring graft {k + 1}/{len(grafts)}: {reason}; discarding.")
-            reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relax_calc)
             continue
         n_valid += 1
         if energy < best_energy - 1e-6:

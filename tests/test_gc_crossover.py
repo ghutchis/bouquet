@@ -111,7 +111,7 @@ def test_end_to_end_run_optimization_with_gc_and_cli_flag():
         dihs,
         n_steps=6,
         calc=calc,
-        relaxCalc=calc,
+        relax_calc=calc,
         init_steps=6,
         out_dir=None,
         relax=True,
