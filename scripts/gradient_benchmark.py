@@ -29,6 +29,7 @@ import torch
 from bouquet import solver
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.calculator import CalculatorFactory
+from bouquet.config import RunOptions
 from bouquet.structure import get_initial_structure
 from bouquet.topology import detect_dihedrals
 
@@ -69,9 +70,10 @@ def run_bo(smiles, seed, use_gradients, backend):
     dihedrals = detect_dihedrals(mol)
     calc = _make_calc(mol, backend)
     with _silence():
-        state = solver._setup_initial_state(atoms, dihedrals, calc, calc, True, None)
+        state = solver._setup_initial_state(
+            atoms, dihedrals, calc, calc, True, None, RunOptions(use_gradients=use_gradients)
+        )
         state.prior_module = None
-        state.use_gradients = use_gradients
         solver._evaluate_initial_guesses(
             state, dihedrals, calc, calc, True, INIT_STEPS, seed, None, None
         )

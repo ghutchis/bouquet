@@ -36,17 +36,9 @@ from bouquet.assess import (
 )
 from bouquet.clash import build_feasibility
 from bouquet.config import (
-    ACQ_NUM_RESTARTS,
-    ACQ_RAW_SAMPLES,
-    DEFAULT_CERTIFICATE_BETAS,
-    DEFAULT_GC_WARMUP,
-    DEFAULT_PRIOR_DECAY,
     DEFAULT_PRIOR_EXPONENT,
-    DEFAULT_PRIOR_EXPONENT_FLOOR,
     DEFAULT_RELAXATION_STEPS,
     FAILURE_ENERGY_EV,
-    GRADIENT_MATRIX_CAP,
-    GRADIENT_WINDOW_MIN,
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
@@ -54,6 +46,7 @@ from bouquet.config import (
     RUN_RESULT_SCHEMA,
     RunOptions,
 )
+from bouquet.evaluation import GuardStats, evaluate_point
 from bouquet.io import (
     append_xyz_frame,
     create_certificate_logger,
@@ -78,29 +71,32 @@ if TYPE_CHECKING:
 # The GP/acquisition, collective-move, and ensemble machinery split out of this
 # file; the loop/orchestrator below call into them.
 from bouquet.solver_ensemble import (
-    _expand_ensemble_with_rotamers,
-    _perform_ensemble_exploration,
-    _perform_ensemble_relaxation,
+    expand_ensemble_with_rotamers,
+    perform_ensemble_exploration,
+    perform_ensemble_relaxation,
     tight_optimize_and_weight,
 )
 from bouquet.solver_moves import (
-    _build_category_groups,
-    _category_move,
-    _evaluate_ring_grafts,
-    _low_mode_move,
-    _propose_gc_crossover,
-    _species_guard,
+    CategoryState,
+    CrossoverState,
+    LowModeState,
+    build_category_groups,
     build_graph_cuts,
     build_ring_graft_candidates,
+    category_move,
+    evaluate_ring_grafts,
+    low_mode_move,
     make_graft_validator,
+    propose_gc_crossover,
     rotamer_flip_moves,
     rotamer_flip_start,
 )
 from bouquet.surrogate import (
-    _FEASIBLE_MAX_CHUNKS,
-    _select_next_points_botorch,
+    SurrogateSettings,
+    feasible_pool_seed,
     fold_periods,
     periods_deg_array,
+    select_next_point,
 )
 
 logger = logging.getLogger(__name__)
@@ -155,9 +151,7 @@ class OptimizationState:
     required_bonds: set | None = None
     check_bond_forms: bool = True
     check_bond_breaks: bool = False
-    n_bond_breaks: int = 0
-    n_bond_forms: int = 0
-    n_collective_clash_rejects: int = 0
+    guard_stats: GuardStats = field(default_factory=GuardStats)
     # E-E0 (eV) of the final constrained relaxation, for result.json; None until the
     # single-best finish runs it (the ensemble finish usually does not).
     e_e0_constrained: float | None = None
@@ -167,100 +161,27 @@ class OptimizationState:
     add_entry: Callable | None = None
     # Optional per-BO-step stopping-rule certificate logger (see
     # _run_optimization_loop / io.create_certificate_logger). When set, each step
-    # logs mu_min/lb/alpha_max alongside e_eval/e_best/n_calls/wall_s. cert_betas is
-    # the grid of confidence multipliers for the lower-bound term (one lb per beta).
+    # logs mu_min/lb/alpha_max alongside e_eval/e_best/n_calls/wall_s, one lower
+    # bound per beta in opts.cert_betas.
     cert_log: Callable | None = None
-    cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS
-    # Optional geometry-trail path (stopping-rule benchmark): when set, the geometry
-    # at each best-so-far improvement is appended here (plus the final relaxed best),
-    # for the offline RMSD-identity / distinct-conformer analysis. See
-    # _log_improvement_geometry and io.append_xyz_frame.
-    geom_log_path: Path | None = None
-    # When True, evaluations also record dE/dtheta and the acquisition GP uses
-    # the gradient-enhanced surrogate (see GradientEnhancedPeriodicGP).
-    use_gradients: bool = False
-    # Gradient-GP hyperparameter refit schedule (see _run_optimization_loop). Cold
-    # full fits for the first `grad_refit_dense_until` BO steps, then the
-    # hyperparameters are frozen and later steps only re-condition (the "gradfreeze"
-    # schedule); set grad_refit_dense_until=0 for a full fit every step.
-    # `grad_gp_hypers` holds the last cold-fitted hyperparameters (frozen on
-    # condition-only steps).
-    grad_refit_dense_until: int = 20
+    # The run's search/surrogate/move settings. The fields below hold only what is
+    # resolved from them at run time (the "auto" choices) and mutable run state.
+    opts: RunOptions = field(default_factory=RunOptions)
+    # Hyperparameters of the last cold gradient-GP fit, reused (frozen) on the
+    # condition-only steps of the refit schedule (see _run_optimization_loop).
     grad_gp_hypers: dict | None = None
-    # Acquisition-optimizer effort (optimize_acqf); see Configuration.
-    acq_num_restarts: int = ACQ_NUM_RESTARTS
-    acq_raw_samples: int = ACQ_RAW_SAMPLES
-    kernel_arm: str = "product"
-    # High-leverage gradient subset: keep gradients for only this many points
-    # (0 = all). gradient_keep = recent|best|both. See _restrict_gradient_mask.
-    gradient_window: int = 0
-    gradient_matrix_cap: int = GRADIENT_MATRIX_CAP
-    gradient_window_min: int = GRADIENT_WINDOW_MIN
-    gradient_keep: str = "both"
-    # Value-only-GP lengthscale prior: "none" (free fit, historical) or
-    # "dim_scaled" (Hvarfner dimensionality-scaled LogNormal). See
-    # surrogate.make_covar_module.
-    lengthscale_prior: str = "none"
+    # The acquisition GP's settings, fixed for the run (built from opts with the
+    # resolved lengthscale prior and the molecule's symmetry orders).
+    surrogate: SurrogateSettings = field(default_factory=SurrogateSettings)
 
-    # Phase 2.5 low-mode / basin-hopping move. With probability lowmode_prob an eligible
-    # step (>= lowmode_warmup evaluations) is replaced by a committed kick along a soft
-    # mode + UNCONSTRAINED relaxation (see _low_mode_move) -- the move designed for the
-    # curved fold valley. lowmode_kick_deg is the per-dihedral RMS kick amplitude;
-    # lowmode_modes is how many leading soft modes to draw a kick from. lowmode_rng is the
-    # runtime move-type coin / direction RNG, lowmode_count a tally for the end-of-run log.
-    lowmode_prob: float = 0.0
-    lowmode_warmup: int = 100
-    lowmode_kick_deg: float = 60.0
-    lowmode_modes: int = 4
-    # Kick-direction source: "pca" (data-derived position-PCA; the default and benchmark
-    # winner) or "enm" (data-independent elastic-network soft modes; dormant, lost to PCA
-    # -- see bouquet.enm). See _low_mode_move.
-    lowmode_kick_dir: str = "pca"
-    lowmode_rng: np.random.Generator | None = None
-    lowmode_count: int = 0
+    # Collective moves and crossover: resolved settings, RNGs and tallies.
+    lowmode: LowModeState = field(default_factory=LowModeState)
+    category: CategoryState = field(default_factory=CategoryState)
+    crossover: CrossoverState = field(default_factory=CrossoverState)
 
-    # Phase 3 category-tied collective move (chemistry-defined REMBO). With probability
-    # category_prob an eligible step is replaced by a low-dimensional move over
-    # *per-SMARTS-category* dihedral values: every dihedral sharing a prior category is
-    # set to one shared value (a chemistry-defined embedding, available from step 0 --
-    # unlike the low-mode move's data-derived PCA, which needs an accumulated elite set).
-    # The reduced (n_group-dim) point is chosen by a periodic GP + LogEI over a dedicated
-    # buffer of past reduced points, then broadcast and constrained + UNCONSTRAINED relaxed
-    # (same clash-cleanup-then-release schedule as the low-mode move). See _category_move.
-    #   category_groups   -- the tied-index partition (list of index lists), built at setup
-    #                        from the prior's univariate assignments; each dihedral is in
-    #                        exactly one group (a real category, or its own singleton).
-    #   category_warmup   -- gate on the *outer* buffer size (need an incumbent to anchor).
-    #   category_min_moves-- how many prior-seeded reduced points to collect before the
-    #                        reduced-space GP is fit (below this, sample z from the prior).
-    #   _cat_Z / _cat_Y   -- the reduced-space BO buffer (per-category values in degrees,
-    #                        relative eV), grown one row per category move.
-    category_prob: float = 0.0
-    category_warmup: int = 20
-    category_min_moves: int = 6
-    category_groups: list | None = None
-    category_rng: np.random.Generator | None = None
-    category_count: int = 0
-    _cat_Z: list = field(default_factory=list)
-    _cat_Y: list = field(default_factory=list)
-
-    # Graph-aware genetic subtree crossover (Phase 3): every gc_every BO steps
-    # (starting at step >= gc_warmup), proposes an MMFF-screened novel clash-free
-    # subtree cross of top distinct basins and evaluates it on the same BO surface.
-    gc_every: int = 0
-    gc_warmup: int = DEFAULT_GC_WARMUP
-    gc_cuts: list | None = None
-    gc_mol: object | None = None
-    gc_geom: object | None = None
-    gc_rng: np.random.Generator | None = None
-    gc_count: int = 0
-    gc_best_count: int = 0
-
-    # PiBO fields
+    # PiBO: the prior and its current (decaying) exponent.
     prior_module: DihedralPriorModule | None = None
     prior_exponent: float = DEFAULT_PRIOR_EXPONENT
-    prior_decay: float = DEFAULT_PRIOR_DECAY
-    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
     # Exact per-dihedral rotational symmetry orders (m_j in {1, 2, 3, 6});
     # each dihedral j has irreducible period 360 / m_j degrees.
     symmetry_orders: tuple[int, ...] | None = None
@@ -300,6 +221,26 @@ class OptimizationState:
     def observed_gradients(self) -> torch.Tensor | None:
         """Observed dE/dtheta (n_observations, n_dihedrals), or None if unrecorded."""
         return None if self._grads_buf is None else self._grads_buf[: self._n]
+
+    @property
+    def use_gradients(self) -> bool:
+        """Whether evaluations record dE/dtheta for the gradient-enhanced GP."""
+        return self.opts.use_gradients
+
+    @property
+    def best_index(self) -> int:
+        """Index of the lowest-energy observation."""
+        return int(self.observed_energies.argmin().item())
+
+    @property
+    def best_energy(self) -> float:
+        """Lowest observed relative energy (eV)."""
+        return self.observed_energies.min().item()
+
+    @property
+    def incumbent_atoms(self) -> Atoms:
+        """Structure of the lowest-energy observation."""
+        return self.observed_atoms[self.best_index]
 
     def reserve(self, additional: int) -> None:
         """Ensure room for ``additional`` more observations without reallocating.
@@ -392,55 +333,6 @@ class OptimizationState:
         self._n = i + 1
         self.observed_atoms.append(atoms.copy())
 
-    def apply_run_options(
-        self,
-        opts: RunOptions,
-        *,
-        lengthscale_prior: str,
-        lowmode_prob: float,
-        category_prob: float,
-        category_groups: list | None,
-        seed: int,
-    ) -> None:
-        """Copy the resolved search/surrogate/move knobs from ``opts`` onto self.
-
-        The three ``auto``-resolved values (``lengthscale_prior``, ``lowmode_prob``,
-        ``category_prob``) are passed in already resolved (see the ``RunOptions.
-        resolve_*`` methods); every other field is a straight copy. Also seeds the
-        two collective-move RNGs when their move is enabled. Prior (PiBO) settings
-        are set by the caller since ``prior_module`` is not a ``RunOptions`` field.
-        """
-        self.grad_refit_dense_until = opts.grad_refit_dense_until
-        self.acq_num_restarts = opts.acq_num_restarts
-        self.acq_raw_samples = opts.acq_raw_samples
-        self.kernel_arm = opts.kernel_arm
-        self.gradient_window = opts.gradient_window
-        self.gradient_matrix_cap = opts.gradient_matrix_cap
-        self.gradient_window_min = opts.gradient_window_min
-        self.gradient_keep = opts.gradient_keep
-        self.lengthscale_prior = lengthscale_prior
-
-        # Phase 2.5 low-mode move. Its coin/direction RNG is offset from the global
-        # seed so it doesn't co-vary with the torch/numpy streams but stays
-        # reproducible (paired comparisons across arms at a fixed seed).
-        self.lowmode_prob = lowmode_prob
-        self.lowmode_warmup = opts.lowmode_warmup
-        self.lowmode_kick_deg = opts.lowmode_kick_deg
-        self.lowmode_modes = opts.lowmode_modes
-        self.lowmode_kick_dir = opts.lowmode_kick_dir
-        if lowmode_prob > 0:
-            self.lowmode_rng = np.random.default_rng(seed + 99991)
-
-        # Phase 3 category-tied move. Its RNG is a distinct offset stream (move coin
-        # + prior-seeded warmup draws). category_groups is the SMARTS partition built
-        # by the caller; only stored when the move is actually enabled.
-        self.category_prob = category_prob
-        self.category_warmup = opts.category_warmup
-        self.category_min_moves = opts.category_min_moves
-        if category_prob > 0:
-            self.category_groups = category_groups
-            self.category_rng = np.random.default_rng(seed + 88883)
-
 
 def _setup_initial_state(
     atoms: Atoms,
@@ -449,8 +341,7 @@ def _setup_initial_state(
     relax_calc: Calculator,
     relax: bool,
     out_dir: Path | None,
-    use_gradients: bool = False,
-    structure_log_path: Path | None = None,
+    opts: RunOptions | None = None,
 ) -> OptimizationState:
     """Perform initial relaxation, evaluate starting point, and set up logging.
 
@@ -461,12 +352,15 @@ def _setup_initial_state(
         relax_calc: Calculator used for geometry relaxation
         relax: Whether to relax non-dihedral degrees of freedom
         out_dir: Output path for logging information
-        use_gradients: If True, also record dE/dtheta at the starting point so it
+        opts: The run's settings (default ``RunOptions()``). With
+            ``opts.use_gradients`` the start also records dE/dtheta, so it
             contributes a gradient observation like every other point.
 
     Returns:
         OptimizationState with initial values
     """
+    opts = opts if opts is not None else RunOptions()
+    use_gradients = opts.use_gradients
     if relax:
         logger.info("Initial relaxation")
         _, init_atoms = relax_structure(atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS)
@@ -495,12 +389,13 @@ def _setup_initial_state(
     # Set up logging if an output directory (or an explicit structure-log path,
     # used by the kernel benchmarks to collect every trial's trail) is provided.
     add_entry = None
-    if out_dir is not None or structure_log_path is not None:
-        log_path, ens_path = initialize_structure_log(out_dir, structure_log_path)
+    if out_dir is not None or opts.structure_log_path is not None:
+        log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
         add_entry = create_structure_logger(log_path, ens_path, start_energy)
         add_entry(start_coords, start_atoms, start_energy)
 
     device = _get_device()
+    symmetry_orders = tuple(d.symmetry_order for d in dihedrals)
     state = OptimizationState(
         start_atoms=start_atoms,
         start_coords=start_coords,
@@ -513,10 +408,15 @@ def _setup_initial_state(
         initial_gradients=torch.tensor(
             np.asarray([start_gradient]), dtype=torch.float64, device=device
         ),
-        use_gradients=use_gradients,
+        opts=opts,
         device=device,
         add_entry=add_entry,
-        symmetry_orders=tuple(d.symmetry_order for d in dihedrals),
+        symmetry_orders=symmetry_orders,
+        surrogate=SurrogateSettings.from_run_options(
+            opts,
+            lengthscale_prior=opts.resolve_lengthscale_prior(len(dihedrals)),
+            symmetry_orders=symmetry_orders,
+        ),
     )
     # Keep observed_atoms aligned with the initial [0.0] observation.
     state.observed_atoms.append(start_atoms.copy())
@@ -636,41 +536,6 @@ def plan_initial_points(
     if not points:
         return np.empty((0, n_dihedrals))
     return np.array(points)
-
-
-def _evaluate_point(
-    state: OptimizationState,
-    guess: np.ndarray,
-    dihedrals: list[DihedralInfo],
-    calc: Calculator,
-    relax_calc: Calculator,
-    relax: bool,
-) -> tuple[float, Atoms, np.ndarray | None]:
-    """Evaluate a dihedral guess, optionally also returning dE/dtheta.
-
-    When ``state.use_gradients`` is set this projects the calculator's forces
-    onto the torsion coordinates (eV/rad); otherwise the gradient is ``None``.
-    """
-    if state.use_gradients:
-        energy, cur_atoms, gradient = evaluate_energy_with_gradient(
-            guess, state.start_atoms, dihedrals, calc, relax_calc, relax
-        )
-    else:
-        energy, cur_atoms = evaluate_energy(
-            guess, state.start_atoms, dihedrals, calc, relax_calc, relax
-        )
-        gradient = None
-    # Species guard: a relaxed geometry that changed connectivity is a different
-    # species, not a conformer; give it a failure energy so it can never be picked
-    # as best (and drop its gradient so it doesn't bias the GP). Without this a
-    # collapsed geometry reports a hugely negative energy, becomes the incumbent,
-    # and the search never leaves it. The guard also resets the calculators on a
-    # rejected or failed evaluation. A failed evaluation (including a NaN or -inf
-    # energy) is stored as the finite failure sentinel so it never reaches the GP.
-    if _species_guard(state, cur_atoms, energy, calc, relax_calc) or is_failed(energy):
-        energy = RELAX_FAILURE_ENERGY_EV
-        gradient = None
-    return energy, cur_atoms, gradient
 
 
 # Perturbation widths tried, in order, when resampling clashed initial guesses.
@@ -807,7 +672,7 @@ def _evaluate_initial_guesses(
     # it is the most likely source of a badly clashed geometry, and evaluating one
     # can leave the calculator in a broken state that corrupts the whole run (see
     # reset_calculators). Conformer guesses are screened too: only their TORSIONS
-    # transfer -- _evaluate_point rebuilds every guess on state.start_atoms -- so a
+    # transfer -- evaluate_point rebuilds every guess on state.start_atoms -- so a
     # vetted conformer can still clash once its angles land on the start geometry.
     # User-provided seeds are never replaced by random draws; a clashed one is
     # dropped.
@@ -827,7 +692,7 @@ def _evaluate_initial_guesses(
     state.reserve(len(guesses))  # size the buffers once for this phase's appends
     logger.info(f"Evaluating {state.init_steps} initial guesses ({label}s)")
     for i, guess in enumerate(guesses):
-        energy, cur_atoms, gradient = _evaluate_point(
+        energy, cur_atoms, gradient = evaluate_point(
             state, guess, dihedrals, calc, relax_calc, relax
         )
         rel_energy = energy - state.start_energy
@@ -842,25 +707,22 @@ def _grad_gp_refit_decision(
     use_gradients: bool,
     dense_until: int,
     grad_gp_hypers: dict | None,
-) -> tuple[dict | None, dict | None]:
+) -> tuple[dict | None, bool]:
     """Decide the gradient-GP fit mode for one BO step.
 
-    Returns ``(frozen_hypers, hyper_out)`` for ``_select_next_points_botorch``:
+    Returns ``(frozen_hypers, capture_hypers)`` for :func:`select_next_point`:
     - ``frozen_hypers`` is None on a cold fit (optimize fresh hyperparameters) or
       the stored hyperparameters on a condition-only update (reuse them, no Adam).
-    - ``hyper_out`` is a fresh dict to capture the fitted hyperparameters, but only
-      when a cold fit runs under the freeze schedule (so a later step can freeze on
-      them); otherwise None.
+    - ``capture_hypers`` asks for the fitted hyperparameters back, only when a cold
+      fit runs under the freeze schedule (so a later step can freeze on them).
 
     Steps past the dense phase (``step >= dense_until > 0``) condition on the frozen
     hyperparameters once a cold fit has stored them; every other step cold-fits.
-    See the schedule notes in ``_run_optimization_loop`` and ``_fit_gradient_gp``.
+    See the schedule notes in ``_run_optimization_loop`` and ``fit_gradient_gp``.
     """
     schedule_active = use_gradients and dense_until > 0
     frozen = schedule_active and grad_gp_hypers is not None and step >= dense_until
-    frozen_hypers = grad_gp_hypers if frozen else None
-    hyper_out = {} if schedule_active and not frozen else None
-    return frozen_hypers, hyper_out
+    return (grad_gp_hypers if frozen else None), (schedule_active and not frozen)
 
 
 def _log_improvement_geometry(
@@ -878,14 +740,14 @@ def _log_improvement_geometry(
     the cumulative evaluation count); it defaults to the current observation count.
     Energies are relative eV (the e_e0 convention).
     """
-    if state.geom_log_path is None:
+    if state.opts.geom_log_path is None:
         return
     if n_calls is None:
         n_calls = len(state.observed_energies)
     if e_e0_eV is None:
-        e_e0_eV = state.observed_energies.min().item()
+        e_e0_eV = state.best_energy
     comment = f"n_calls={n_calls} e_e0_eV={e_e0_eV:.6f} kind={kind}"
-    append_xyz_frame(state.geom_log_path, atoms, comment)
+    append_xyz_frame(state.opts.geom_log_path, atoms, comment)
 
 
 def _run_optimization_loop(
@@ -919,13 +781,13 @@ def _run_optimization_loop(
     # `gp_frozen_hypers`). Every fit is cold: warm-starting from the previous
     # hyperparameters drifts them and degrades the search. The opt-out
     # `dense_until=0` refits every step -- the slow full-gradient reference. See
-    # _fit_gradient_gp.
-    dense_until = max(0, state.grad_refit_dense_until)
+    # fit_gradient_gp.
+    dense_until = max(0, state.opts.grad_refit_dense_until)
 
     # Geometry trail (benchmark): snapshot the best after the initial guesses, so a
     # global minimum already found in the init phase is captured before any BO step.
-    if state.geom_log_path is not None and len(state.observed_energies):
-        best_idx = state.observed_energies.argmin().item()
+    if state.opts.geom_log_path is not None and len(state.observed_energies):
+        best_idx = state.best_index
         _log_improvement_geometry(
             state,
             state.observed_atoms[best_idx],
@@ -942,7 +804,7 @@ def _run_optimization_loop(
         # Per-step gradient-GP cost: a cold full fit vs. a condition-only update that
         # reuses the frozen hyperparameters and runs no Adam (see the schedule notes
         # above and _grad_gp_refit_decision).
-        frozen_hypers, hyper_out = _grad_gp_refit_decision(
+        frozen_hypers, capture_hypers = _grad_gp_refit_decision(
             step, state.use_gradients, dense_until, state.grad_gp_hypers
         )
 
@@ -956,34 +818,21 @@ def _run_optimization_loop(
         collective_result = None
         used_gc = False
         t_collective = 0.0
-        if (
-            state.category_prob > 0
-            and len(state.observed_energies) >= state.category_warmup
-            and state.category_rng is not None
-            and state.category_rng.random() < state.category_prob
+        for move, move_state, warmup in (
+            (category_move, state.category, state.opts.category_warmup),
+            (low_mode_move, state.lowmode, state.opts.lowmode_warmup),
         ):
-            _t0 = time.perf_counter()
-            collective_result = _category_move(
-                state, dihedrals, calc, relax_calc, state.category_rng
-            )
-            t_collective += time.perf_counter() - _t0
-            if collective_result is not None:
-                state.category_count += 1
-
-        if (
-            collective_result is None
-            and state.lowmode_prob > 0
-            and len(state.observed_energies) >= state.lowmode_warmup
-            and state.lowmode_rng is not None
-            and state.lowmode_rng.random() < state.lowmode_prob
-        ):
-            _t0 = time.perf_counter()
-            collective_result = _low_mode_move(
-                state, dihedrals, calc, relax_calc, state.lowmode_rng
-            )
-            t_collective += time.perf_counter() - _t0
-            if collective_result is not None:
-                state.lowmode_count += 1
+            if (
+                collective_result is None
+                and move_state.prob > 0  # the move's rng is set whenever prob > 0
+                and len(state.observed_energies) >= warmup
+                and move_state.rng.random() < move_state.prob
+            ):
+                _t0 = time.perf_counter()
+                collective_result = move(state, dihedrals, calc, relax_calc, move_state.rng)
+                t_collective += time.perf_counter() - _t0
+                if collective_result is not None:
+                    move_state.count += 1
 
         if collective_result is not None:
             next_coords, cur_atoms, energy = collective_result
@@ -1004,46 +853,43 @@ def _run_optimization_loop(
             next_coords = None
             cert_out = {} if state.cert_log is not None else None
             _t0 = time.perf_counter()
-            if state.gc_every > 0 and step >= state.gc_warmup and (step % state.gc_every == 0):
-                next_coords = _propose_gc_crossover(state, dihedrals)
+            if (
+                state.crossover.every > 0
+                and step >= state.opts.gc_warmup
+                and step % state.crossover.every == 0
+            ):
+                next_coords = propose_gc_crossover(state, dihedrals)
                 if next_coords is not None:
                     # No GP fit ran on a GC step, so cert_out keeps no posterior
                     # fields; the timings are filled in below as for a BO step.
                     used_gc = True
-                    state.gc_count += 1
+                    state.crossover.count += 1
             if next_coords is None:
                 # Time the two cost centers separately: GP fit/condition + acquisition
                 # optimization (t_select) vs the xTB energy evaluation + relaxation (t_eval).
-                next_coords = _select_next_points_botorch(
+                result = select_next_point(
                     state.observed_coords,
                     state.observed_energies,
+                    state.surrogate,
                     prior_module=state.prior_module,
                     prior_exponent=state.prior_exponent,
-                    prior_exponent_floor=state.prior_exponent_floor,
                     observed_gradients=state.observed_gradients,
                     use_gradients=state.use_gradients,
                     gp_frozen_hypers=frozen_hypers,
-                    gp_hyper_out=hyper_out,
-                    cert_out=cert_out,
-                    cert_betas=state.cert_betas,
-                    acq_num_restarts=state.acq_num_restarts,
-                    acq_raw_samples=state.acq_raw_samples,
-                    gradient_window=state.gradient_window,
-                    gradient_matrix_cap=state.gradient_matrix_cap,
-                    gradient_window_min=state.gradient_window_min,
-                    gradient_keep=state.gradient_keep,
-                    lengthscale_prior=state.lengthscale_prior,
+                    return_hypers=capture_hypers,
+                    return_certificate=cert_out is not None,
                     feasible=state.clash_feasibility,
-                    kernel_arm=state.kernel_arm,
-                    feasible_seed_offset=seed + step * _FEASIBLE_MAX_CHUNKS,
-                    symmetry_orders=state.symmetry_orders,
+                    feasible_seed_offset=feasible_pool_seed(seed, step),
                 )
-                if hyper_out:  # a cold fit; carry its hyperparameters forward to freeze
-                    state.grad_gp_hypers = hyper_out["hypers"]
+                next_coords = result.candidate_deg
+                if result.gp_hypers is not None:  # a cold fit: carry it forward to freeze
+                    state.grad_gp_hypers = result.gp_hypers
+                if result.certificate is not None:
+                    cert_out.update(result.certificate)
             t_select = time.perf_counter() - _t0
 
             _t0 = time.perf_counter()
-            energy, cur_atoms, gradient = _evaluate_point(
+            energy, cur_atoms, gradient = evaluate_point(
                 state, next_coords, dihedrals, calc, relax_calc, relax
             )
             t_eval = time.perf_counter() - _t0
@@ -1059,10 +905,10 @@ def _run_optimization_loop(
             f"Evaluated energy in step {step + 1: >3}/{n_steps}. Energy-E0: {rel_energy:12.6f}"
         )
 
-        if rel_energy < state.observed_energies.min().item():
+        if rel_energy < state.best_energy:
             state.best_step = step
             if used_gc:
-                state.gc_best_count += 1
+                state.crossover.best_count += 1
             if out_dir is not None:
                 save_structure(out_dir, cur_atoms, "current_best.xyz")
             # Geometry trail: this BO point is a new best-so-far. n_calls matches the
@@ -1086,7 +932,7 @@ def _run_optimization_loop(
             state.cert_log(
                 step,
                 rel_energy,
-                state.observed_energies.min().item(),
+                state.best_energy,
                 len(state.observed_energies),
                 time.perf_counter() - loop_start,
                 cert_out,
@@ -1094,24 +940,15 @@ def _run_optimization_loop(
 
         # Decay prior exponent
         if state.prior_module is not None:
-            state.prior_exponent *= state.prior_decay
+            state.prior_exponent *= state.opts.prior_exponent_decay
 
-    if state.lowmode_prob > 0:
-        logger.info(
-            f"Phase 2.5: {state.lowmode_count} low-mode (kick + unconstrained-relax) "
-            f"move(s) of {n_steps} BO steps."
-        )
-    if state.category_prob > 0:
-        n_groups = len(state.category_groups) if state.category_groups else 0
-        logger.info(
-            f"Phase 3: {state.category_count} category-tied move(s) of {n_steps} BO "
-            f"steps over {n_groups} categor(y/ies) for {len(dihedrals)} dihedrals."
-        )
-    if state.gc_every > 0:
-        logger.info(
-            f"Graph-subtree crossover: {state.gc_count} move(s) of {n_steps} BO "
-            f"steps ({state.gc_best_count} set new best)."
-        )
+    for line in (
+        state.lowmode.summary(n_steps),
+        state.category.summary(n_steps, len(dihedrals)),
+        state.crossover.summary(n_steps),
+    ):
+        if line:
+            logger.info(line)
 
 
 def _write_run_result(
@@ -1138,9 +975,12 @@ def _write_run_result(
         start_energy = state.start_energy
     clash = state.clash_feasibility if searched else None
 
-    def count(attr: str) -> int:
-        return getattr(state, attr) if searched else 0
-
+    # The zero-rotor path ran no search: report empty tallies.
+    lowmode, category, crossover, stats = (
+        (state.lowmode, state.category, state.crossover, state.guard_stats)
+        if searched
+        else (LowModeState(), CategoryState(), CrossoverState(), GuardStats())
+    )
     milestones = (
         _search_milestones(state)
         if searched
@@ -1156,17 +996,17 @@ def _write_run_result(
         "e_e0_constrained_eV": None if e_e0_constrained is None else float(e_e0_constrained),
         "ensemble_size": len(ensemble) if ensemble is not None else None,
         "n_calls": len(state.observed_energies) if searched else 1,
-        "init_steps": count("init_steps"),
+        "init_steps": state.init_steps if searched else 0,
         **milestones,
         "moves": {
-            "lowmode": count("lowmode_count"),
-            "category": count("category_count"),
-            "graph_crossover": count("gc_count"),
+            "lowmode": lowmode.count,
+            "category": category.count,
+            "graph_crossover": crossover.count,
         },
         "rejections": {
-            "bond_formed": count("n_bond_forms"),
-            "bond_broken": count("n_bond_breaks"),
-            "collective_clash": count("n_collective_clash_rejects"),
+            "bond_formed": stats.bond_forms,
+            "bond_broken": stats.bond_breaks,
+            "collective_clash": stats.collective_clash_rejects,
             "clash_screened": clash.n_screened if clash is not None else 0,
             "clash_rejected": clash.n_rejected if clash is not None else 0,
         },
@@ -1261,7 +1101,7 @@ def _perform_final_relaxation(
     Returns:
         (Final optimized Atoms structure, its energy relative to state.start_energy)
     """
-    best_idx = state.observed_energies.argmin().item()
+    best_idx = state.best_index
     best_coords = state.observed_coords[best_idx].cpu().numpy()
 
     milestones = _search_milestones(state)
@@ -1513,104 +1353,193 @@ def run_optimization(
         by energy ascending (``best_atoms`` is the lowest-energy ensemble member,
         or the single-best relaxation if the ensemble is empty).
     """
-    # RunOptions.__post_init__ has already validated the gradient-windowing knobs.
     opts = opts if opts is not None else RunOptions()
     t_start = time.perf_counter()
 
-    n_dihedrals = len(dihedrals)
-
-    # No-rotor short-circuit: with zero dihedrals the BO machinery has nothing to
-    # search (SobolEngine requires dim >= 1 and the GP has no features), so relax
-    # once, write the same outputs a normal run would, and return.
-    if n_dihedrals == 0:
-        logger.info("No rotatable dihedrals detected; relaxing once and returning.")
-        if relax:
-            energy, best_atoms = relax_structure(atoms, calc, relax_calc, None)
-        else:
-            best_atoms = atoms.copy()
-            best_atoms.calc = calc
-            try:
-                energy = calc.get_potential_energy(best_atoms)
-            except Exception:
-                energy = RELAX_FAILURE_ENERGY_EV
-        logger.info(f"Energy (no rotatable dihedrals): {energy}")
-        start_energy = energy
-        # Ring-pucker seeds are the ONLY conformational diversity a zero-rotor
-        # molecule has: the BO loop turns rotors and there are none, so the seed
-        # full geometries (distinct ring puckers from ETKDG / --conformer-file) are
-        # the sole source of an ensemble. Tight-optimize/dedup/weight them just as
-        # the normal path does; with no seeds we keep the singleton behavior below.
-        ensemble = None
-        if return_ensemble and ensemble_seed_geometries:
-            ensemble = tight_optimize_and_weight(
-                [best_atoms] + list(ensemble_seed_geometries),
-                calc,
-                relax_calc,
-                start_energy=energy,
-            )
-            if ensemble:
-                # ensemble[0] is the lowest-energy pucker; adopt it as the best.
-                best_atoms, best_e_e0, _weight = ensemble[0]
-                energy = energy + best_e_e0  # absolute energy of the new best
-        # Produce the same artifacts a normal run would. There is a single
-        # (zero-dihedral) structure, so it is both the start and the best: mirror
-        # _setup_initial_state's relaxed.xyz + structure log and the final
-        # current_best.xyz / geometry-trail frame that _perform_final_relaxation's
-        # caller emits.
-        coords = np.zeros(n_dihedrals, dtype=float)
-        if out_dir is not None or opts.structure_log_path is not None:
-            log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
-            # ediff is relative to the relaxed start, so an adopted pucker shows
-            # its gain (energy may have moved to the ensemble minimum above).
-            add_entry = create_structure_logger(log_path, ens_path, start_energy)
-            add_entry(coords, best_atoms, energy)
-        if out_dir is not None:
-            if relax:
-                save_structure(out_dir, best_atoms, "relaxed.xyz")
-            save_structure(out_dir, best_atoms, "current_best.xyz")
-        # Benchmark geometry trail (no-op unless --geom-log is set): one 'final'
-        # frame, matching _log_improvement_geometry(state, best_atoms, "final").
-        if opts.geom_log_path is not None:
-            append_xyz_frame(
-                start_xyz_trail(opts.geom_log_path),
-                best_atoms,
-                f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
-            )
-        if return_ensemble:
-            # Singleton fallback when no seeds were supplied (or all seeds failed).
-            ensemble = ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
-        _write_run_result(
+    # With no rotors the BO machinery has nothing to search (SobolEngine needs
+    # dim >= 1 and the GP has no features).
+    if not dihedrals:
+        return _run_zero_dihedral_optimization(
+            atoms,
+            calc,
+            relax_calc,
             out_dir,
-            None,
-            n_dihedrals=0,
-            start_energy=start_energy,
-            e_e0_final=energy - start_energy,
-            ensemble=ensemble if return_ensemble else None,
+            relax=relax,
+            return_ensemble=return_ensemble,
+            ensemble_seed_geometries=ensemble_seed_geometries,
+            opts=opts,
             t_start=t_start,
         )
-        if return_ensemble:
-            return best_atoms, ensemble
-        return best_atoms
 
+    state = _initialize_run_state(
+        atoms,
+        dihedrals,
+        calc,
+        relax_calc,
+        out_dir,
+        relax=relax,
+        seed=seed,
+        prior_module=prior_module,
+        category_assignments=category_assignments,
+        mol=mol,
+        opts=opts,
+    )
+    _evaluate_initial_guesses(
+        state,
+        dihedrals,
+        calc,
+        relax_calc,
+        relax,
+        init_steps,
+        seed,
+        initial_conformers,
+        initial_dihedrals,
+    )
+    _run_optimization_loop(state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=seed)
+    _log_guard_summary(state)
+
+    best_atoms, best_e_e0, ensemble = _finish_search(
+        state,
+        dihedrals,
+        calc,
+        relax_calc,
+        relax=relax,
+        seed=seed,
+        mol=mol,
+        return_ensemble=return_ensemble,
+        ensemble_seed_geometries=ensemble_seed_geometries,
+    )
+    _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
+    _write_run_result(
+        out_dir,
+        state,
+        n_dihedrals=len(dihedrals),
+        e_e0_final=best_e_e0,
+        ensemble=ensemble,
+        t_start=t_start,
+    )
+    return (best_atoms, ensemble) if return_ensemble else best_atoms
+
+
+def _run_zero_dihedral_optimization(
+    atoms: Atoms,
+    calc: Calculator,
+    relax_calc: Calculator,
+    out_dir: Path | None,
+    *,
+    relax: bool,
+    return_ensemble: bool,
+    ensemble_seed_geometries: list[Atoms] | None,
+    opts: RunOptions,
+    t_start: float,
+) -> Atoms | tuple[Atoms, list[tuple[Atoms, float, float]]]:
+    """The no-rotor run: relax once, write the outputs a normal run would, and
+    return (with the ring-pucker seeds as the only ensemble source)."""
+    logger.info("No rotatable dihedrals detected; relaxing once and returning.")
+    if relax:
+        energy, best_atoms = relax_structure(atoms, calc, relax_calc, None)
+    else:
+        best_atoms = atoms.copy()
+        best_atoms.calc = calc
+        try:
+            energy = calc.get_potential_energy(best_atoms)
+        except Exception:
+            energy = RELAX_FAILURE_ENERGY_EV
+    logger.info(f"Energy (no rotatable dihedrals): {energy}")
+    start_energy = energy
+    # Ring-pucker seeds are the ONLY conformational diversity a zero-rotor
+    # molecule has: the BO loop turns rotors and there are none, so the seed
+    # full geometries (distinct ring puckers from ETKDG / --conformer-file) are
+    # the sole source of an ensemble. Tight-optimize/dedup/weight them just as
+    # the normal path does; with no seeds we keep the singleton behavior below.
+    ensemble = None
+    if return_ensemble and ensemble_seed_geometries:
+        ensemble = tight_optimize_and_weight(
+            [best_atoms] + list(ensemble_seed_geometries),
+            calc,
+            relax_calc,
+            start_energy=energy,
+        )
+        if ensemble:
+            # ensemble[0] is the lowest-energy pucker; adopt it as the best.
+            best_atoms, best_e_e0, _weight = ensemble[0]
+            energy = energy + best_e_e0  # absolute energy of the new best
+    # Produce the same artifacts a normal run would. There is a single
+    # (zero-dihedral) structure, so it is both the start and the best: mirror
+    # _setup_initial_state's relaxed.xyz + structure log and the final
+    # current_best.xyz / geometry-trail frame that _perform_final_relaxation's
+    # caller emits.
+    coords = np.zeros(0, dtype=float)
+    if out_dir is not None or opts.structure_log_path is not None:
+        log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
+        # ediff is relative to the relaxed start, so an adopted pucker shows
+        # its gain (energy may have moved to the ensemble minimum above).
+        add_entry = create_structure_logger(log_path, ens_path, start_energy)
+        add_entry(coords, best_atoms, energy)
+    if out_dir is not None:
+        if relax:
+            save_structure(out_dir, best_atoms, "relaxed.xyz")
+        save_structure(out_dir, best_atoms, "current_best.xyz")
+    # Benchmark geometry trail (no-op unless --geom-log is set): one 'final'
+    # frame, matching _log_improvement_geometry(state, best_atoms, "final").
+    if opts.geom_log_path is not None:
+        append_xyz_frame(
+            start_xyz_trail(opts.geom_log_path),
+            best_atoms,
+            f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
+        )
+    if return_ensemble:
+        # Singleton fallback when no seeds were supplied (or all seeds failed).
+        ensemble = ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
+    _write_run_result(
+        out_dir,
+        None,
+        n_dihedrals=0,
+        start_energy=start_energy,
+        e_e0_final=energy - start_energy,
+        ensemble=ensemble if return_ensemble else None,
+        t_start=t_start,
+    )
+    if return_ensemble:
+        return best_atoms, ensemble
+    return best_atoms
+
+
+def _initialize_run_state(
+    atoms: Atoms,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relax_calc: Calculator,
+    out_dir: Path | None,
+    *,
+    relax: bool,
+    seed: int,
+    prior_module: DihedralPriorModule | None,
+    category_assignments: dict | None,
+    mol: Chem.Mol | None,
+    opts: RunOptions,
+) -> OptimizationState:
+    """Resolve the run's automatic settings, seed the RNGs, evaluate the start
+    structure and attach everything the search loop reads to a new state."""
+    n_dihedrals = len(dihedrals)
     # Resolve the "auto"/None search knobs now that the dihedral count is known
     # (the detailed high-d rules live on the RunOptions.resolve_* methods). The
     # category move also needs the SMARTS-category partition, built once here and
     # reused for both its auto-enable decision and the move itself. Categories come
     # from torlib SMARTS (category_assignments), independent of the fitted priors;
     # legacy callers that pass only a prior_module still work via its assignments.
-    lengthscale_prior = opts.resolve_lengthscale_prior(n_dihedrals)
     lowmode_prob = opts.resolve_lowmode_prob(n_dihedrals, relax=relax)
     if category_assignments is None and prior_module is not None:
         category_assignments = getattr(prior_module, "univariate_assignments", None)
     category_groups = (
-        _build_category_groups(category_assignments, n_dihedrals)
+        build_category_groups(category_assignments, n_dihedrals)
         if category_assignments is not None
         else None
     )
     category_prob = opts.resolve_category_prob(n_dihedrals, category_groups, relax=relax)
 
     # A low-mode move is a kick followed by a constrained + UNCONSTRAINED relaxation
-    # (see _low_mode_move); it is meaningless without relaxation and would silently
+    # (see low_mode_move); it is meaningless without relaxation and would silently
     # relax structures in a run that asked not to. Reject the combination up front.
     if lowmode_prob > 0 and not relax:
         raise ValueError(
@@ -1618,7 +1547,7 @@ def run_optimization(
         )
 
     # A category-tied move broadcasts a per-category value then relaxes (see
-    # _category_move); like the low-mode move it is meaningless without relaxation, and
+    # category_move); like the low-mode move it is meaningless without relaxation, and
     # it needs SMARTS category assignments to know which dihedrals to tie.
     if category_prob > 0:
         if not relax:
@@ -1641,32 +1570,21 @@ def run_optimization(
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    # Setup initial state (relaxation, starting point, logging)
-    state = _setup_initial_state(
-        atoms,
-        dihedrals,
-        calc,
-        relax_calc,
-        relax,
-        out_dir,
-        use_gradients=opts.use_gradients,
-        structure_log_path=opts.structure_log_path,
-    )
-    # Wire the resolved search/surrogate/move knobs onto the state and seed the
-    # collective-move RNGs (see OptimizationState.apply_run_options).
-    state.apply_run_options(
-        opts,
-        lengthscale_prior=lengthscale_prior,
-        lowmode_prob=lowmode_prob,
-        category_prob=category_prob,
-        category_groups=category_groups,
-        seed=seed,
-    )
+    # Relax and evaluate the start, then attach the values resolved from opts. Each
+    # collective move's RNG is a fixed offset from the run seed: reproducible, and
+    # independent of the torch/numpy streams, so arms stay paired at a fixed seed.
+    state = _setup_initial_state(atoms, dihedrals, calc, relax_calc, relax, out_dir, opts)
+    state.lowmode.prob = lowmode_prob
+    if lowmode_prob > 0:
+        state.lowmode.rng = np.random.default_rng(seed + 99991)
+    state.category.prob = category_prob
     if category_prob > 0:
+        state.category.groups = category_groups
+        state.category.rng = np.random.default_rng(seed + 88883)
         logger.info(
-            f"Phase 3 category move enabled: {len(state.category_groups)} categor(y/ies) "
+            f"Phase 3 category move enabled: {len(category_groups)} categor(y/ies) "
             f"for {len(dihedrals)} dihedrals (embedding dim "
-            f"{len(state.category_groups)})."
+            f"{len(category_groups)})."
         )
 
     # Species guard: adopt the (relaxed) start structure's covalent bond set as the
@@ -1709,11 +1627,10 @@ def run_optimization(
     if gc_every > 0:
         gc_cuts = build_graph_cuts(mol, dihedrals)
         if gc_cuts:
-            state.gc_every = gc_every
-            state.gc_warmup = opts.gc_warmup
-            state.gc_cuts = gc_cuts
-            state.gc_mol = mol
-            state.gc_rng = np.random.default_rng(seed + 77773)
+            state.crossover.every = gc_every
+            state.crossover.cuts = gc_cuts
+            state.crossover.mol = mol
+            state.crossover.rng = np.random.default_rng(seed + 77773)
             logger.info(
                 f"Graph-subtree crossover enabled: every {gc_every} BO step(s) "
                 f"(warmup {opts.gc_warmup}, {len(gc_cuts)} graph cut(s))."
@@ -1721,49 +1638,35 @@ def run_optimization(
 
     # Optional per-step stopping-rule certificate log (calibration benchmark).
     if opts.cert_log_path is not None:
-        state.cert_betas = tuple(opts.cert_betas)
-        state.cert_log = create_certificate_logger(opts.cert_log_path, state.cert_betas)
+        state.cert_log = create_certificate_logger(opts.cert_log_path, opts.cert_betas)
 
     # Optional geometry trail (benchmark): start a fresh file; frames are appended
     # at each best-so-far improvement (and the final relaxed best) for the offline
     # RMSD-identity / distinct-conformer analysis.
     if opts.geom_log_path is not None:
-        state.geom_log_path = start_xyz_trail(opts.geom_log_path)
+        start_xyz_trail(opts.geom_log_path)
 
     # Add prior settings to state
     state.prior_module = prior_module
     state.prior_exponent = opts.initial_prior_exponent
-    state.prior_decay = opts.prior_exponent_decay
-    state.prior_exponent_floor = opts.prior_exponent_floor
+    return state
 
-    # Evaluate initial guesses (conformers, prior peaks, or random)
-    _evaluate_initial_guesses(
-        state,
-        dihedrals,
-        calc,
-        relax_calc,
-        relax,
-        init_steps,
-        seed,
-        initial_conformers,
-        initial_dihedrals,
-    )
 
-    # Run Bayesian optimization loop
-    _run_optimization_loop(state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=seed)
-
-    if state.n_bond_forms:
+def _log_guard_summary(state: OptimizationState) -> None:
+    """Log how many evaluations each guard rejected during the search."""
+    stats = state.guard_stats
+    if stats.bond_forms:
         logger.info(
-            f"Species guard: rejected {state.n_bond_forms} evaluation(s) whose "
+            f"Species guard: rejected {stats.bond_forms} evaluation(s) whose "
             f"relaxation formed a new bond (collapsed geometry)."
         )
-    if state.n_bond_breaks:
+    if stats.bond_breaks:
         logger.info(
-            f"--retain-bonds: rejected {state.n_bond_breaks} evaluation(s) that broke a bond."
+            f"--retain-bonds: rejected {stats.bond_breaks} evaluation(s) that broke a bond."
         )
-    if state.n_collective_clash_rejects:
+    if stats.collective_clash_rejects:
         logger.info(
-            f"Clash constraint: rejected {state.n_collective_clash_rejects} collective "
+            f"Clash constraint: rejected {stats.collective_clash_rejects} collective "
             f"move(s) before evaluation."
         )
     if state.clash_feasibility is not None and state.clash_feasibility.n_screened:
@@ -1774,6 +1677,24 @@ def run_optimization(
             f"before any energy evaluation."
         )
 
+
+def _finish_search(
+    state: OptimizationState,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relax_calc: Calculator,
+    *,
+    relax: bool,
+    seed: int,
+    mol: Chem.Mol | None,
+    return_ensemble: bool,
+    ensemble_seed_geometries: list[Atoms] | None,
+) -> tuple[Atoms, float, list[tuple[Atoms, float, float]] | None]:
+    """Turn the search into the run's answer: ring grafts, then either the ensemble
+    (exploration, harvest, rotamer expansion) or the single best structure (final
+    relaxation, grafts, rotamer polish). Returns ``(best_atoms, best_e_e0,
+    ensemble)``; ``ensemble`` is None on the single-best path."""
+    opts = state.opts
     # Post-BO ring-exocyclic grafting: on flexible-ring molecules with alternate
     # ring puckers in `mol`'s conformer pool, graft BO's top exocyclic folds onto
     # alternate rings so single-scaffold BO isn't trapped on a suboptimal ring
@@ -1795,26 +1716,24 @@ def run_optimization(
         # keeps the historical passive-harvest behavior). Enriches `state` with
         # newly discovered basins before the harvest reads it.
         if opts.ensemble_steps != 0:
-            _perform_ensemble_exploration(
-                state, dihedrals, calc, relax_calc, relax, opts, seed=seed
-            )
+            perform_ensemble_exploration(state, dihedrals, calc, relax_calc, relax, opts, seed=seed)
         # Select and tightly optimize the low-energy ensemble. The best member
         # is the lowest-energy conformer; fall back to single-best relaxation if
         # the ensemble comes back empty (e.g. all evaluations failed).
-        ensemble = _perform_ensemble_relaxation(
+        ensemble = perform_ensemble_relaxation(
             state,
             dihedrals,
             calc,
             relax_calc,
             extra_candidates=ensemble_seed_geometries,
             graft_candidates=ring_grafts or None,
-            # Same guard as _evaluate_ring_grafts on the single-best path.
+            # Same guard as evaluate_ring_grafts on the single-best path.
             graft_validator=(make_graft_validator(mol, state.start_atoms) if ring_grafts else None),
         )
         # Rotamer polish, ensemble flavour: rotor-flip minima of the lowest members
         # join the ensemble (and can replace its minimum).
         if ensemble and opts.rotamer_polish:
-            ensemble = _expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, relax_calc)
+            ensemble = expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, relax_calc)
         if ensemble:
             best_atoms, best_e_e0, _weight = ensemble[0]
         else:
@@ -1824,21 +1743,11 @@ def run_optimization(
         ensemble = None
         best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
         if ring_grafts:
-            best_atoms, best_e_e0 = _evaluate_ring_grafts(
+            best_atoms, best_e_e0 = evaluate_ring_grafts(
                 ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relax_calc
             )
         if opts.rotamer_polish:
             best_atoms, best_e_e0 = _rotamer_polish(
                 best_atoms, best_e_e0, state, dihedrals, calc, relax_calc
             )
-
-    _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
-    _write_run_result(
-        out_dir,
-        state,
-        n_dihedrals=n_dihedrals,
-        e_e0_final=best_e_e0,
-        ensemble=ensemble,
-        t_start=t_start,
-    )
-    return (best_atoms, ensemble) if return_ensemble else best_atoms
+    return best_atoms, best_e_e0, ensemble

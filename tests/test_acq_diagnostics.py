@@ -17,12 +17,13 @@ from bouquet.io import (
     create_certificate_logger,
 )
 from bouquet.surrogate import (
+    SurrogateSettings,
     _compute_certificate,
     _count_module_calls,
-    _fit_gradient_gp,
-    _fit_value_gp,
-    _select_next_points_botorch,
+    fit_gradient_gp,
+    fit_value_gp,
     make_covar_module,
+    select_next_point,
 )
 
 D = 3
@@ -49,9 +50,9 @@ def _standardized(x_deg, e):
 
 def _old_alpha_max(gp, base_acqf, train_x, cand, y_std):
     """The pre-change certificate EI: base_acqf re-runs the posterior on the pool."""
-    from bouquet.surrogate import _cert_sobol_pool
+    from bouquet.surrogate import cert_sobol_pool
 
-    sobol = _cert_sobol_pool(D, cand.dtype, cand.device)
+    sobol = cert_sobol_pool(D, cand.dtype, cand.device)
     pool = torch.cat([sobol, train_x.to(cand.dtype), cand], dim=0).unsqueeze(1)
     with torch.no_grad():
         return float((torch.exp(base_acqf(pool)) * float(y_std)).max())
@@ -62,10 +63,10 @@ def test_certificate_alpha_max_matches_double_posterior(surrogate):
     x_deg, e, grad = _data()
     train_x, train_y, y_std, neg_mean = _standardized(x_deg, e)
     if surrogate == "value":
-        gp = _fit_value_gp(train_x, train_y, covar_module=make_covar_module(D))
+        gp = fit_value_gp(train_x, train_y, covar_module=make_covar_module(D))
     else:
         cap = torch.full_like(e, 1e9)
-        gp = _fit_gradient_gp(train_x, train_y, e, cap, grad, y_std)
+        gp = fit_gradient_gp(train_x, train_y, e, cap, grad, y_std)
     base = LogExpectedImprovement(gp, best_f=train_y.max(), maximize=True)
     cand = torch.rand(1, D, dtype=torch.double)
 
@@ -110,30 +111,30 @@ def _all_feasible(angles):
     return np.ones(len(np.atleast_2d(angles)), dtype=bool)
 
 
-def _select(cert_out, prior_exponent, floor):
+def _select(prior_exponent, floor, certificate=True):
     x_deg, e, grad = _data()
-    return _select_next_points_botorch(
+    return select_next_point(
         x_deg,
         e,
+        SurrogateSettings(
+            prior_exponent_floor=floor, cert_betas=BETAS, acq_num_restarts=4, acq_raw_samples=4
+        ),
         prior_module=_QuadPrior(),
         prior_exponent=prior_exponent,
-        prior_exponent_floor=floor,
         observed_gradients=grad,
         use_gradients=True,
-        cert_out=cert_out,
-        cert_betas=BETAS,
-        acq_num_restarts=4,
-        acq_raw_samples=4,
+        return_certificate=certificate,
         feasible=_all_feasible,
     )
 
 
 def test_diagnostics_populated_and_do_not_change_candidate():
-    cert: dict = {}
-    with_diag = _select(cert, prior_exponent=0.5, floor=1e-4)
-    without = _select(None, prior_exponent=0.5, floor=1e-4)
-    np.testing.assert_array_equal(with_diag, without)
+    with_diag = _select(prior_exponent=0.5, floor=1e-4)
+    without = _select(prior_exponent=0.5, floor=1e-4, certificate=False)
+    np.testing.assert_array_equal(with_diag.candidate_deg, without.candidate_deg)
+    assert without.certificate is None
 
+    cert = with_diag.certificate
     assert cert["acq_restarts"] == 4
     assert cert["acq_calls"] >= 1
     assert cert["acq_points"] >= cert["acq_calls"]
@@ -144,19 +145,13 @@ def test_diagnostics_populated_and_do_not_change_candidate():
 
 
 def test_prior_floor_drops_pibo():
-    below: dict = {}
-    _select(below, prior_exponent=5e-5, floor=1e-4)
-    assert below["t_prior"] == 0.0
-
+    assert _select(prior_exponent=5e-5, floor=1e-4).certificate["t_prior"] == 0.0
     # floor 0 restores the old "any positive exponent" behaviour
-    kept: dict = {}
-    _select(kept, prior_exponent=5e-5, floor=0.0)
-    assert kept["t_prior"] > 0.0
-
+    assert _select(prior_exponent=5e-5, floor=0.0).certificate["t_prior"] > 0.0
     # below the floor is exactly the no-prior acquisition
     np.testing.assert_array_equal(
-        _select(None, prior_exponent=5e-5, floor=1e-4),
-        _select(None, prior_exponent=0.0, floor=1e-4),
+        _select(prior_exponent=5e-5, floor=1e-4, certificate=False).candidate_deg,
+        _select(prior_exponent=0.0, floor=1e-4, certificate=False).candidate_deg,
     )
 
 
@@ -212,3 +207,8 @@ def test_botorch_fast_path_blockers_report_scipy_gate(monkeypatch):
     monkeypatch.setattr(scipy, "__version__", "1.18.1")
     blockers = botorch_fast_path_blockers()
     assert blockers and any("cipy" in b for b in blockers)
+
+
+@pytest.mark.parametrize("exponent", [float("inf"), float("nan")])
+def test_non_finite_prior_exponent_falls_back_to_log_ei(exponent):
+    assert _select(prior_exponent=exponent, floor=1e-4).certificate["t_prior"] == 0.0

@@ -22,6 +22,7 @@ from bouquet.config import (
     ENSEMBLE_BOUNDARY_LO_KCAL,
     ENSEMBLE_EXPLORE_MODES,
     KCAL_TO_EV,
+    check_choice,
 )
 
 # --------------------------------------------------------------------------- #
@@ -217,8 +218,7 @@ def exploration_plan(mode: str, budget: int, delta_eV: float) -> list[tuple[str,
     offset annealed LO->HI -- over the second half. The loop body just consumes
     this, so each mode is one schedule rather than branches scattered through it.
     """
-    if mode not in ENSEMBLE_EXPLORE_MODES:
-        raise ValueError(f"exploration mode must be one of {ENSEMBLE_EXPLORE_MODES}; got {mode!r}")
+    check_choice("exploration mode", mode, ENSEMBLE_EXPLORE_MODES)
     levelset = ("levelset", delta_eV, 0.0)
     if mode == "levelset":
         return [levelset] * budget

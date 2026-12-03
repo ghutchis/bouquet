@@ -91,7 +91,7 @@ _TIMING_COLS = {"time", "wall_s"}
 _RETURNCODE_FILE = "returncode"
 # Outputs that legitimately differ run to run (timestamps, paths) and are not compared.
 _UNCOMPARED_FILES = {"stdout.txt", "runtime.log", _RETURNCODE_FILE}
-_RUN_PARAMS_PATH_KEYS = {"out_dir", "certificate_log"}
+_RUN_PARAMS_PATH_KEYS = {"out_dir", "certificate_log", "cert_log_path"}
 
 
 def _run_one(out_root: Path, name: str, smiles: str, arm: str) -> tuple[str, int]:

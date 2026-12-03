@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Apply the rotamer polish AFTER THE FACT to finished bouquet runs.
 
-The rotamer polish (solver._rotamer_polish / solver_ensemble._expand_ensemble_with_rotamers)
+The rotamer polish (solver._rotamer_polish / solver_ensemble.expand_ensemble_with_rotamers)
 runs only after the search has ended and uses no random numbers, so
 
     finished run (older code) + this script  ==  re-run on the polish branch
@@ -347,7 +347,7 @@ def polish_cell(task: dict) -> dict:
         e_ref = min(e for _, e in members)
         ensemble = sorted(((at, e - e_ref, 0.0) for at, e in members), key=lambda t: t[1])
         state = SimpleNamespace(start_energy=e_ref, add_entry=None)
-        expanded = solver._expand_ensemble_with_rotamers(
+        expanded = solver.expand_ensemble_with_rotamers(
             ensemble, state, dihedrals, calc, relax_calc
         )
         new_raw = [at for at, _e, _w in expanded]

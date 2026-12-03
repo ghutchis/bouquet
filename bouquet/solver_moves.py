@@ -4,9 +4,9 @@ Two alternatives to a standard axis-wise BO step, both a committed geometry chan
 followed by an UNCONSTRAINED relaxation so the dihedrals can slide along the curved
 fold valley a dihedral-pinned step cannot cross:
 
-* Phase 2.5 low-mode / basin-hopping (:func:`_low_mode_move`) -- a kick along a
+* the low-mode / basin-hopping move (:func:`low_mode_move`) -- a kick along a
   data-derived (position-PCA) soft mode;
-* Phase 3 category-tied move (:func:`_category_move`) -- a low-dimensional move over
+* the category-tied move (:func:`category_move`) -- a low-dimensional move over
   per-SMARTS-category dihedral values (a chemistry-defined REMBO embedding).
 
 Both reach back into :mod:`bouquet.surrogate` for the reduced-space selector but only
@@ -24,6 +24,7 @@ __lazy_modules__ = ["numpy", "torch"]
 import logging
 import math
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -40,17 +41,16 @@ from bouquet.config import (
     RELAX_FAILURE_ENERGY_EV,
     ROTAMER_POLISH_OFFSETS_DEG,
 )
+from bouquet.evaluation import species_guard
 from bouquet.geometry import (
     greedy_distinct,
     kabsch_rmsd,
     periodic_torsion_rms_deg,
 )
 from bouquet.structure import ff_optimize_confs
-from bouquet.surrogate import _select_next_points_botorch
+from bouquet.surrogate import SurrogateSettings, select_next_point
 from bouquet.topology import (
     DihedralInfo,
-    bonds_broken,
-    bonds_formed,
     dihedral_angles,
     dihedral_periods,
     flex_ring_heavy_indices,
@@ -64,6 +64,76 @@ if TYPE_CHECKING:
     from bouquet.solver import OptimizationState
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class LowModeState:
+    """Low-mode / basin-hopping move (see :func:`low_mode_move` and the RunOptions
+    ``lowmode_*`` fields): the resolved move probability, the RNG for the move coin
+    and kick direction, and a tally for the end-of-run log."""
+
+    prob: float = 0.0
+    rng: np.random.Generator | None = None
+    count: int = 0
+
+    def summary(self, n_steps: int) -> str | None:
+        if self.prob <= 0:
+            return None
+        return (
+            f"Phase 2.5: {self.count} low-mode (kick + unconstrained-relax) "
+            f"move(s) of {n_steps} BO steps."
+        )
+
+
+@dataclass(slots=True)
+class CategoryState:
+    """Category-tied collective move (chemistry-defined REMBO; see
+    :func:`category_move` and the RunOptions ``category_*`` fields).
+
+    ``groups`` is the tied-index partition (each dihedral in exactly one group: a
+    real SMARTS category or its own singleton). ``Z`` / ``Y`` are the reduced-space
+    BO buffer: per-category values in degrees and relative energies in eV, one row
+    per move.
+    """
+
+    prob: float = 0.0
+    groups: list | None = None
+    rng: np.random.Generator | None = None
+    count: int = 0
+    Z: list = field(default_factory=list)
+    Y: list = field(default_factory=list)
+
+    def summary(self, n_steps: int, n_dihedrals: int) -> str | None:
+        if self.prob <= 0:
+            return None
+        n_groups = len(self.groups) if self.groups else 0
+        return (
+            f"Phase 3: {self.count} category-tied move(s) of {n_steps} BO "
+            f"steps over {n_groups} categor(y/ies) for {n_dihedrals} dihedrals."
+        )
+
+
+@dataclass(slots=True)
+class CrossoverState:
+    """Graph-aware subtree crossover (see :func:`propose_gc_crossover`): every
+    ``every`` BO steps (from ``opts.gc_warmup`` on) it proposes an MMFF-screened,
+    clash-free cross of the top distinct basins along graph ``cuts``."""
+
+    every: int = 0
+    cuts: list | None = None
+    mol: object | None = None
+    geom: object | None = None
+    rng: np.random.Generator | None = None
+    count: int = 0
+    best_count: int = 0
+
+    def summary(self, n_steps: int) -> str | None:
+        if self.every <= 0:
+            return None
+        return (
+            f"Graph-subtree crossover: {self.count} move(s) of {n_steps} BO "
+            f"steps ({self.best_count} set new best)."
+        )
 
 
 # Phase 2.5 low-mode move relaxation budgets. The constrained pre-relax removes the
@@ -138,7 +208,7 @@ def _collective_clash_reject(
         feasibility = TorsionFeasibility(TorsionGeometry(anchor, dihedrals), detector)
     feasible = bool(feasibility(np.asarray(target_deg, dtype=float)[None, :])[0])
     if not feasible:
-        state.n_collective_clash_rejects += 1
+        state.guard_stats.collective_clash_rejects += 1
     return not feasible
 
 
@@ -153,54 +223,22 @@ def _collective_result(
     """Finish a collective move: reject it (return None) if the relaxation failed or
     the UNCONSTRAINED relax changed connectivity, else return (relaxed dihedrals [deg], atoms, energy).
 
-    The same species guard ``_evaluate_point`` applies to ordinary BO steps, and for
-    the same reason -- but it matters MORE here, because a collective move relaxes
-    without dihedral constraints and so has far more freedom to collapse. Bond
-    FORMATION is checked by default; bond BREAKING stays behind --retain-bonds, as
-    on the BO path. A rejected geometry also resets the calculators, since it may
-    have left a broken SCF solution that would corrupt every later evaluation.
+    This is the :func:`~bouquet.evaluation.species_guard` that ordinary BO steps get,
+    and it matters more here: a collective move relaxes without dihedral constraints,
+    so it has far more freedom to collapse.
     """
     if is_failed(energy):
         # Failed relaxation: reset the calculators (the guard does so on the
         # sentinel) and fall back to BO without committing the failed geometry.
-        _species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relax_calc)
+        species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relax_calc)
         return None
-    if _species_guard(state, atoms, energy, calc, relax_calc):
+    if species_guard(state, atoms, energy, calc, relax_calc):
         return None
     new_coords = dihedral_angles(atoms, dihedrals)
     return new_coords, atoms, energy
 
 
-def _species_guard(
-    state: OptimizationState,
-    atoms: Atoms,
-    energy: float,
-    *calcs: Calculator | None,
-) -> bool:
-    """Apply the species guard to one evaluated geometry; return True if rejected.
-
-    A relaxed geometry that changed connectivity is a different species, not a
-    conformer. Bond FORMATION is checked by default; bond BREAKING only under
-    --retain-bonds. Rejections bump ``state.n_bond_forms`` / ``n_bond_breaks``.
-
-    A rejected or failed evaluation may have left the calculator holding a broken
-    SCF solution that would corrupt every later point, so ``calcs`` are reset on
-    that path only (the normal path keeps the wavefunction restart and its speedup).
-    """
-    rejected = False
-    if state.required_bonds is not None and not is_failed(energy):
-        if state.check_bond_forms and bonds_formed(atoms, state.required_bonds):
-            state.n_bond_forms += 1
-            rejected = True
-        elif state.check_bond_breaks and bonds_broken(atoms, state.required_bonds):
-            state.n_bond_breaks += 1
-            rejected = True
-    if rejected or is_failed(energy):
-        reset_calculators(*(c for c in calcs if c is not None))
-    return rejected
-
-
-def _low_mode_move(
+def low_mode_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -222,7 +260,7 @@ def _low_mode_move(
     energies = state.observed_energies.detach().cpu().numpy()
     # Clamp to the torsion count: the PCA basis has at most `d` columns, so a larger
     # k would let the `rng.integers(k)` mode pick index past the available columns.
-    k = min(state.lowmode_modes, coords.shape[1])
+    k = min(state.opts.lowmode_modes, coords.shape[1])
     ss = LowEnergySubspace(
         n_dihedrals=coords.shape[1],
         symmetry_orders=state.symmetry_orders,
@@ -232,8 +270,7 @@ def _low_mode_move(
         return None
 
     # Anchor = the incumbent's actual 3D structure (lowest-energy observation).
-    best_idx = int(state.observed_energies.argmin().item())
-    anchor = state.observed_atoms[best_idx]
+    anchor = state.incumbent_atoms
 
     # Kick direction: a random one of the k soft modes (random sign), amplitude
     # ~ lowmode_kick_deg RMS/dih.
@@ -242,7 +279,7 @@ def _low_mode_move(
     #  "enm" -- softest elastic-network modes projected into torsion space (bouquet.enm);
     #           DORMANT: data-independent, lost to PCA in the Phase-C benchmark.
     V = None
-    if state.lowmode_kick_dir == "enm":
+    if state.opts.lowmode_kick_dir == "enm":
         from bouquet.enm import enm_dihedral_modes
 
         chains = [tuple(di.chain) for di in dihedrals]
@@ -259,7 +296,7 @@ def _low_mode_move(
     if rng.random() < 0.5:
         direction = -direction
     # incumbent + amp*direction, wrapped to torsion degrees (reuse LowEnergySubspace.line).
-    amp = math.radians(state.lowmode_kick_deg) * math.sqrt(direction.shape[0])
+    amp = math.radians(state.opts.lowmode_kick_deg) * math.sqrt(direction.shape[0])
     target_deg = ss.line(direction, np.array([amp]))[0]
 
     if _collective_clash_reject(state, target_deg, anchor, dihedrals):
@@ -268,7 +305,7 @@ def _low_mode_move(
     return _collective_result(state, atoms, energy, dihedrals, calc, relax_calc)
 
 
-def _build_category_groups(category_assignments: dict | None, n_dihedrals: int) -> list[list[int]]:
+def build_category_groups(category_assignments: dict | None, n_dihedrals: int) -> list[list[int]]:
     """Partition dihedral indices into tied categories for the category move.
 
     Two dihedrals share a group iff the SMARTS matcher assigned them the same
@@ -304,7 +341,7 @@ def _sample_category_z_from_prior(state: OptimizationState, rng: np.random.Gener
     mode of that category's fitted 1D von Mises mixture (weighted by mixture weight,
     with a small angular jitter); a uniform (no-preference) category draws uniformly.
     """
-    groups = state.category_groups or []
+    groups = state.category.groups or []
     pm = state.prior_module
     uni_dists = getattr(pm, "univariate_dists", {}) if pm is not None else {}
     z = np.empty(len(groups), dtype=float)
@@ -321,7 +358,7 @@ def _sample_category_z_from_prior(state: OptimizationState, rng: np.random.Gener
     return z
 
 
-def _category_move(
+def category_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -334,11 +371,11 @@ def _category_move(
     constrained + UNCONSTRAINED relax -- returning (relaxed dihedrals [deg], relaxed
     atoms, energy [eV]).
 
-    This is the chemistry-defined counterpart of :func:`_low_mode_move`: instead of
+    This is the chemistry-defined counterpart of :func:`low_mode_move`: instead of
     kicking along a data-derived PCA direction, it moves along the fixed block-constant
     embedding implied by the SMARTS categories, so a correlated fold is one reduced-space
     point and is reachable from the very first move. The reduced point is recorded in
-    ``state._cat_Z/_cat_Y`` (the low-D BO buffer) before the connectivity check, so even a
+    ``state.category.Z`` / ``Y`` (the low-D BO buffer) before the connectivity check, so even a
     rejected move informs the reduced GP. Returns ``None`` to fall back to a standard step
     (no groups, or a move that broke bonds under --retain-bonds).
 
@@ -347,25 +384,29 @@ def _category_move(
     2x larger than necessary -- correct, just not maximally efficient. Per-category period
     is the obvious next refinement.
     """
-    groups = state.category_groups
+    groups = state.category.groups
     if not groups:
         return None
 
-    best_idx = int(state.observed_energies.argmin().item())
-    anchor = state.observed_atoms[best_idx]
+    anchor = state.incumbent_atoms
 
     # Reduced-space point z (one value per category), in degrees. Below the warmup the
     # prior seeds it; after that the reduced-space GP picks it -- the same value-only
     # periodic-GP + LogEI selector the outer loop uses, just over the n_group-dim buffer.
-    if len(state._cat_Z) < state.category_min_moves:
+    if len(state.category.Z) < state.opts.category_min_moves:
         z = _sample_category_z_from_prior(state, rng)
     else:
-        z = _select_next_points_botorch(
-            torch.tensor(np.asarray(state._cat_Z), dtype=torch.float64, device=state.device),
-            torch.tensor(np.asarray(state._cat_Y), dtype=torch.float64, device=state.device),
-            acq_num_restarts=state.acq_num_restarts,
-            acq_raw_samples=state.acq_raw_samples,
-        )
+        # The reduced GP deliberately keeps the package-default surrogate (product
+        # kernel, no lengthscale prior, no symmetry folding, no clash region): its
+        # inputs are per-category values, not the run's torsions.
+        z = select_next_point(
+            torch.tensor(np.asarray(state.category.Z), dtype=torch.float64, device=state.device),
+            torch.tensor(np.asarray(state.category.Y), dtype=torch.float64, device=state.device),
+            SurrogateSettings(
+                acq_num_restarts=state.opts.acq_num_restarts,
+                acq_raw_samples=state.opts.acq_raw_samples,
+            ),
+        ).candidate_deg
 
     # Broadcast: every dihedral takes its group's value (groups partition all indices).
     target_deg = np.empty(len(dihedrals), dtype=float)
@@ -376,8 +417,8 @@ def _category_move(
         # A clashed z still teaches the low-D GP -- record it at the failure energy
         # rather than evaluating it, matching the "record before the connectivity
         # check" intent below without paying for (or risking) the evaluation.
-        state._cat_Z.append([float(v) for v in z])
-        state._cat_Y.append(float(RELAX_FAILURE_ENERGY_EV - state.start_energy))
+        state.category.Z.append([float(v) for v in z])
+        state.category.Y.append(float(RELAX_FAILURE_ENERGY_EV - state.start_energy))
         return None
 
     energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relax_calc)
@@ -387,8 +428,8 @@ def _category_move(
     # If the species guard rejected a collapsed geometry, record the failure energy
     # rather than the bogus negative collapse energy so it cannot poison the low-D GP.
     recorded_energy = energy if result is not None else RELAX_FAILURE_ENERGY_EV
-    state._cat_Z.append([float(v) for v in z])
-    state._cat_Y.append(float(recorded_energy - state.start_energy))
+    state.category.Z.append([float(v) for v in z])
+    state.category.Y.append(float(recorded_energy - state.start_energy))
     return result
 
 
@@ -478,7 +519,7 @@ def _elite_basins_for_gc(
     )
 
 
-def _propose_gc_crossover(
+def propose_gc_crossover(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
 ) -> np.ndarray | None:
@@ -491,9 +532,9 @@ def _propose_gc_crossover(
     quench (UFF fallback). Returns ``None`` if fewer than 3 distinct basins or
     no novel clash-free offspring exist (caller falls back to standard BO).
     """
-    cuts = state.gc_cuts
-    mol_ref = state.gc_mol
-    rng = state.gc_rng
+    cuts = state.crossover.cuts
+    mol_ref = state.crossover.mol
+    rng = state.crossover.rng
     if not cuts or mol_ref is None or rng is None:
         return None
 
@@ -544,13 +585,13 @@ def _propose_gc_crossover(
     # Fast MMFF94 (UFF fallback) 20-step quench on 3D offspring coordinates
     from bouquet.clash import TorsionGeometry
 
-    if state.gc_geom is None:
-        state.gc_geom = (
+    if state.crossover.geom is None:
+        state.crossover.geom = (
             state.clash_feasibility.geometry
             if state.clash_feasibility is not None
             else TorsionGeometry(state.start_atoms, dihedrals)
         )
-    quenched = _mmff_quench(mol_ref, state.gc_geom.build_batch(pool))
+    quenched = _mmff_quench(mol_ref, state.crossover.geom.build_batch(pool))
     if quenched is None:
         # No ranking is possible, so let the caller fall back to a standard BO step.
         return None
@@ -731,7 +772,7 @@ def make_graft_validator(mol, start_atoms: Atoms) -> Callable[[Atoms], str | Non
     return validate
 
 
-def _evaluate_ring_grafts(
+def evaluate_ring_grafts(
     grafts: list[Atoms],
     best_atoms: Atoms,
     best_e_e0: float,
@@ -745,7 +786,7 @@ def _evaluate_ring_grafts(
     return the lowest-energy valid structure between the BO final and grafts.
 
     A failed or rejected relaxation resets the calculators so a broken SCF
-    solution cannot carry over into the next graft (cf. :func:`_species_guard`).
+    solution cannot carry over into the next graft (cf. :func:`species_guard`).
     """
     if not grafts:
         return best_atoms, best_e_e0

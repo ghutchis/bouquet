@@ -26,10 +26,13 @@ def _spread_seeds():
     """Six seeds of one ring system; index 5 is the geometric outlier but highest energy."""
     rng = np.random.default_rng(0)
     base = rng.normal(size=(4, 3))
+    # Deformations, not translations: a translated ring has Kabsch RMSD 0 to the
+    # original, so it would not be a geometric outlier at all.
+    shape = rng.normal(size=(4, 3))
     seeds = []
     for i in range(5):
-        seeds.append(_seed({0: i}, energy=float(i), coords=(base + 0.01 * i).tolist()))
-    seeds.append(_seed({0: 5}, energy=9.0, coords=(base + 6.0).tolist()))
+        seeds.append(_seed({0: i}, energy=float(i), coords=(base + 0.01 * i * shape).tolist()))
+    seeds.append(_seed({0: 5}, energy=9.0, coords=(base + 1.5 * shape).tolist()))
     return seeds
 
 

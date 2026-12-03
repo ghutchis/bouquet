@@ -2,7 +2,7 @@
 
 This is a regression suite for a real gap: the clash feasibility region, the
 bond-formation species guard and the calculator reset were wired into
-``solver._evaluate_point`` (BO steps and initial guesses) but NOT into the
+``evaluation.evaluate_point`` (BO steps and initial guesses) but NOT into the
 low-mode / category moves. Those moves are a committed geometry change followed
 by an UNCONSTRAINED relaxation -- the step with the most freedom to collapse --
 and low-mode auto-enables at high d, so the hole opened exactly where it did the
@@ -14,8 +14,9 @@ import numpy as np
 import pytest
 from ase import Atoms
 
-from bouquet.config import RELAX_FAILURE_ENERGY_EV
-from bouquet.solver_moves import _collective_clash_reject, _collective_result
+from bouquet.config import RELAX_FAILURE_ENERGY_EV, RunOptions
+from bouquet.evaluation import GuardStats
+from bouquet.solver_moves import CategoryState, _collective_clash_reject, _collective_result
 from bouquet.topology import DihedralInfo
 
 
@@ -27,9 +28,7 @@ class _State:
         self.required_bonds = None
         self.check_bond_forms = True
         self.check_bond_breaks = False
-        self.n_bond_forms = 0
-        self.n_bond_breaks = 0
-        self.n_collective_clash_rejects = 0
+        self.guard_stats = GuardStats()
         self.__dict__.update(kw)
 
 
@@ -55,12 +54,12 @@ class TestClashPreScreen:
     def test_rejects_an_infeasible_proposal(self):
         state = _State(clash_feasibility=lambda a: np.zeros(len(np.atleast_2d(a)), bool))
         assert _collective_clash_reject(state, np.array([10.0, 20.0]))
-        assert state.n_collective_clash_rejects == 1
+        assert state.guard_stats.collective_clash_rejects == 1
 
     def test_accepts_a_feasible_proposal(self):
         state = _State(clash_feasibility=lambda a: np.ones(len(np.atleast_2d(a)), bool))
         assert not _collective_clash_reject(state, np.array([10.0, 20.0]))
-        assert state.n_collective_clash_rejects == 0
+        assert state.guard_stats.collective_clash_rejects == 0
 
     def test_no_constraint_configured_is_a_no_op(self):
         state = _State(clash_feasibility=None)
@@ -107,7 +106,7 @@ class TestSpeciesGuardOnCollectiveResult:
         collapsed = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [0.8, 0.7, 0], [1.4, 1.0, 0]])
         state = _State(required_bonds=reference)
         assert _collective_result(state, collapsed, -5.0, dihedrals) is None
-        assert state.n_bond_forms == 1
+        assert state.guard_stats.bond_forms == 1
 
     def test_accepts_an_intact_geometry(self, chain):
         atoms, dihedrals, reference = chain
@@ -116,7 +115,7 @@ class TestSpeciesGuardOnCollectiveResult:
         assert out is not None
         coords, got, energy = out
         assert energy == -5.0 and len(coords) == 1
-        assert state.n_bond_forms == 0
+        assert state.guard_stats.bond_forms == 0
 
     @pytest.mark.parametrize("energy", [RELAX_FAILURE_ENERGY_EV, float("nan")])
     def test_rejects_a_failed_relaxation(self, chain, energy):
@@ -138,7 +137,7 @@ class TestSpeciesGuardOnCollectiveResult:
         )
         state = _State(required_bonds=reference, check_bond_breaks=True)
         assert _collective_result(state, broken, -5.0, dihedrals) is None
-        assert state.n_bond_breaks == 1
+        assert state.guard_stats.bond_breaks == 1
 
 
 class TestCalculatorResetOnCollectiveRejection:
@@ -179,14 +178,14 @@ class TestEveryCollectiveMoveIsGuarded:
 
         from bouquet import solver_moves
 
-        for name in ("_low_mode_move", "_category_move"):
+        for name in ("low_mode_move", "category_move"):
             src = inspect.getsource(getattr(solver_moves, name))
             assert "_collective_kick_relax" in src, f"{name} changed shape"
             assert "_collective_clash_reject" in src, f"{name} skips the clash screen"
             assert "_collective_result" in src, f"{name} skips the species guard"
 
     def test_category_move_does_not_record_collapsed_energy_in_reduced_gp(self, chain, monkeypatch):
-        """A species-guard-rejected collapse must record the failure sentinel in _cat_Y,
+        """A species-guard-rejected collapse must record the failure sentinel in category.Y,
         not its bogus huge negative energy."""
         import torch
 
@@ -199,25 +198,24 @@ class TestEveryCollectiveMoveIsGuarded:
         )
         state = _State(
             required_bonds=reference,
-            category_groups=[[0]],
-            category_min_moves=6,
+            category=CategoryState(groups=[[0]]),
+            opts=RunOptions(category_min_moves=6),
             prior_module=None,
             observed_atoms=[atoms],
+            incumbent_atoms=atoms,
             observed_energies=torch.tensor([0.0], dtype=torch.float64),
             observed_coords=torch.tensor([[180.0]], dtype=torch.float64),
             start_energy=-10.0,
-            _cat_Z=[],
-            _cat_Y=[],
         )
         monkeypatch.setattr(
             solver_moves, "_collective_kick_relax", lambda *a, **kw: (-5000.0, collapsed)
         )
-        out = solver_moves._category_move(
+        out = solver_moves.category_move(
             state, dihedrals, _SpyCalc(), _SpyCalc(), np.random.default_rng(0)
         )
         assert out is None
-        assert len(state._cat_Y) == 1
-        assert state._cat_Y[0] == pytest.approx(RELAX_FAILURE_ENERGY_EV - state.start_energy)
+        assert len(state.category.Y) == 1
+        assert state.category.Y[0] == pytest.approx(RELAX_FAILURE_ENERGY_EV - state.start_energy)
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("-inf"), float("inf")])
@@ -226,15 +224,17 @@ def test_evaluate_point_stores_nonfinite_energy_as_failure(monkeypatch, bad, use
     """A non-finite energy (e.g. a NaN guard energy that skips relaxation) must come
     back as the finite failure sentinel with no gradient, and reset the calculators,
     so it can never reach observed_energies or the GP."""
-    import bouquet.solver as solver
+    import bouquet.evaluation as evaluation
 
     atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
     grad = np.array([float("nan")])
-    monkeypatch.setattr(solver, "evaluate_energy", lambda *a, **k: (bad, atoms))
-    monkeypatch.setattr(solver, "evaluate_energy_with_gradient", lambda *a, **k: (bad, atoms, grad))
+    monkeypatch.setattr(evaluation, "evaluate_energy", lambda *a, **k: (bad, atoms))
+    monkeypatch.setattr(
+        evaluation, "evaluate_energy_with_gradient", lambda *a, **k: (bad, atoms, grad)
+    )
     state = _State(start_atoms=atoms, use_gradients=use_gradients)
     calc, relax_calc = _SpyCalc(), _SpyCalc()
-    energy, _, gradient = solver._evaluate_point(
+    energy, _, gradient = evaluation.evaluate_point(
         state, np.zeros(1), [], calc, relax_calc, relax=True
     )
     assert energy == RELAX_FAILURE_ENERGY_EV

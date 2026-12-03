@@ -8,7 +8,7 @@ uncertainty, and the acquisition function -- for both arms:
   * ``no_gradients`` -- the value-only periodic GP (``SingleTaskGP`` +
     :func:`bouquet.surrogate.make_covar_module`), and
   * ``gradients``   -- the gradient-enhanced periodic GP
-    (:func:`bouquet.surrogate._fit_gradient_gp`), which also conditions on the
+    (:func:`bouquet.surrogate.fit_gradient_gp`), which also conditions on the
     analytic torsion gradient ``(dE/dtheta_1, dE/dtheta_2)`` at each point. That
     gradient is a 2D vector, drawn as a downhill arrow at each observation.
 
@@ -18,7 +18,7 @@ gradient arm collapsing its uncertainty across the whole torus -- not just at
 the sampled points -- and locating the global basin in far fewer evaluations.
 
 The surrogate construction mirrors
-``bouquet.solver._select_next_points_botorch`` exactly (the ``/360``
+``bouquet.surrogate.select_next_point`` exactly (the ``/360``
 normalization, the maximize sign-flip, the value standardization, and the
 matching ``2*pi/std`` gradient scaling), so the plotted GP *is* the acquisition
 GP. The next point is the argmax of LogExpectedImprovement on the plotted grid.
@@ -56,8 +56,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from botorch.acquisition.analytic import LogExpectedImprovement
 
-from bouquet.config import ENERGY_CLIP_OFFSET
-from bouquet.surrogate import _fit_gradient_gp, _fit_value_gp, make_covar_module
+from bouquet.surrogate import (
+    fit_gradient_gp,
+    fit_value_gp,
+    make_covar_module,
+    standardize_targets,
+)
 
 # bo_slice_common is imported only on the --slice / --seeds paths that use it, so the
 # synthetic-surface default runs without it.
@@ -137,25 +141,21 @@ def fit_arm(
 ) -> ArmResult:
     """Fit the GP and evaluate posterior + acquisition at ``query_deg``.
 
-    Standardization is identical to ``_select_next_points_botorch`` so the
+    Standardization is ``bouquet.surrogate.standardize_targets``, as in
+    ``bouquet.surrogate.select_next_point``, so the
     plotted posterior is the acquisition GP; we then map it back to energy.
     """
     train_X = torch.tensor(obs_deg, dtype=torch.float64)  # (n, 2) deg
     raw_y = torch.tensor(obs_eV, dtype=torch.float64)  # (n,) eV
     x = train_X / 360.0
 
-    energy_cap = ENERGY_CLIP_OFFSET + torch.log10(torch.clamp(raw_y, min=1.0))
-    neg = (-1.0 * torch.minimum(raw_y, energy_cap)).unsqueeze(-1)  # (n,1)
-    neg_mean = neg.mean(dim=0, keepdim=True)
-    y_std = neg.std(dim=0, keepdim=True)
-    y_std = torch.where(y_std >= 1e-9, y_std, torch.ones_like(y_std))
-    train_y = (neg - neg_mean) / y_std
+    train_y, energy_cap, y_std, neg_mean = standardize_targets(raw_y)
 
     if use_gradients:
         grad = torch.tensor(obs_grad, dtype=torch.float64)  # (n, 2) eV/rad
-        gp = _fit_gradient_gp(x, train_y, raw_y, energy_cap, grad, y_std)
+        gp = fit_gradient_gp(x, train_y, raw_y, energy_cap, grad, y_std)
     else:
-        gp = _fit_value_gp(x, train_y, covar_module=make_covar_module(2))
+        gp = fit_value_gp(x, train_y, covar_module=make_covar_module(2))
     gp.eval()
 
     # Batch query points as (M, 1, d) so each is its own q=1 posterior -- avoids

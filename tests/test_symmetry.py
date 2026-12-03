@@ -17,9 +17,10 @@ from bouquet.solver import plan_initial_points
 from bouquet.structure import mol_to_ase_atoms
 from bouquet.subspace import LowEnergySubspace
 from bouquet.surrogate import (
-    _fit_gradient_gp,
-    _select_next_points_botorch,
+    SurrogateSettings,
     _SymmetryScaledPrior,
+    fit_gradient_gp,
+    select_next_point,
 )
 from bouquet.topology import detect_dihedrals
 
@@ -133,9 +134,9 @@ class TestSymmetryInSurrogateAndEnsemble:
             dtype=torch.float64,
         )
         y = torch.tensor([0.0, -0.2, 0.3, -0.1], dtype=torch.float64)
-        cand = _select_next_points_botorch(
-            X, y, acq_num_restarts=4, acq_raw_samples=8, symmetry_orders=sym
-        )
+        cand = select_next_point(
+            X, y, SurrogateSettings(acq_num_restarts=4, acq_raw_samples=8, symmetry_orders=sym)
+        ).candidate_deg
         assert 0.0 <= cand[0] <= 360.0
         assert 0.0 <= cand[1] <= 180.0
         assert 0.0 <= cand[2] <= 120.0
@@ -157,9 +158,7 @@ class TestSymmetryInSurrogateAndEnsemble:
         train_y = (neg - neg_mean) / y_std
         energy_cap = torch.full_like(raw_y, 10.0)
 
-        gp = _fit_gradient_gp(
-            train_x, train_y, raw_y, energy_cap, grads, y_std, symmetry_orders=sym
-        )
+        gp = fit_gradient_gp(train_x, train_y, raw_y, energy_cap, grads, y_std, symmetry_orders=sym)
         # Predict at 60 deg (= u=0.5, true E = -cos(pi) = +1.0) vs 180 deg (equivalent!)
         u_test = torch.tensor([[0.5], [0.0]], dtype=torch.float64).unsqueeze(1)
         with torch.no_grad():
@@ -449,3 +448,10 @@ class TestDropTrivialHC3Rotors:
             mol=mol,
         )
         assert len(final_atoms) == len(atoms)
+
+
+def test_surrogate_settings_normalize_asymmetric_orders():
+    """All-asymmetric orders normalize to None, so `is not None` means "fold"."""
+    assert SurrogateSettings(symmetry_orders=(1, 1, 1)).symmetry_orders is None
+    assert SurrogateSettings(symmetry_orders=[1, 3]).symmetry_orders == (1, 3)
+    assert SurrogateSettings().symmetry_orders is None

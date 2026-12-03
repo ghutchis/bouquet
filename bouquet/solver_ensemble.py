@@ -5,10 +5,10 @@ The stateful orchestration around the state-free primitives in
 
 * passive harvest -- select observed conformers by GP posterior inclusion
   probability, tightly optimize, dedup, and Boltzmann-weight
-  (:func:`_perform_ensemble_relaxation`);
+  (:func:`perform_ensemble_relaxation`);
 * active exploration -- drive a level-set / boundary acquisition to push the
   low-energy manifold outward and discover new basins before the harvest reads the
-  enriched ``state`` (:func:`_perform_ensemble_exploration`).
+  enriched ``state`` (:func:`perform_ensemble_exploration`).
 
 Runs after the main loop; enriches an :class:`bouquet.solver.OptimizationState`.
 """
@@ -63,15 +63,16 @@ from bouquet.ensemble import (
     periodic_min_dist,
     resolve_ensemble_budget,
 )
+from bouquet.evaluation import evaluate_point
 from bouquet.geometry import boltzmann_weights, dedup_conformers
 from bouquet.surrogate import (
-    _FEASIBLE_MAX_CHUNKS,
-    _cert_sobol_pool,
-    _deg_to_unit,
-    _fit_value_gp,
-    _optimize_acqf_clash_free,
-    _suppress_fit_warnings,
+    cert_sobol_pool,
+    deg_to_unit,
+    feasible_pool_seed,
+    fit_value_gp,
     make_covar_module,
+    optimize_acqf_clash_free,
+    suppress_fit_warnings,
     unit_bounds,
 )
 from bouquet.topology import DihedralInfo, dihedral_angles, geometry_bond_set, has_symmetric_rotor
@@ -95,9 +96,9 @@ def _build_selection_gp(
     a ``Standardize`` outcome transform, so the posterior is returned directly
     in eV (relative energies).
     """
-    train_x = _deg_to_unit(train_X_deg, periods_deg)
+    train_x = deg_to_unit(train_X_deg, periods_deg)
     train_y = train_y_eV.clone().unsqueeze(-1)  # (n, 1), eV, lower = better
-    return _fit_value_gp(
+    return fit_value_gp(
         train_x,
         train_y,
         covar_module=make_covar_module(train_x.shape[1], symmetry_orders=symmetry_orders),
@@ -156,8 +157,8 @@ def _select_ensemble_candidates(
         mu, sigma = e, torch.full_like(e, sigma_floor_eV)
     else:
         gp = _fit_selection_gp_on(state, idx)
-        with _suppress_fit_warnings(), torch.no_grad():
-            post = gp.posterior(_deg_to_unit(x, periods_t))
+        with suppress_fit_warnings(), torch.no_grad():
+            post = gp.posterior(deg_to_unit(x, periods_t))
         mu = post.mean.flatten()
         sigma = post.variance.clamp_min(0.0).sqrt().flatten()
     sigma = sigma.clamp_min(sigma_floor_eV)
@@ -184,7 +185,7 @@ def _select_ensemble_candidates(
     return [(coords[i].cpu().numpy(), state.observed_atoms[i]) for i in sel_global.tolist()]
 
 
-def _perform_ensemble_relaxation(
+def perform_ensemble_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -370,7 +371,7 @@ def _merge_new_minima(
     return _window_and_weight(kept)
 
 
-def _expand_ensemble_with_rotamers(
+def expand_ensemble_with_rotamers(
     ensemble: list[tuple[Atoms, float, float]],
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
@@ -474,7 +475,7 @@ def _fit_selection_gp_on(state: OptimizationState, idx: torch.Tensor) -> SingleT
     """Fit the selection GP on observations ``idx`` (in eval mode)."""
     x = state.observed_coords[idx]
     periods_t, _ = state.fold_periods(x.dtype, x.device)
-    with _suppress_fit_warnings():
+    with suppress_fit_warnings():
         gp = _build_selection_gp(
             x,
             state.observed_energies[idx],
@@ -510,7 +511,7 @@ def _max_posterior_sigma(
     natural (eV^2) units. Queried in ``dtype`` -- the dtype ``optimize_acqf`` used
     -- so the GP's cached prediction strategy is not re-triggered at a mismatch.
     """
-    pool = _cert_sobol_pool(num_dims, dtype, device).unsqueeze(1)  # (M, 1, d)
+    pool = cert_sobol_pool(num_dims, dtype, device).unsqueeze(1)  # (M, 1, d)
     with torch.no_grad():
         sd = gp.posterior(pool).variance.clamp_min(0).sqrt()
     return float(sd.max())
@@ -593,11 +594,11 @@ def _select_exploration_point(
             periods_deg=p_buf,
         )
     bounds = unit_bounds(d, tx.dtype, tx.device)
-    with _suppress_fit_warnings():
+    with suppress_fit_warnings():
         # Level-set exploration deliberately walks *up* to an energy offset, so it
         # is more likely than the main loop to wander into clashed geometry; apply
         # the same feasibility region here.
-        candidate = _optimize_acqf_clash_free(
+        candidate = optimize_acqf_clash_free(
             acqf,
             bounds,
             opts.acq_num_restarts,
@@ -610,7 +611,7 @@ def _select_exploration_point(
     return coords_deg, gp
 
 
-def _perform_ensemble_exploration(
+def perform_ensemble_exploration(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -629,11 +630,6 @@ def _perform_ensemble_exploration(
     annealed target marches through every energy shell. New observations are
     appended exactly like the main loop, so the passive harvest picks them up.
     """
-    # _evaluate_point lives in bouquet.solver (the run layer); import it here to
-    # avoid a solver <-> solver_ensemble import cycle (bouquet already uses
-    # function-level deferred imports for the same reason -- see _low_mode_move).
-    from bouquet.solver import _evaluate_point
-
     n_dihedrals = state.observed_coords.shape[1]
     budget = resolve_ensemble_budget(opts.ensemble_steps, n_dihedrals)
     if budget <= 0:
@@ -679,7 +675,7 @@ def _perform_ensemble_exploration(
             minima_deg,
             opts.ensemble_diversity,
             opts,
-            feasible_seed_offset=seed + (step + 10000) * _FEASIBLE_MAX_CHUNKS,
+            feasible_seed_offset=feasible_pool_seed(seed, step + 10000),
         )
         if coords_deg is None:
             logger.info(
@@ -688,7 +684,7 @@ def _perform_ensemble_exploration(
             )
             break
 
-        energy, atoms, gradient = _evaluate_point(
+        energy, atoms, gradient = evaluate_point(
             state, coords_deg, dihedrals, calc, relax_calc, relax
         )
         rel = energy - state.start_energy
@@ -697,7 +693,7 @@ def _perform_ensemble_exploration(
         # New-basin bookkeeping: only in-window, non-failed points can seed a
         # basin, and only if far enough (in wrapped torsion space) from every
         # known basin -- a coarse in-search analog of the final RMSD dedup.
-        e_min = state.observed_energies.min().item()
+        e_min = state.best_energy
         is_new = False
         if not is_failed_rel(rel) and rel <= e_min + delta_eV:
             c = torch.as_tensor(coords_deg, dtype=dtype, device=device)

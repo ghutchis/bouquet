@@ -33,7 +33,7 @@ from botorch.models.model import Model
 from botorch.posteriors.gpytorch import GPyTorchPosterior
 from gpytorch.distributions import MultivariateNormal
 
-from bouquet.config import KERNEL_ARMS
+from bouquet.config import KERNEL_ARMS, check_choice
 from bouquet.periodic_grad_kernel import PeriodicKernelGrad
 
 _JITTER = 1e-6
@@ -109,8 +109,7 @@ class GradientEnhancedPeriodicGP(Model):
 
         # Covariance arm: "product" shares one lengthscale across every torsion,
         # "ard" gives each its own. See surrogate.make_covar_module for what else was tried.
-        if kernel_arm not in KERNEL_ARMS:
-            raise ValueError(f"kernel_arm must be one of {KERNEL_ARMS}, got {kernel_arm!r}")
+        check_choice("kernel_arm", kernel_arm, KERNEL_ARMS)
         self.kernel_arm = kernel_arm
         use_ard = kernel_arm == "ard"
         # gpytorch's PeriodicKernel can't take ard_num_dims=None (it sizes the period

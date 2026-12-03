@@ -13,7 +13,7 @@ from bouquet.clash import (
     build_feasibility,
 )
 from bouquet.structure import get_initial_structure
-from bouquet.surrogate import _optimize_acqf_clash_free, unit_bounds
+from bouquet.surrogate import optimize_acqf_clash_free, unit_bounds
 from bouquet.topology import (
     bonds_broken,
     bonds_formed,
@@ -176,7 +176,7 @@ class TestClashConstrainedAcquisition:
         d = len(dihedrals)
         bounds = unit_bounds(d, torch.double, None)
 
-        candidate = _optimize_acqf_clash_free(self._acqf(d), bounds, 4, 32, feas)
+        candidate = optimize_acqf_clash_free(self._acqf(d), bounds, 4, 32, feas)
         assert candidate.shape == (1, d)
         assert bool(feas(candidate.detach().numpy() * 360.0)[0])
 
@@ -189,7 +189,7 @@ class TestClashConstrainedAcquisition:
         def never(angles):
             return np.zeros(len(np.atleast_2d(angles)), dtype=bool)
 
-        candidate = _optimize_acqf_clash_free(self._acqf(d), bounds, 4, 32, never)
+        candidate = optimize_acqf_clash_free(self._acqf(d), bounds, 4, 32, never)
         assert candidate.shape == (1, d)
         assert torch.isfinite(candidate).all()
 
