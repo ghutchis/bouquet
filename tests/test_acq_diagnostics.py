@@ -207,3 +207,8 @@ def test_botorch_fast_path_blockers_report_scipy_gate(monkeypatch):
     monkeypatch.setattr(scipy, "__version__", "1.18.1")
     blockers = botorch_fast_path_blockers()
     assert blockers and any("cipy" in b for b in blockers)
+
+
+@pytest.mark.parametrize("exponent", [float("inf"), float("nan")])
+def test_non_finite_prior_exponent_falls_back_to_log_ei(exponent):
+    assert _select(prior_exponent=exponent, floor=1e-4).certificate["t_prior"] == 0.0

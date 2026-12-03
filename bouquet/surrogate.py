@@ -885,7 +885,8 @@ def _build_acquisition(
     """
     # LogExpectedImprovement has been the best-performing botorch acquisition here.
     base_acqf = LogExpectedImprovement(gp, best_f=torch.max(targets), maximize=True)
-    if prior_module is None or prior_exponent <= max(settings.prior_exponent_floor, 0.0):
+    floor = max(settings.prior_exponent_floor, 0.0)
+    if prior_module is None or not (math.isfinite(prior_exponent) and prior_exponent > floor):
         return base_acqf, base_acqf, None
     # The acquisition is optimized over normalized [0, 1] inputs, so the prior must
     # read its inputs the same way; a module built with input_in_degrees=True would

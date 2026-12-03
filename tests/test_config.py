@@ -215,6 +215,20 @@ class TestValidation:
         with pytest.raises(ValueError, match=next(iter(kwargs))):
             RunOptions(**kwargs)
 
+    @pytest.mark.parametrize("field", ["gradient_window", "acq_num_restarts", "ring_grafts"])
+    def test_none_is_only_auto_where_documented(self, field):
+        from bouquet.config import RunOptions
+
+        with pytest.raises(ValueError, match=field):
+            RunOptions(**{field: None})
+
+    def test_raw_samples_must_cover_the_restarts(self):
+        from bouquet.config import RunOptions
+
+        with pytest.raises(ValueError, match="acq_raw_samples"):
+            RunOptions(acq_num_restarts=8, acq_raw_samples=4)
+        RunOptions(acq_num_restarts=8, acq_raw_samples=8)
+
     def test_run_options_accept_auto_sentinels(self):
         from bouquet.config import RunOptions
 
@@ -246,9 +260,7 @@ class TestValidation:
         from bouquet.cli import main
 
         with pytest.raises(SystemExit) as exc:
-            main(
-                ["--smiles", "CCCC", "--use-gradients", "--energy", "gfnff", "--optimizer", "mmff"]
-            )
+            main(["--smiles", "CCCC", "--use-gradients", "--energy", "mmff", "--optimizer", "uff"])
         assert exc.value.code == 2
         assert "--use-gradients with --relax" in capsys.readouterr().err
 

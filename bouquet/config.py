@@ -363,10 +363,13 @@ def check_choice(name: str, value, choices) -> None:
         raise ValueError(f"{name} must be one of {choices}, got {value!r}.")
 
 
-def _check_min(name: str, value, lo, note: str = "") -> None:
-    """Raise ``ValueError`` if ``value < lo``. ``None`` (the "auto" sentinel, where
-    allowed) passes; ``note`` names the special values, e.g. ``"0 = off"``."""
-    if value is not None and value < lo:
+def _check_min(name: str, value, lo, note: str = "", allow_none: bool = False) -> None:
+    """Raise ``ValueError`` unless ``value >= lo``. ``None`` passes only with
+    ``allow_none`` (fields where it means "auto"); ``note`` names the special values,
+    e.g. ``"0 = off"``."""
+    if value is None and allow_none:
+        return
+    if value is None or value < lo:
         suffix = f" ({note})" if note else ""
         raise ValueError(f"{name} must be >= {lo}{suffix}, got {value!r}.")
 
@@ -534,7 +537,11 @@ class RunOptions:
         _check_min("gradient_matrix_cap", self.gradient_matrix_cap, 0, note="0 = uncapped")
         _check_min("gradient_window_min", self.gradient_window_min, 1)
         _check_min("acq_num_restarts", self.acq_num_restarts, 1)
-        _check_min("acq_raw_samples", self.acq_raw_samples, 1)
+        # Without a clash region BoTorch draws the restarts from the raw samples, so
+        # it needs at least as many samples as restarts.
+        _check_min(
+            "acq_raw_samples", self.acq_raw_samples, self.acq_num_restarts, note="acq_num_restarts"
+        )
         _check_min(
             "ensemble_steps", self.ensemble_steps, -1, note="-1 = auto, 0 = passive harvest only"
         )
@@ -542,7 +549,7 @@ class RunOptions:
         _check_min("prior_exponent_floor", self.prior_exponent_floor, 0)
         _check_prob("lowmode_prob", self.lowmode_prob)
         _check_prob("category_prob", self.category_prob)
-        _check_min("gc_every", self.gc_every, 0, note="0 = off, None = auto")
+        _check_min("gc_every", self.gc_every, 0, note="0 = off, None = auto", allow_none=True)
         _check_min("gc_warmup", self.gc_warmup, 0)
         _check_min("ring_grafts", self.ring_grafts, 0, note="0 = off")
         if self.clash_threshold <= 0:
@@ -690,7 +697,7 @@ class Configuration:
         check_choice("init_method", self.init_method, INIT_METHODS)
         check_choice("max_conformer_rule", self.max_conformer_rule, RING_SEED_SELECT_RULES)
         _check_min("num_steps", self.num_steps, 0)
-        _check_min("multiplicity", self.multiplicity, 1)
+        _check_min("multiplicity", self.multiplicity, 1, note="None = auto", allow_none=True)
         _coerce_paths(
             self, "input_file", "conformer_file", "out_dir", "priors_file", "bivariate_priors_file"
         )

@@ -51,6 +51,12 @@ def _resolve_priors_arg(value: str | None) -> Path | None:
     return Path(value)
 
 
+def _optional_path(value: str) -> Path | None:
+    """A path argument where an empty string means "not given" (not the current
+    directory, which ``Path("")`` would be); ``"."`` stays a real path."""
+    return Path(value) if value else None
+
+
 def build_parser() -> ArgumentParser:
     """Build the bouquet CLI argument parser (kept free of heavy imports)."""
     available_methods = CalculatorFactory.available_methods()
@@ -85,13 +91,13 @@ def build_parser() -> ArgumentParser:
     )
     groups["input"].add_argument(
         "--out-dir",
-        type=Path,
+        type=_optional_path,
         default=None,
         help="Explicit output directory (default: solutions/<name>-<seed>-<method>-<hash>)",
     )
     groups["input"].add_argument(
         "--conformer-file",
-        type=Path,
+        type=_optional_path,
         help="File containing multiple conformers to use as initial guesses "
         "(instead of random sampling). Overrides --init-steps.",
     )

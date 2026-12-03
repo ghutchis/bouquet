@@ -3,12 +3,24 @@ the pipeline."""
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
 
+from bouquet.calculator import CalculatorFactory
 from bouquet.cli import build_parser, config_from_args, main
 from bouquet.config import Configuration, RunOptions
+
+
+@pytest.fixture(autouse=True)
+def _fixed_methods(monkeypatch):
+    """Offer the same --energy/--optimizer choices whether or not xTB is installed."""
+    monkeypatch.setattr(
+        CalculatorFactory,
+        "available_methods",
+        classmethod(lambda cls: ("gfn2", "gfnff", "mmff", "uff")),
+    )
 
 
 def _config(*argv: str) -> Configuration:
@@ -133,6 +145,10 @@ def test_main_hands_the_configuration_to_the_pipeline(tmp_path, monkeypatch):
         seen["config"] = config
 
     monkeypatch.setattr(pipeline, "run", fake_run)
+    # Keep main() from reconfiguring the shared "bouquet" logger for later tests.
+    monkeypatch.setattr(
+        "bouquet.io.setup_logging", lambda out_dir: logging.getLogger("bouquet.test")
+    )
     main(
         ["--smiles", "CCCC", "--method", "gfnff", "--energy", "gfn2", "--charge", "1"]
         + ["--spin", "2", "--seed", "3", "--out-dir", str(tmp_path)]
@@ -143,3 +159,9 @@ def test_main_hands_the_configuration_to_the_pipeline(tmp_path, monkeypatch):
     assert (config.charge, config.multiplicity) == (1, 2)
     assert config.seed == 3 and config.out_dir == tmp_path
     assert (tmp_path / "run_params.json").exists()
+
+
+def test_empty_path_arguments_mean_not_given():
+    config = _config("--out-dir", "", "--conformer-file", "")
+    assert config.out_dir is None and config.conformer_file is None
+    assert _config("--out-dir", ".").out_dir == Path(".")
