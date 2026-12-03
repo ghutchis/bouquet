@@ -348,6 +348,16 @@ class TorsionFeasibility:
         self.n_rejected += int((~mask).sum())
         return mask
 
+    def summary(self) -> str | None:
+        """Log line for the screening done so far (None if nothing was screened)."""
+        if not self.n_screened:
+            return None
+        return (
+            f"Clash constraint: screened {self.n_screened} candidate geometries, rejected "
+            f"{self.n_rejected} ({100.0 * self.n_rejected / self.n_screened:.1f}%) "
+            f"before any energy evaluation."
+        )
+
 
 def build_feasibility(
     atoms: Atoms,

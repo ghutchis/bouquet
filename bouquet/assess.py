@@ -83,10 +83,9 @@ def evaluate_energy(
     atoms = atoms.copy()
 
     # Set the dihedral angles. TorsionGeometry is a vectorized equivalent of a
-    # sequential ASE set_dihedral loop (agreeing to ~1e-13 A, see
-    # tests/test_clash.py), and it is the same
-    # code the acquisition optimizer screens candidates with -- so the geometry a
-    # candidate is accepted on is the geometry that gets evaluated, by
+    # sequential ASE set_dihedral loop (agreeing to ~1e-13 A, see tests/test_clash.py),
+    # and it is the same code the acquisition optimizer screens candidates with -- so
+    # the geometry a candidate is accepted on is the geometry that gets evaluated, by
     # construction rather than by coincidence.
     dihedral_constraints = [(a, di.chain) for a, di in zip(angles, dihedrals)]
     try:

@@ -5,7 +5,7 @@ spiro, ~100 with the current pre-filter -- and every seed bouquet is given costs
 initial-design evaluation, so the seed set has to be cut to a handful.
 
 **Energy rank is the right default; these alternatives are not.** On a hand-picked set of
-hard molecules the hit sometimes sat at a deep energy rank, which suggested otherwise -- but
+hard molecules the hit sat at energy rank 9 on two molecules, which suggested otherwise -- but
 on the full 166-molecule population the hit is the lowest-energy seed far more often than
 not (median energy rank 0, 77 of 81 hits inside a k=8 energy prefix), and the
 geometry-aware rules displace good seeds: `energy` 77/81, `hybrid` 74/81, `geometry` 73/81.

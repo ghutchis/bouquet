@@ -153,7 +153,7 @@ class RingSeeds:
         ]
 
     def select(self, k: int, rule: str = "energy"):
-        """The ``k`` seed geometries to actually start a BO from, in selection order.
+        """The ``k`` seeds to use as initial-design points, in selection order.
 
         Every seed handed to bouquet costs one initial-design evaluation, and the
         metadynamics returns the product of per-ring-system states -- up to ~100 seeds --

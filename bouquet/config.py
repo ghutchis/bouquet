@@ -101,7 +101,7 @@ HIGH_D_DIHEDRAL_THRESHOLD = 12
 # Category-tied move auto-enable thresholds. Unlike low-mode, the category
 # move helps only when there is a repeat the tie can exploit, so it is gated on BOTH the
 # dihedral count AND max_spec (the largest tied fitted-library category = repeat units).
-# From the high_d_lowmode benchmark (scripts/cat_stratified.py on the 103-mol set): cat
+# From the high-d low-mode benchmark (scripts/cat_stratified.py on a 103-molecule set): cat
 # gain by max_spec is ~0 at <=4 (0.009 eV, coin-flip win) and rises with it; the d>=20
 # bins gain ~0.6 eV while the 14-20 bin is ~0.09 (near the 0.11 eV seed noise floor). The
 # CONTROL (d>=20 & max_spec<=4, large-but-irregular) has median gain -0.11: cat mildly

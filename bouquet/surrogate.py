@@ -744,7 +744,8 @@ def _compute_certificate(
         var_std = posterior.variance.reshape(-1)
         sd_std = var_std.clamp_min(0).sqrt()
         # Plain EI from the SAME posterior: calling base_acqf(pool) would re-run the
-        # posterior on the identical ~1024+n pool, doubling the certificate's cost.
+        # posterior on the identical ~1024+n pool, doubling the certificate's cost
+        # (~2.4 s/step at d=12).
         # The expression below is LogExpectedImprovement.forward verbatim (same
         # 1e-12 variance clamp, same helpers); base_acqf supplies best_f/maximize and
         # must stay the UNWRAPPED log-EI (no PiBO term) so the rule sees unbiased EI.

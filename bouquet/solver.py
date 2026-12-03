@@ -1582,7 +1582,7 @@ def _initialize_run_state(
         state.category.groups = category_groups
         state.category.rng = np.random.default_rng(seed + 88883)
         logger.info(
-            f"Category-tied move enabled: {len(dihedrals)} dihedrals tied into "
+            f"Category-tied move enabled: {len(dihedrals)} dihedrals partitioned into "
             f"{len(category_groups)} categor(y/ies)."
         )
 
@@ -1653,15 +1653,11 @@ def _initialize_run_state(
 
 def _log_guard_summary(state: OptimizationState) -> None:
     """Log how many evaluations each guard rejected during the search."""
-    for line in state.guard_stats.summary():
+    lines = state.guard_stats.summary()
+    if state.clash_feasibility is not None:
+        lines.append(state.clash_feasibility.summary())
+    for line in filter(None, lines):
         logger.info(line)
-    f = state.clash_feasibility
-    if f is not None and f.n_screened:
-        logger.info(
-            f"Clash constraint: screened {f.n_screened} candidate geometries, "
-            f"rejected {f.n_rejected} ({100.0 * f.n_rejected / f.n_screened:.1f}%) "
-            f"before any energy evaluation."
-        )
 
 
 def _finish_search(
