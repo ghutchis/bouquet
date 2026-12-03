@@ -293,7 +293,7 @@ def create_certificate_logger(log_path: Path, betas: tuple[float, ...]) -> Calla
     Writes the header to ``log_path`` (base columns + one ``lb_b<beta>`` column
     per entry in ``betas``), one row per BO step. Returned callable signature:
     ``(step, e_eval, e_best, n_calls, wall_s, cert)`` where ``cert`` is the dict
-    produced by ``solver._compute_certificate`` (keys ``mu_min``/``alpha_max`` and
+    produced by ``surrogate._compute_certificate`` (keys ``mu_min``/``alpha_max`` and
     ``lb``, a list of bounds aligned with ``betas``).
 
     Args:

@@ -10,11 +10,12 @@ correlation the GP would otherwise have to learn from data.
 
 Two pieces live here:
 
-* :class:`TorsionGeometry` -- a vectorized re-implementation of the sequential
-  ``Atoms.set_dihedral`` loop in :func:`bouquet.assess.evaluate_energy`. It exists
-  purely for speed: screening a few hundred candidates per BO step through ASE
-  costs more than the xTB evaluation it is meant to save. It reproduces ASE's
-  geometry to floating-point tolerance (see ``tests/test_clash.py``).
+* :class:`TorsionGeometry` -- a vectorized equivalent of a sequential
+  ``Atoms.set_dihedral`` loop, used both to build each evaluated geometry
+  (:func:`bouquet.assess.evaluate_energy`) and to screen candidates. Screening a few
+  hundred candidates per BO step through ASE would cost more than the xTB evaluation
+  it is meant to save. It reproduces ASE's geometry to floating-point tolerance (see
+  ``tests/test_clash.py``).
 
 * :class:`ClashDetector` -- the feasibility test itself, the worst non-bonded
   contact ratio ``min_ij dist_ij / (r_i + r_j)``.
@@ -29,7 +30,7 @@ Two exclusions matter and are not optional:
   against a 2.75 A vdW sum -- a ratio near 0.50, below any useful clash cut.
   Screening those pairs would reject precisely the folded, H-bonded conformers
   that are usually the global minimum. Polar-H...(N, O, F, S) pairs are dropped.
-  Measured on the 492-molecule stopbench set, the worst contact of the *relaxed
+  Measured on a 492-molecule benchmark set, the worst contact of the *relaxed
   start* geometries has a naive minimum of 0.483 (p5 = 0.622) but an
   H-bond-aware minimum of 0.761 (p5 = 0.806).
 

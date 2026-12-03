@@ -1,17 +1,17 @@
-"""Choosing WHICH ring-state seeds bouquet actually starts a BO from.
+"""Choosing WHICH ring-state seeds bouquet actually uses.
 
 The metadynamics returns the *product* of per-ring-system states -- 41 seeds on a 4-system
-spiro, ~100 with the current pre-filter -- and bouquet must run a torsional BO from each one
-it is given, so the seed set has to be cut to a handful.
+spiro, ~100 with the current pre-filter -- and every seed bouquet is given costs one
+initial-design evaluation, so the seed set has to be cut to a handful.
 
-**Energy rank is the right default; these alternatives are not.** On the Stage-0 hard core
-the hit sat at energy rank 9 twice (m077, m124), which suggested otherwise -- but on the full
-166-molecule Stage-1 population the hit is the lowest-energy seed far more often than not
-(median energy rank 0, 77 of 81 hits inside a k=8 energy prefix), and the geometry-aware
-rules displace good seeds: `energy` 77/81, `hybrid` 74/81, `geometry` 73/81. The Stage-0
-subset was selected for exactly the pathology that puts hits at deep ranks, so it could not
-generalize. Kept here because they remain the right tool if a future seed set really is
-energy-uninformative, and because keeping them makes that testable in one command.
+**Energy rank is the right default; these alternatives are not.** On a hand-picked set of
+hard molecules the hit sometimes sat at a deep energy rank, which suggested otherwise -- but
+on the full 166-molecule population the hit is the lowest-energy seed far more often than
+not (median energy rank 0, 77 of 81 hits inside a k=8 energy prefix), and the
+geometry-aware rules displace good seeds: `energy` 77/81, `hybrid` 74/81, `geometry` 73/81.
+The hand-picked set was chosen for exactly the pathology that puts hits at deep ranks, so
+it could not generalize. The other rules are kept because they remain the right tool if a
+future seed set really is energy-uninformative, and keeping them makes that testable.
 
 These rules all reorder the SAME seeds -- no extra sampling, no extra quenching -- so any of
 them can be scored offline against a finished run (`scripts/ring_seed_selection.py`).
@@ -72,8 +72,8 @@ def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int
                       to ``energy`` on a single-ring-system molecule -- every seed is a
                       distinct state of that one system, so "novel state" orders them by
                       energy and nothing moves. That is most of the benchmark's
-                      hit-carrying molecules, and it is why m077's rank-9 hit survives no
-                      label rule. Geometry keeps discriminating there.
+                      hit-carrying molecules, and it is why a rank-9 hit survives no label
+                      rule. Geometry keeps discriminating there.
     ``hybrid``     -- half the budget by energy, half by geometric farthest-point. Pure
                       ``geometry`` trades near-in hits for far-out ones; this keeps both.
 
@@ -97,8 +97,8 @@ def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int
         pts = [_ring_coords(seeds[i], ring_idx) for i in range(n)]
         # `hybrid` spends the first half of the budget on the energy ranking and the rest on
         # geometric spread. Pure `geometry` starts from the single lowest-energy seed and
-        # then jumps straight to the extremes, which recovers the far-out hits (m124, m077 at
-        # energy rank 9) but drops near-in ones that energy would have kept (m020 at rank 1).
+        # then jumps straight to the extremes, which recovers far-out hits (energy rank 9)
+        # but drops near-in ones that energy would have kept (rank 1).
         # Reserving half the budget for each keeps both kinds.
         n_energy = max(1, k // 2) if rule == "hybrid" else 1
         return farthest_point_select(

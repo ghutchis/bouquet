@@ -743,11 +743,10 @@ def _compute_certificate(
         mu_std = posterior.mean.reshape(-1)  # maximize-space mean
         var_std = posterior.variance.reshape(-1)
         sd_std = var_std.clamp_min(0).sqrt()
-        # Plain EI from the SAME posterior. This used to call base_acqf(pool), which
-        # re-ran the posterior on the identical ~1024+n pool -- half the certificate's
-        # cost (~2.4 s/step late at d=12 on the cluster). The expression below is
-        # LogExpectedImprovement.forward verbatim (same 1e-12 variance clamp, same
-        # helpers), so alpha_max is unchanged; base_acqf supplies best_f/maximize and
+        # Plain EI from the SAME posterior: calling base_acqf(pool) would re-run the
+        # posterior on the identical ~1024+n pool, doubling the certificate's cost.
+        # The expression below is LogExpectedImprovement.forward verbatim (same
+        # 1e-12 variance clamp, same helpers); base_acqf supplies best_f/maximize and
         # must stay the UNWRAPPED log-EI (no PiBO term) so the rule sees unbiased EI.
         sigma = var_std.clamp_min(1e-12).sqrt()
         log_ei = _plain_log_ei(mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize)

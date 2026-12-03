@@ -50,9 +50,8 @@ class BivariateTopology(Enum):
 
 
 # Mapping from topology to (min_atoms, dihedral1_indices, dihedral2_indices).
-# These mirror the PAIRS table in the torsion-library generator
-# (~/torsions/rdtorsion2d-parallel.py) that the fitted priors are measured with,
-# so the atom ordering here must not be "tidied".
+# These mirror the PAIRS table of the torsion-library generator that the fitted
+# priors are measured with, so the atom ordering here must not be "tidied".
 TOPOLOGY_DEFINITIONS: dict[BivariateTopology, tuple[int, tuple[int, ...], tuple[int, ...]]] = {
     BivariateTopology.ADJACENT: (5, (0, 1, 2, 3), (1, 2, 3, 4)),
     BivariateTopology.SKIP_ONE: (6, (0, 1, 2, 3), (2, 3, 4, 5)),

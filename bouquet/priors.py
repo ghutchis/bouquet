@@ -313,13 +313,10 @@ class DihedralPriorModule(nn.Module):
 
         The input is the *dihedral angle itself* -- the same value that is handed
         to ``set_dihedral`` when the geometry is built -- so 0 in must map to 0
-        radians. This previously computed ``(x / 180 - 1) * pi``, i.e.
-        ``radians(x) - pi``, while the component means went in unshifted via
-        ``math.radians(mu)``: every prior mode was therefore scored 180 deg away
-        from where it was declared (the built-in sp3_sp3 means 60/180/300 peaked
-        at 240/0/120, putting gauche minima on eclipsed positions), and
-        ``peak_modes`` -- which reports ``degrees(mu)`` unshifted -- disagreed
-        with ``forward`` by half a turn.
+        radians. The component means are stored as ``math.radians(mu)``, unshifted,
+        so any offset here would score every mode away from where it is declared
+        (a half-turn shift puts sp3_sp3 gauche minima on eclipsed positions) and
+        make ``forward`` disagree with ``peak_modes``, which reports ``degrees(mu)``.
         """
         if self.input_in_degrees:
             # Input is [0, 360) degrees

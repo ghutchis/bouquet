@@ -1,4 +1,5 @@
-"""Methods for solving the conformer option problem"""
+"""The Bayesian-optimization conformer search: run state, initial design, the search
+loop and the final relaxation (:func:`run_optimization`)."""
 
 from __future__ import annotations
 
@@ -543,8 +544,8 @@ def plan_initial_points(
 # feasible behaves exactly as before, then narrows. Narrowing is guaranteed to
 # succeed eventually because the start geometry is itself feasible -- and it has to
 # narrow, because on a crowded molecule the feasible fraction collapses with width:
-# measured on m279_d12 (d=12) it is 4.8% at 90 degrees but 72% at 15, and on the
-# bulkier m278_d12, 0.2% at 90 versus 72% at 15. Resampling at a fixed 90 degrees
+# on one crowded d=12 molecule it is 4.8% at 90 degrees but 72% at 15, and on a
+# bulkier one 0.2% at 90 versus 72% at 15. Resampling at a fixed 90 degrees
 # therefore starves the initial design exactly where the search can least afford it.
 _INIT_RESAMPLE_WIDTHS = (INITIAL_GUESS_STD, 60.0, 45.0, 30.0, 20.0, 15.0, 10.0)
 # Oversampling factor per round: draw more than the shortfall so a round with a low
@@ -812,9 +813,9 @@ def _run_optimization_loop(
         # by a committed move + UNCONSTRAINED relax that combines selection and
         # evaluation, so it short-circuits the standard step. Two flavors, checked in
         # order and mutually exclusive per step:
-        #   Phase 3  category move -- tie same-SMARTS-category dihedrals (chemistry-defined
-        #             embedding, available from step 0); takes precedence when enabled.
-        #   Phase 2.5 low-mode move -- kick along a data-derived PCA soft mode.
+        #   category move -- tie same-SMARTS-category dihedrals (a chemistry-defined
+        #                    embedding, available from step 0); takes precedence.
+        #   low-mode move -- kick along a data-derived PCA soft mode.
         collective_result = None
         used_gc = False
         t_collective = 0.0
@@ -841,8 +842,7 @@ def _run_optimization_loop(
             # Collective (low-mode / category) step: no GP fit or acquisition ran, so
             # there is no posterior to certify (mu_min/alpha_max/lb stay blank). The
             # whole cost is the committed kick + UNCONSTRAINED relax (GFN2); record it
-            # in its own t_collective bucket so the row is still logged. Previously
-            # cert_out was None here, which dropped the row and hid this time entirely.
+            # in its own t_collective bucket so the row is still logged.
             cert_out = (
                 {"t_select": 0.0, "t_eval": 0.0, "t_collective": t_collective}
                 if state.cert_log is not None
@@ -944,7 +944,7 @@ def _run_optimization_loop(
 
     for line in (
         state.lowmode.summary(n_steps),
-        state.category.summary(n_steps, len(dihedrals)),
+        state.category.summary(n_steps),
         state.crossover.summary(n_steps),
     ):
         if line:
@@ -1582,9 +1582,8 @@ def _initialize_run_state(
         state.category.groups = category_groups
         state.category.rng = np.random.default_rng(seed + 88883)
         logger.info(
-            f"Phase 3 category move enabled: {len(category_groups)} categor(y/ies) "
-            f"for {len(dihedrals)} dihedrals (embedding dim "
-            f"{len(category_groups)})."
+            f"Category-tied move enabled: {len(dihedrals)} dihedrals tied into "
+            f"{len(category_groups)} categor(y/ies)."
         )
 
     # Species guard: adopt the (relaxed) start structure's covalent bond set as the
@@ -1621,7 +1620,7 @@ def _initialize_run_state(
             "run_optimization; searching the unconstrained torsion box."
         )
 
-    # Graph-aware genetic subtree crossover (Phase 3): auto-enables at d >= 6
+    # Graph-aware genetic subtree crossover: auto-enables at d >= GC_D_THRESHOLD
     # when mol is available (or forced via opts.gc_every > 0; 0 disables).
     gc_every = opts.resolve_gc_every(n_dihedrals, has_mol=mol is not None)
     if gc_every > 0:
@@ -1654,23 +1653,10 @@ def _initialize_run_state(
 
 def _log_guard_summary(state: OptimizationState) -> None:
     """Log how many evaluations each guard rejected during the search."""
-    stats = state.guard_stats
-    if stats.bond_forms:
-        logger.info(
-            f"Species guard: rejected {stats.bond_forms} evaluation(s) whose "
-            f"relaxation formed a new bond (collapsed geometry)."
-        )
-    if stats.bond_breaks:
-        logger.info(
-            f"--retain-bonds: rejected {stats.bond_breaks} evaluation(s) that broke a bond."
-        )
-    if stats.collective_clash_rejects:
-        logger.info(
-            f"Clash constraint: rejected {stats.collective_clash_rejects} collective "
-            f"move(s) before evaluation."
-        )
-    if state.clash_feasibility is not None and state.clash_feasibility.n_screened:
-        f = state.clash_feasibility
+    for line in state.guard_stats.summary():
+        logger.info(line)
+    f = state.clash_feasibility
+    if f is not None and f.n_screened:
         logger.info(
             f"Clash constraint: screened {f.n_screened} candidate geometries, "
             f"rejected {f.n_rejected} ({100.0 * f.n_rejected / f.n_screened:.1f}%) "

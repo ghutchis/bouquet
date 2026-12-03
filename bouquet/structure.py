@@ -536,7 +536,6 @@ def get_conformers_from_file(filename: str, max_conformers: int = 0) -> list[Ato
     if len(conformers) == 0:
         raise ValueError(f"No conformers found in file: {filepath}")
 
-    logger.info(f"Read {len(conformers)} conformers from {filepath}")
     return conformers
 
 

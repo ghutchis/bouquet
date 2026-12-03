@@ -1,4 +1,4 @@
-"""Tests for Phase 3 MMFF-screened graph-aware genetic subtree crossover."""
+"""Tests for the MMFF-screened graph-aware genetic subtree crossover."""
 
 from __future__ import annotations
 

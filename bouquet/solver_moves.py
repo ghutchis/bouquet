@@ -80,8 +80,7 @@ class LowModeState:
         if self.prob <= 0:
             return None
         return (
-            f"Phase 2.5: {self.count} low-mode (kick + unconstrained-relax) "
-            f"move(s) of {n_steps} BO steps."
+            f"Low-mode moves: {self.count} of {n_steps} BO steps (kick + unconstrained relaxation)."
         )
 
 
@@ -103,13 +102,13 @@ class CategoryState:
     Z: list = field(default_factory=list)
     Y: list = field(default_factory=list)
 
-    def summary(self, n_steps: int, n_dihedrals: int) -> str | None:
+    def summary(self, n_steps: int) -> str | None:
         if self.prob <= 0:
             return None
-        n_groups = len(self.groups) if self.groups else 0
+        groups = self.groups or []
         return (
-            f"Phase 3: {self.count} category-tied move(s) of {n_steps} BO "
-            f"steps over {n_groups} categor(y/ies) for {n_dihedrals} dihedrals."
+            f"Category-tied moves: {self.count} of {n_steps} BO steps "
+            f"({len(groups)} categor(y/ies) over {sum(map(len, groups))} dihedrals)."
         )
 
 
@@ -136,11 +135,11 @@ class CrossoverState:
         )
 
 
-# Phase 2.5 low-mode move relaxation budgets. The constrained pre-relax removes the
-# worst clashes at the kicked dihedrals; the UNCONSTRAINED relax then lets every DOF
+# Collective-move relaxation budgets. The constrained pre-relax removes the worst
+# clashes at the kicked dihedrals; the UNCONSTRAINED relax then lets every DOF
 # (dihedrals included) slide to the nearest local minimum -- the step that bends a
-# straight kick onto the curved fold valley (the straight-line dihedral path is
-# clash-barrier-blocked; see the Phase 2.4 diagnostics in bouquet_hdbo_plan.md).
+# straight kick onto the curved fold valley, whose straight-line dihedral path is
+# blocked by a clash barrier.
 _LOWMODE_CONSTRAINED_STEPS = 20
 # Unconstrained relax budget for a collective (low-mode / category) move.
 _LOWMODE_FREE_STEPS = 100
@@ -277,7 +276,7 @@ def low_mode_move(
     #  "pca" -- top-k position-PCA of the low-energy set (the default and benchmark
     #           winner: adaptive directions that re-aim as relaxation walks the incumbent).
     #  "enm" -- softest elastic-network modes projected into torsion space (bouquet.enm);
-    #           DORMANT: data-independent, lost to PCA in the Phase-C benchmark.
+    #           dormant: data-independent, and it lost to PCA in benchmarking.
     V = None
     if state.opts.lowmode_kick_dir == "enm":
         from bouquet.enm import enm_dihedral_modes
@@ -434,7 +433,7 @@ def category_move(
 
 
 # ---------------------------------------------------------------------------
-# Graph-aware genetic subtree crossover (Phase 3)
+# Graph-aware genetic subtree crossover
 # ---------------------------------------------------------------------------
 # Recombines distinct low-energy basins along connected molecular subgraphs
 # (splitting at rotatable bridge bonds) to preserve local correlated motifs

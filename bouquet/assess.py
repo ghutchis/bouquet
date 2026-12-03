@@ -82,9 +82,9 @@ def evaluate_energy(
     # Make a copy of the input
     atoms = atoms.copy()
 
-    # Set the dihedral angles to desired settings. TorsionGeometry applies exactly
-    # the sequential set_dihedral loop this used to run inline (verified against
-    # ASE to ~1e-13 A in tests/test_clash.py) but vectorized, and it is the same
+    # Set the dihedral angles. TorsionGeometry is a vectorized equivalent of a
+    # sequential ASE set_dihedral loop (agreeing to ~1e-13 A, see
+    # tests/test_clash.py), and it is the same
     # code the acquisition optimizer screens candidates with -- so the geometry a
     # candidate is accepted on is the geometry that gets evaluated, by
     # construction rather than by coincidence.
@@ -263,8 +263,8 @@ def reset_calculators(*calcs: Calculator) -> None:
     it back as the SCF restart guess. That is a speed win on a smooth trajectory
     and a catastrophe after a collapsed geometry: the SCF settles into a spurious
     solution and every *subsequent* evaluation inherits it, returning energies
-    ~100 eV below the start for geometries that are perfectly intact. Measured on
-    m216_d09, one clashed initial guess made the next four guesses report -102.8,
+    ~100 eV below the start for geometries that are perfectly intact. On one d=9
+    molecule, a single clashed initial guess made the next four guesses report -102.8,
     -102.2, -72.7 and -105.8 eV; after a reset the same four give -0.5, +0.2,
     +3.4 and +2.0 eV.
 

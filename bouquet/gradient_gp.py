@@ -1,7 +1,7 @@
 """Gradient-enhanced periodic GP that exposes a function-*value* posterior.
 
-This is the integration layer for gradient-enhanced BO (see
-``docs/gradient_enhanced_bo.md``). It trains a GP on stacked ``[E, dE/dtheta]``
+This is the integration layer for gradient-enhanced BO. It trains a GP on stacked
+``[E, dE/dtheta]``
 observations using :class:`bouquet.periodic_grad_kernel.PeriodicKernelGrad`, but
 exposes only the marginal posterior over the function value ``E``. Acquisition
 functions that expect a single-output model -- BoTorch's
@@ -13,14 +13,12 @@ Conventions
 -----------
 The model is unit-agnostic: it takes inputs ``X`` (n x d), values ``Y`` (n x 1)
 and gradients ``dY/dX`` (n x d) that must all be expressed in the *same*
-coordinate system and scaling. The caller (the solver) is responsible for the
-``train_X / 360`` normalization, the maximization sign flip, and standardizing
-``Y`` (with the matching ``1/std`` factor on the gradients).
+coordinate system and scaling. The caller (:func:`bouquet.surrogate.select_next_point`)
+is responsible for folding torsions into the unit cube, the maximization sign flip,
+and standardizing ``Y`` (with the matching ``1/std`` factor on the gradients).
 
-Period note: for inputs normalized so that a full turn is 1.0 (the solver's
-``/360`` convention) the correct periodic ``period_length`` is ``1.0``, not the
-``360`` used by the value-only ``surrogate.make_covar_module`` -- see the
-module docstring of ``periodic_grad_kernel`` and the project notes.
+Inputs span one period per unit, so the periodic ``period_length`` is ``1.0``, as in
+the value-only kernel of :func:`bouquet.surrogate.make_covar_module`.
 """
 
 from __future__ import annotations
