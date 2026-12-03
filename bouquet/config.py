@@ -39,7 +39,7 @@ KERNEL_ARMS = ("product", "ard")
 # their CREST global minimum -- on the merged stopbench+autosteps benchmark, fit over the
 # well-sampled d2-7 range and extrapolated with a floor and a cap:
 #
-#     auto_total(d) = min(AUTO_STEPS_CAP, max(AUTO_STEPS_FLOOR,
+#     auto_total_budget(d) = min(AUTO_STEPS_CAP, max(AUTO_STEPS_FLOOR,
 #                         round(AUTO_STEPS_COEF * d**AUTO_STEPS_POWER)))
 #
 # d=1 carries a fixed init/search overhead (the floor) a through-origin power law can't
@@ -347,32 +347,24 @@ DEFAULT_OPTIMIZER_METHOD = "gfnff"
 NUM_THREADS = 4
 
 
-def _check_choice(name: str, value, choices) -> None:
+def check_choice(name: str, value, choices) -> None:
     """Raise ``ValueError`` unless ``value`` is one of ``choices``."""
     if value not in choices:
         raise ValueError(f"{name} must be one of {choices}, got {value!r}.")
 
 
-def _check_range(
-    name: str, value, lo=None, hi=None, *, lo_open: bool = False, note: str = ""
-) -> None:
-    """Raise ``ValueError`` unless ``lo <= value <= hi`` (``lo < value`` with
-    ``lo_open``). ``None`` passes: it is the "auto" sentinel wherever it is allowed.
-    ``note`` documents the special values in the message, e.g. ``"0 = off"``."""
-    if value is None:
-        return
-    below = lo is not None and (value <= lo if lo_open else value < lo)
-    if below or (hi is not None and value > hi):
-        bounds = " and ".join(
-            b
-            for b in (
-                f"{'>' if lo_open else '>='} {lo}" if lo is not None else "",
-                f"<= {hi}" if hi is not None else "",
-            )
-            if b
-        )
+def _check_min(name: str, value, lo, note: str = "") -> None:
+    """Raise ``ValueError`` if ``value < lo``. ``None`` (the "auto" sentinel, where
+    allowed) passes; ``note`` names the special values, e.g. ``"0 = off"``."""
+    if value is not None and value < lo:
         suffix = f" ({note})" if note else ""
-        raise ValueError(f"{name} must be {bounds}{suffix}, got {value!r}.")
+        raise ValueError(f"{name} must be >= {lo}{suffix}, got {value!r}.")
+
+
+def _check_prob(name: str, value) -> None:
+    """Raise ``ValueError`` unless ``value`` is None (auto) or in [0, 1]."""
+    if value is not None and not 0.0 <= value <= 1.0:
+        raise ValueError(f"{name} must be in [0, 1] or None (auto), got {value!r}.")
 
 
 def _coerce_paths(obj, *names: str) -> None:
@@ -481,7 +473,7 @@ class RunOptions:
     # (--geometry-log) appends the geometry at each best-so-far improvement to a
     # multi-frame XYZ.
     cert_log_path: Path | None = None
-    cert_betas: tuple = DEFAULT_CERTIFICATE_BETAS
+    cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS
     geom_log_path: Path | None = None
     # Per-evaluation (coords, energy) trail; overrides out_dir/structures.csv so a
     # benchmark can collect every trial's trail into one directory.
@@ -521,29 +513,30 @@ class RunOptions:
         # Validated here so a bad value fails at configuration time rather than deep
         # in the search (e.g. a gradient window <= 0 would silently keep everything,
         # and an unknown kick direction would silently fall back to PCA).
-        _check_choice("gradient_keep", self.gradient_keep, GRADIENT_KEEP_MODES)
-        _check_choice("lowmode_kick_dir", self.lowmode_kick_dir, LOWMODE_KICK_DIRS)
-        _check_choice("ensemble_explore_mode", self.ensemble_explore_mode, ENSEMBLE_EXPLORE_MODES)
-        _check_choice("kernel_arm", self.kernel_arm, KERNEL_ARMS)
-        _check_choice("lengthscale_prior", self.lengthscale_prior, LENGTHSCALE_PRIORS)
-        _check_range(
+        check_choice("gradient_keep", self.gradient_keep, GRADIENT_KEEP_MODES)
+        check_choice("lowmode_kick_dir", self.lowmode_kick_dir, LOWMODE_KICK_DIRS)
+        check_choice("ensemble_explore_mode", self.ensemble_explore_mode, ENSEMBLE_EXPLORE_MODES)
+        check_choice("kernel_arm", self.kernel_arm, KERNEL_ARMS)
+        check_choice("lengthscale_prior", self.lengthscale_prior, LENGTHSCALE_PRIORS)
+        _check_min(
             "gradient_window", self.gradient_window, 0, note="0 = derive from gradient_matrix_cap"
         )
-        _check_range("gradient_matrix_cap", self.gradient_matrix_cap, 0, note="0 = uncapped")
-        _check_range("gradient_window_min", self.gradient_window_min, 1)
-        _check_range("acq_num_restarts", self.acq_num_restarts, 1)
-        _check_range("acq_raw_samples", self.acq_raw_samples, 1)
-        _check_range(
+        _check_min("gradient_matrix_cap", self.gradient_matrix_cap, 0, note="0 = uncapped")
+        _check_min("gradient_window_min", self.gradient_window_min, 1)
+        _check_min("acq_num_restarts", self.acq_num_restarts, 1)
+        _check_min("acq_raw_samples", self.acq_raw_samples, 1)
+        _check_min(
             "ensemble_steps", self.ensemble_steps, -1, note="-1 = auto, 0 = passive harvest only"
         )
-        _check_range("ensemble_diversity", self.ensemble_diversity, 0, note="0 = off")
-        _check_range("prior_exponent_floor", self.prior_exponent_floor, 0)
-        _check_range("lowmode_prob", self.lowmode_prob, 0.0, 1.0, note="None = auto")
-        _check_range("category_prob", self.category_prob, 0.0, 1.0, note="None = auto")
-        _check_range("gc_every", self.gc_every, 0, note="0 = off, None = auto")
-        _check_range("gc_warmup", self.gc_warmup, 0)
-        _check_range("ring_grafts", self.ring_grafts, 0, note="0 = off")
-        _check_range("clash_threshold", self.clash_threshold, 0, lo_open=True)
+        _check_min("ensemble_diversity", self.ensemble_diversity, 0, note="0 = off")
+        _check_min("prior_exponent_floor", self.prior_exponent_floor, 0)
+        _check_prob("lowmode_prob", self.lowmode_prob)
+        _check_prob("category_prob", self.category_prob)
+        _check_min("gc_every", self.gc_every, 0, note="0 = off, None = auto")
+        _check_min("gc_warmup", self.gc_warmup, 0)
+        _check_min("ring_grafts", self.ring_grafts, 0, note="0 = off")
+        if self.clash_threshold <= 0:
+            raise ValueError(f"clash_threshold must be positive, got {self.clash_threshold!r}.")
 
     # ---- auto-default resolution (the "auto"/None sentinels -> concrete values) ----
     # Kept next to the fields and thresholds they read; run_optimization calls these

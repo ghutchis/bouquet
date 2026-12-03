@@ -111,9 +111,9 @@ def _all_feasible(angles):
     return np.ones(len(np.atleast_2d(angles)), dtype=bool)
 
 
-def _select(cert_out, prior_exponent, floor):
+def _select(prior_exponent, floor, certificate=True):
     x_deg, e, grad = _data()
-    result = select_next_point(
+    return select_next_point(
         x_deg,
         e,
         SurrogateSettings(
@@ -123,20 +123,18 @@ def _select(cert_out, prior_exponent, floor):
         prior_exponent=prior_exponent,
         observed_gradients=grad,
         use_gradients=True,
-        return_certificate=cert_out is not None,
+        return_certificate=certificate,
         feasible=_all_feasible,
     )
-    if cert_out is not None:
-        cert_out.update(result.certificate)
-    return result.candidate_deg
 
 
 def test_diagnostics_populated_and_do_not_change_candidate():
-    cert: dict = {}
-    with_diag = _select(cert, prior_exponent=0.5, floor=1e-4)
-    without = _select(None, prior_exponent=0.5, floor=1e-4)
-    np.testing.assert_array_equal(with_diag, without)
+    with_diag = _select(prior_exponent=0.5, floor=1e-4)
+    without = _select(prior_exponent=0.5, floor=1e-4, certificate=False)
+    np.testing.assert_array_equal(with_diag.candidate_deg, without.candidate_deg)
+    assert without.certificate is None
 
+    cert = with_diag.certificate
     assert cert["acq_restarts"] == 4
     assert cert["acq_calls"] >= 1
     assert cert["acq_points"] >= cert["acq_calls"]
@@ -147,19 +145,13 @@ def test_diagnostics_populated_and_do_not_change_candidate():
 
 
 def test_prior_floor_drops_pibo():
-    below: dict = {}
-    _select(below, prior_exponent=5e-5, floor=1e-4)
-    assert below["t_prior"] == 0.0
-
+    assert _select(prior_exponent=5e-5, floor=1e-4).certificate["t_prior"] == 0.0
     # floor 0 restores the old "any positive exponent" behaviour
-    kept: dict = {}
-    _select(kept, prior_exponent=5e-5, floor=0.0)
-    assert kept["t_prior"] > 0.0
-
+    assert _select(prior_exponent=5e-5, floor=0.0).certificate["t_prior"] > 0.0
     # below the floor is exactly the no-prior acquisition
     np.testing.assert_array_equal(
-        _select(None, prior_exponent=5e-5, floor=1e-4),
-        _select(None, prior_exponent=0.0, floor=1e-4),
+        _select(prior_exponent=5e-5, floor=1e-4, certificate=False).candidate_deg,
+        _select(prior_exponent=0.0, floor=1e-4, certificate=False).candidate_deg,
     )
 
 

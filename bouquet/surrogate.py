@@ -33,7 +33,7 @@ import time
 import warnings
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -67,6 +67,7 @@ from bouquet.config import (
     GP_PERIOD_LENGTH_STD,
     GRADIENT_KEEP_MODES,
     KERNEL_ARMS,
+    check_choice,
 )
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
 from bouquet.topology import has_symmetric_rotor
@@ -184,8 +185,7 @@ def make_covar_module(
     :class:`_SymmetryPeriodicKernel` so dimension ``j`` has effective lengthscale
     ``m_j^2 * l`` (preserving physical angular curvature under ``u_j = m_j * x_j``).
     """
-    if arm not in KERNEL_ARMS:
-        raise ValueError(f"arm must be one of {KERNEL_ARMS}, got {arm!r}")
+    check_choice("arm", arm, KERNEL_ARMS)
     ard = arm == "ard" and num_dims >= 2
 
     base_kwargs: dict = dict(
@@ -296,8 +296,7 @@ def _restrict_gradient_mask(
     refining the incumbent basin), or 'both' (half each, union). Points are
     selected only among those already in ``mask`` (gradient-valid, clamp-inactive);
     every point still contributes its value. No-op if <= window valid gradients."""
-    if mode not in GRADIENT_KEEP_MODES:
-        raise ValueError(f"gradient keep mode must be one of {GRADIENT_KEEP_MODES}; got {mode!r}")
+    check_choice("gradient keep mode", mode, GRADIENT_KEEP_MODES)
     valid = torch.nonzero(mask, as_tuple=False).flatten()  # ascending obs order
     if window <= 0 or valid.numel() <= window:
         return mask
@@ -768,19 +767,20 @@ def _compute_certificate(
 class SurrogateSettings:
     """GP and acquisition settings for one search, fixed for the whole run.
 
-    Built once per run with :meth:`from_run_options`; the per-step inputs (data,
+    A run builds one with :meth:`from_run_options`; the per-step inputs (data,
     decayed prior exponent, frozen hyperparameters, feasibility region) are passed to
-    :func:`select_next_point` directly. The defaults describe a plain value-only
-    product-kernel GP with every gradient kept: what a caller that sets nothing gets.
+    :func:`select_next_point` directly. The defaults are the library defaults for a
+    caller that sets nothing (a value-only product-kernel GP that keeps every
+    gradient), not a run's configuration: ``RunOptions`` caps the gradient matrix.
     """
 
     kernel_arm: str = "product"
     # Resolved value-only-GP lengthscale prior: "none" or "dim_scaled".
     lengthscale_prior: str = "none"
-    # Per-dihedral rotational symmetry orders (None = all asymmetric).
+    # Per-dihedral rotational symmetry orders; normalized to None when every rotor
+    # is asymmetric, so `symmetry_orders is not None` means "fold by symmetry".
     symmetry_orders: tuple[int, ...] | None = None
-    # Gradient-GP window (see resolve_gradient_window). These defaults keep every
-    # gradient; RunOptions caps the matrix instead.
+    # Gradient-GP window (see resolve_gradient_window).
     gradient_window: int = 0
     gradient_matrix_cap: int = 0
     gradient_window_min: int = 1
@@ -792,6 +792,11 @@ class SurrogateSettings:
     # Confidence multipliers for the certificate lower bound mu - beta * sigma.
     cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS
 
+    def __post_init__(self) -> None:
+        orders = self.symmetry_orders
+        normalized = tuple(orders) if has_symmetric_rotor(orders) else None
+        object.__setattr__(self, "symmetry_orders", normalized)
+
     @classmethod
     def from_run_options(
         cls,
@@ -800,24 +805,14 @@ class SurrogateSettings:
         lengthscale_prior: str,
         symmetry_orders: Sequence[int] | None,
     ) -> SurrogateSettings:
-        """Settings for a run: ``opts`` plus its resolved lengthscale prior and the
-        molecule's symmetry orders."""
-        return cls(
-            kernel_arm=opts.kernel_arm,
-            lengthscale_prior=lengthscale_prior,
-            symmetry_orders=None if symmetry_orders is None else tuple(symmetry_orders),
-            gradient_window=opts.gradient_window,
-            gradient_matrix_cap=opts.gradient_matrix_cap,
-            gradient_window_min=opts.gradient_window_min,
-            gradient_keep=opts.gradient_keep,
-            acq_num_restarts=opts.acq_num_restarts,
-            acq_raw_samples=opts.acq_raw_samples,
-            prior_exponent_floor=opts.prior_exponent_floor,
-            cert_betas=tuple(opts.cert_betas),
-        )
+        """Settings for a run: the same-named ``opts`` fields plus the resolved
+        lengthscale prior and the molecule's symmetry orders."""
+        shared = {f.name: getattr(opts, f.name) for f in fields(cls) if hasattr(opts, f.name)}
+        shared.update(lengthscale_prior=lengthscale_prior, symmetry_orders=symmetry_orders)
+        return cls(**shared)
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class AcquisitionResult:
     """What one :func:`select_next_point` call produced."""
 
@@ -853,7 +848,7 @@ def _plain_log_ei(mean: torch.Tensor, sigma: torch.Tensor, best_f, maximize: boo
     return _log_ei_helper(u)
 
 
-def _standardize_targets(
+def standardize_targets(
     energies: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Turn relative energies (eV, lower is better) into GP targets.
@@ -902,9 +897,9 @@ def _build_acquisition(
             "module with create_prior_module (or input_in_degrees=False)."
         )
     prior = (
-        _SymmetryScaledPrior(prior_module, settings.symmetry_orders)
-        if has_symmetric_rotor(settings.symmetry_orders)
-        else prior_module
+        prior_module
+        if settings.symmetry_orders is None
+        else _SymmetryScaledPrior(prior_module, settings.symmetry_orders)
     )
     # Log-EI and the prior's log probability combine additively under log=True
     # (logEI + exponent * log_prior), the correct PiBO form; without it botorch would
@@ -959,13 +954,12 @@ def select_next_point(
     # period in the GP.
     settings = settings or SurrogateSettings()
     num_dims = train_X.shape[1]
-    symmetry_orders = settings.symmetry_orders
-    periods_t, periods_deg = fold_periods(symmetry_orders, num_dims, train_X.dtype, train_X.device)
-    symmetry = symmetry_orders if has_symmetric_rotor(symmetry_orders) else None
+    symmetry = settings.symmetry_orders
+    periods_t, periods_deg = fold_periods(symmetry, num_dims, train_X.dtype, train_X.device)
     train_x = deg_to_unit(train_X, periods_t)
-    targets, energy_cap, y_std, neg_mean = _standardize_targets(energies)
+    targets, energy_cap, y_std, neg_mean = standardize_targets(energies)
 
-    result = AcquisitionResult(candidate_deg=None)
+    gp_hypers = certificate = None
     t_fit0 = time.perf_counter()
     with suppress_fit_warnings():
         if use_gradients and observed_gradients is not None:
@@ -985,7 +979,7 @@ def select_next_point(
                 symmetry_orders=symmetry,
             )
             if return_hypers:
-                result.gp_hypers = {k: v.detach().clone() for k, v in gp.state_dict().items()}
+                gp_hypers = {k: v.detach().clone() for k, v in gp.state_dict().items()}
         else:
             gp = fit_value_gp(
                 train_x,
@@ -1021,17 +1015,16 @@ def select_next_point(
     # it offline would cost a re-run), with the unwrapped log-EI so the stopping rule
     # sees the unbiased acquisition.
     if return_certificate:
-        cert = {"t_gp_fit": t_gp_fit, "t_acq": t_acq, "t_prior": 0.0, **acq_stats}
+        certificate = {"t_gp_fit": t_gp_fit, "t_acq": t_acq, "t_prior": 0.0, **acq_stats}
         t_cert0 = time.perf_counter()
-        cert.update(
+        certificate.update(
             _compute_certificate(
                 gp, base_acqf, train_x, candidate, y_std, neg_mean, settings.cert_betas
             )
         )
-        cert["t_cert"] = time.perf_counter() - t_cert0
-        result.certificate = cert
+        certificate["t_cert"] = time.perf_counter() - t_cert0
 
     # Map the candidate from [0, 1]^d back to degrees in [0, 360 / m_j) (.cpu() so a
     # CUDA run can hand the array to numpy).
-    result.candidate_deg = candidate.detach().cpu().numpy()[0, :] * periods_deg
-    return result
+    candidate_deg = candidate.detach().cpu().numpy()[0, :] * periods_deg
+    return AcquisitionResult(candidate_deg, gp_hypers, certificate)

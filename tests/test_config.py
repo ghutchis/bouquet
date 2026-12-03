@@ -253,29 +253,17 @@ class TestValidation:
         assert "--use-gradients with --relax" in capsys.readouterr().err
 
     def test_cli_flags_set_run_option_fields(self):
-        from bouquet.cli import _RUN_DEFAULTS, build_parser
+        from bouquet.cli import build_parser, run_options_from_args
         from bouquet.config import RunOptions
 
-        args = build_parser().parse_args(
-            [
-                "--smiles",
-                "C",
-                "--kernel",
-                "ard",
-                "--prior-exponent",
-                "0.3",
-                "--certificate-betas",
-                "1,2",
-            ]
+        parser = build_parser()
+        argv = ["--smiles", "C", "--kernel", "ard", "--prior-exponent", "0.3"]
+        opts = run_options_from_args(
+            parser, parser.parse_args([*argv, "--certificate-betas", "1,2"])
         )
-        opts = RunOptions(**{n: getattr(args, n) for n in _RUN_DEFAULTS if hasattr(args, n)})
         assert (opts.kernel_arm, opts.initial_prior_exponent, opts.cert_betas) == (
             "ard",
             0.3,
             (1.0, 2.0),
         )
-        defaults = build_parser().parse_args(["--smiles", "C"])
-        assert (
-            RunOptions(**{n: getattr(defaults, n) for n in _RUN_DEFAULTS if hasattr(defaults, n)})
-            == RunOptions()
-        )
+        assert run_options_from_args(parser, parser.parse_args(["--smiles", "C"])) == RunOptions()

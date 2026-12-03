@@ -448,3 +448,10 @@ class TestDropTrivialHC3Rotors:
             mol=mol,
         )
         assert len(final_atoms) == len(atoms)
+
+
+def test_surrogate_settings_normalize_asymmetric_orders():
+    """All-asymmetric orders normalize to None, so `is not None` means "fold"."""
+    assert SurrogateSettings(symmetry_orders=(1, 1, 1)).symmetry_orders is None
+    assert SurrogateSettings(symmetry_orders=[1, 3]).symmetry_orders == (1, 3)
+    assert SurrogateSettings().symmetry_orders is None

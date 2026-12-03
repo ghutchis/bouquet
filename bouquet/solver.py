@@ -173,9 +173,9 @@ class OptimizationState:
     # Hyperparameters of the last cold gradient-GP fit, reused (frozen) on the
     # condition-only steps of the refit schedule (see _run_optimization_loop).
     grad_gp_hypers: dict | None = None
-    # Resolved value-only-GP lengthscale prior ("none" or "dim_scaled"; see
-    # RunOptions.resolve_lengthscale_prior and surrogate.make_covar_module).
-    lengthscale_prior: str = "none"
+    # The acquisition GP's settings, fixed for the run (built from opts with the
+    # resolved lengthscale prior and the molecule's symmetry orders).
+    surrogate: SurrogateSettings = field(default_factory=SurrogateSettings)
 
     # Low-mode / basin-hopping move (see _low_mode_move and the RunOptions lowmode_*
     # fields). lowmode_prob is the resolved move probability; lowmode_rng drives the
@@ -301,14 +301,6 @@ class OptimizationState:
         """:func:`bouquet.surrogate.fold_periods` for this run's dihedrals."""
         return fold_periods(self.symmetry_orders, self.observed_coords.shape[1], dtype, device)
 
-    def surrogate_settings(self) -> SurrogateSettings:
-        """The acquisition GP's settings for this run (see :class:`SurrogateSettings`)."""
-        return SurrogateSettings.from_run_options(
-            self.opts,
-            lengthscale_prior=self.lengthscale_prior,
-            symmetry_orders=self.symmetry_orders,
-        )
-
     def valid_indices(self, cutoff_eV: float = FAILURE_ENERGY_EV) -> torch.Tensor:
         """Indices of observations below the relative-energy failure cutoff (drops
         the ~1000 eV failure sentinels, which would wreck a GP fit)."""
@@ -411,6 +403,7 @@ def _setup_initial_state(
         add_entry(start_coords, start_atoms, start_energy)
 
     device = _get_device()
+    symmetry_orders = tuple(d.symmetry_order for d in dihedrals)
     state = OptimizationState(
         start_atoms=start_atoms,
         start_coords=start_coords,
@@ -426,7 +419,12 @@ def _setup_initial_state(
         use_gradients=use_gradients,
         device=device,
         add_entry=add_entry,
-        symmetry_orders=tuple(d.symmetry_order for d in dihedrals),
+        symmetry_orders=symmetry_orders,
+        # The library defaults for this molecule; run_optimization replaces them
+        # with the run's settings.
+        surrogate=SurrogateSettings.from_run_options(
+            RunOptions(), lengthscale_prior="none", symmetry_orders=symmetry_orders
+        ),
     )
     # Keep observed_atoms aligned with the initial [0.0] observation.
     state.observed_atoms.append(start_atoms.copy())
@@ -924,7 +922,7 @@ def _run_optimization_loop(
                 result = select_next_point(
                     state.observed_coords,
                     state.observed_energies,
-                    state.surrogate_settings(),
+                    state.surrogate,
                     prior_module=state.prior_module,
                     prior_exponent=state.prior_exponent,
                     observed_gradients=state.observed_gradients,
@@ -1556,7 +1554,9 @@ def run_optimization(
     # move's RNG is a fixed offset from the run seed: reproducible, and independent
     # of the torch/numpy streams, so arms stay paired at a fixed seed.
     state.opts = opts
-    state.lengthscale_prior = lengthscale_prior
+    state.surrogate = SurrogateSettings.from_run_options(
+        opts, lengthscale_prior=lengthscale_prior, symmetry_orders=state.symmetry_orders
+    )
     state.lowmode_prob = lowmode_prob
     if lowmode_prob > 0:
         state.lowmode_rng = np.random.default_rng(seed + 99991)

@@ -214,11 +214,15 @@ def build_parser() -> ArgumentParser:
     # Flags below set RunOptions fields: each `dest` is the field name and its default
     # is the field's default, so both are declared once (on RunOptions). Hidden
     # (benchmark / tuning) flags are documented on the RunOptions field instead.
+    # run_options_from_args forwards exactly the dests registered here.
+    parser.run_option_dests = []
+
     def run_option(*flags: str, dest: str, hidden: bool = False, **kwargs) -> None:
         kwargs.setdefault("default", _RUN_DEFAULTS[dest])
         if hidden:
             kwargs["help"] = SUPPRESS
         parser.add_argument(*flags, dest=dest, **kwargs)
+        parser.run_option_dests.append(dest)
 
     run_option(
         "--use-gradients",
@@ -411,6 +415,12 @@ def build_parser() -> ArgumentParser:
     return parser
 
 
+def run_options_from_args(parser: ArgumentParser, args) -> RunOptions:
+    """The :class:`RunOptions` set by the flags ``build_parser`` registered for it
+    (fields without a flag keep their defaults)."""
+    return RunOptions(**{dest: getattr(args, dest) for dest in parser.run_option_dests})
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -441,9 +451,7 @@ def main(argv=None):
     # whose dest names a RunOptions field (fields without a flag keep their default).
     # Validation lives in RunOptions.__post_init__ and Configuration.__post_init__.
     try:
-        run_opts = RunOptions(
-            **{name: getattr(args, name) for name in _RUN_DEFAULTS if hasattr(args, name)}
-        )
+        run_opts = run_options_from_args(parser, args)
         config = Configuration(
             smiles=args.smiles,
             input_file=args.file,
