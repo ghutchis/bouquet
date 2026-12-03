@@ -1,17 +1,13 @@
 import secrets
 from argparse import SUPPRESS, ArgumentParser, BooleanOptionalAction
+from dataclasses import fields
 from pathlib import Path
 
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import (
-    ACQ_NUM_RESTARTS,
-    ACQ_RAW_SAMPLES,
-    DEFAULT_CERTIFICATE_BETAS,
     DEFAULT_CLASH_RATIO,
     DEFAULT_ENERGY_METHOD,
-    DEFAULT_ENSEMBLE_DIVERSITY,
-    DEFAULT_ENSEMBLE_EXPLORE_MODE,
-    DEFAULT_ENSEMBLE_STEPS,
+    DEFAULT_GC_EVERY,
     DEFAULT_INIT_CONFORMER_CAP,
     DEFAULT_INIT_GRID_BUDGET,
     DEFAULT_INIT_METHOD,
@@ -20,23 +16,25 @@ from bouquet.config import (
     DEFAULT_NUM_STEPS,
     DEFAULT_OPTIMIZER_METHOD,
     DEFAULT_PRIOR_BACKGROUND_WEIGHT,
-    DEFAULT_PRIOR_DECAY,
-    DEFAULT_PRIOR_EXPONENT,
-    DEFAULT_PRIOR_EXPONENT_FLOOR,
     DEFAULT_PRIOR_MAX_CONCENTRATION,
     DEFAULT_RING_GRAFTS,
     ENSEMBLE_EXPLORE_MODES,
+    GC_D_THRESHOLD,
     GRADIENT_KEEP_MODES,
     GRADIENT_MATRIX_CAP,
-    GRADIENT_WINDOW_MIN,
     INIT_METHODS,
     KERNEL_ARMS,
+    LENGTHSCALE_PRIORS,
+    LOWMODE_KICK_DIRS,
     MAX_AUTO_INIT_STEPS,
     Configuration,
     RunOptions,
-    format_certificate_betas,
+    auto_total_budget,
     parse_certificate_betas,
 )
+
+# RunOptions field defaults, keyed by field name (= the dest of the flag that sets it).
+_RUN_DEFAULTS = {f.name: f.default for f in fields(RunOptions)}
 
 
 def _resolve_priors_arg(value: str | None) -> Path | None:
@@ -71,19 +69,19 @@ def build_parser() -> ArgumentParser:
         help="Random seed (default: cryptographically random)",
     )
     parser.add_argument("--smiles", type=str, help="SMILES string of molecule to optimize")
-    parser.add_argument("--file", type=str, help="File containing the structure to optimize")
+    parser.add_argument("--file", type=Path, help="File containing the structure to optimize")
     parser.add_argument(
         "--name", type=str, help="Output name (defaults to SMILES or input file name)"
     )
     parser.add_argument(
         "--out-dir",
-        type=str,
+        type=Path,
         default=None,
         help="Explicit output directory (default: solutions/<name>-<seed>-<method>-<hash>)",
     )
     parser.add_argument(
         "--conformer-file",
-        type=str,
+        type=Path,
         help="File containing multiple conformers to use as initial guesses "
         "(instead of random sampling). Overrides --init-steps.",
     )
@@ -212,101 +210,40 @@ def build_parser() -> ArgumentParser:
         "supported by gfn0 (no fitted GBSA parameters), ani, aimnet2, mmff, "
         "or uff.",
     )
-    parser.add_argument(
+
+    # Flags below set RunOptions fields: each `dest` is the field name and its default
+    # is the field's default, so both are declared once (on RunOptions). Hidden
+    # (benchmark / tuning) flags are documented on the RunOptions field instead.
+    def run_option(*flags: str, dest: str, hidden: bool = False, **kwargs) -> None:
+        kwargs.setdefault("default", _RUN_DEFAULTS[dest])
+        if hidden:
+            kwargs["help"] = SUPPRESS
+        parser.add_argument(*flags, dest=dest, **kwargs)
+
+    run_option(
         "--use-gradients",
+        dest="use_gradients",
         action="store_true",
         help="Use the gradient-enhanced GP surrogate: project the calculator's "
         "forces onto each torsion (dE/dtheta) and feed them to the acquisition "
         "GP, so each energy evaluation also contributes a gradient observation.",
     )
-    # "Gradient-GP refit schedule ('gradfreeze'): do a full hyperparameter "
-    # "fit for the first N BO steps, then FREEZE the hyperparameters and only "
-    # "re-condition (one Cholesky/step instead of ~200). Refitting is the dominant "
-    # "gradient-GP cost and grows with observation count, so freezing keeps the "
-    # "full-gradient run affordable on large molecules. Default 20 (validated "
-    # "quality-neutral vs full refitting, 5-11 dihedrals); set 0 to refit every "
-    # "step (the slow reference)."
-    parser.add_argument(
-        "--grad-refit-dense-until",
-        type=int,
-        default=20,
-        help=SUPPRESS,
-    )
-    # "Prior on the value-only GP's periodic lengthscale. 'auto' (default): "
-    # "'dim_scaled' once the dihedral count reaches the high-d threshold, else 'none'. "
-    # "'none': free MLL fit (historical). 'dim_scaled': Hvarfner et al. (ICML 2024) "
-    # "dimensionality-scaled LogNormal prior, biasing the GP toward smoother fits "
-    # "as the dihedral count grows -- helps high-d search."
-    parser.add_argument(
+    run_option("--grad-refit-dense-until", dest="grad_refit_dense_until", type=int, hidden=True)
+    run_option(
         "--lengthscale-prior",
-        choices=["auto", "none", "dim_scaled"],
-        default="auto",
-        help=SUPPRESS,
+        dest="lengthscale_prior",
+        choices=LENGTHSCALE_PRIORS,
+        hidden=True,
     )
-    # "Low-mode search: probability that an eligible BO step (past "
-    # "--lowmode-warmup evaluations) is replaced by a committed kick along a soft "
-    # "mode followed by an UNCONSTRAINED relaxation (letting the dihedrals move, so "
-    # "the geometry can slide along a curved fold valley a standard BO step cannot "
-    # "cross). Default: auto (0.5 once the dihedral count reaches the high-d "
-    # "threshold, else 0). Set 0 to disable, or a probability in (0, 1]."
-    parser.add_argument(
-        "--lowmode-prob",
-        type=float,
-        default=None,
-        help=SUPPRESS,
+    run_option("--lowmode-prob", dest="lowmode_prob", type=float, hidden=True)
+    run_option("--lowmode-warmup", dest="lowmode_warmup", type=int, hidden=True)
+    run_option("--lowmode-kick-deg", dest="lowmode_kick_deg", type=float, hidden=True)
+    run_option(
+        "--lowmode-kick-dir", dest="lowmode_kick_dir", choices=LOWMODE_KICK_DIRS, hidden=True
     )
-    # "With --lowmode-prob, only start low-mode moves after this many "
-    # "evaluations (default 100); align it past the gradient Phase A."
-    parser.add_argument(
-        "--lowmode-warmup",
-        type=int,
-        default=100,
-        help=SUPPRESS,
-    )
-    # "With --lowmode-prob, per-dihedral RMS kick amplitude (degrees, "
-    # "default 60) along the chosen soft mode."
-    parser.add_argument(
-        "--lowmode-kick-deg",
-        type=float,
-        default=60.0,
-        help=SUPPRESS,
-    )
-    # "Kick-direction source for low-mode moves: 'pca' (data-derived position "
-    # "PCA of the low-energy set) or 'enm' (data-independent elastic-network soft "
-    # "modes -- global bend/compaction = folding, projected to torsion space). "
-    # "Default 'pca'."
-    parser.add_argument(
-        "--lowmode-kick-dir",
-        choices=["pca", "enm"],
-        default="pca",
-        help=SUPPRESS,
-    )
-    # "Category-tied search: probability that an eligible BO step (past "
-    # "--category-warmup evaluations) is replaced by a collective move that sets every "
-    #    "dihedral sharing a SMARTS prior category to one shared value (a chemistry-"
-    #    "defined low-dimensional embedding), chosen by a periodic GP + LogEI over the reduced space, then "
-    #    "relaxed UNCONSTRAINED. Requires --priors and --relax. Default: auto (0.5 when "
-    #    "--priors is given and the molecule is large with real repeat structure -- "
-    #    "n_dihedrals > 14 and max category > 4 -- else 0). Set 0 to disable, or a "
-    #    "probability in (0, 1]. Takes precedence over a low-mode move on a shared step.",
-    parser.add_argument("--category-prob", type=float, default=None, help=SUPPRESS)
-    # "With --category-prob, only start category moves after this many "
-    # "evaluations (default 20); the incumbent anchors each move."
-    parser.add_argument(
-        "--category-warmup",
-        type=int,
-        default=20,
-        help=SUPPRESS,
-    )
-    # "With --category-prob, number of prior-seeded reduced points to collect "
-    #  "before fitting the reduced-space GP (default 6); below this, the per-category "
-    #  "value is drawn from the prior."
-    parser.add_argument(
-        "--category-min-moves",
-        type=int,
-        default=6,
-        help=SUPPRESS,
-    )
+    run_option("--category-prob", dest="category_prob", type=float, hidden=True)
+    run_option("--category-warmup", dest="category_warmup", type=int, hidden=True)
+    run_option("--category-min-moves", dest="category_min_moves", type=int, hidden=True)
     parser.add_argument(
         "--priors",
         type=str,
@@ -318,49 +255,28 @@ def build_parser() -> ArgumentParser:
     )
     parser.add_argument(
         "--bivariate-priors",
-        type=str,
+        type=Path,
         default=None,
         help="Path to a JSON file of correlated (2D) dihedral priors. Each entry "
         "carries a SMARTS pattern, a topology, and a bivariate von Mises mixture; "
         "matched dihedral pairs are steered jointly instead of independently. "
         "May be given with or without --priors.",
     )
-    # Initial prior exponent for PiBO (0 to disable, default is 0.5)
-    parser.add_argument(
-        "--prior-exponent",
-        type=float,
-        default=DEFAULT_PRIOR_EXPONENT,
-        help=SUPPRESS,
-    )
-    # Prior exponent decay rate per iteration, default is 0.5
-    parser.add_argument(
-        "--prior-decay",
-        type=float,
-        default=DEFAULT_PRIOR_DECAY,
-        help=SUPPRESS,
-    )
-    # Drop the PiBO acquisition wrapper once the decayed exponent falls below this
-    # (0 = never drop, the pre-cutoff behaviour). See config.DEFAULT_PRIOR_EXPONENT_FLOOR.
-    parser.add_argument(
-        "--prior-exponent-floor",
-        type=float,
-        default=DEFAULT_PRIOR_EXPONENT_FLOOR,
-        help=SUPPRESS,
-    )
-    # Cap on fitted von Mises concentration (kappa) used as a search prior.
-    # Raw histogram fits might be near-delta (kappa ~1e4); capping keeps the prior
-    # smooth enough for the acquisition optimizer to follow (<=0 disables the cap).
-    # default is 50.0
+    run_option("--prior-exponent", dest="initial_prior_exponent", type=float, hidden=True)
+    run_option("--prior-decay", dest="prior_exponent_decay", type=float, hidden=True)
+    run_option("--prior-exponent-floor", dest="prior_exponent_floor", type=float, hidden=True)
+    # Cap on the fitted von Mises concentration (kappa) used as a search prior: raw
+    # histogram fits can be near-delta (kappa ~1e4), and capping keeps the prior smooth
+    # enough for the acquisition optimizer to follow (<= 0 disables the cap).
     parser.add_argument(
         "--prior-max-concentration",
         type=float,
         default=DEFAULT_PRIOR_MAX_CONCENTRATION,
         help=SUPPRESS,
     )
-    # Weight in [0,1) of a uniform background mixed into each univariate
-    # prior: (1-w)*vonMises + w*uniform. Bounds how strongly any single mode can "
-    # dominate the acquisition and gives a smooth floor. 0 disables it. Try 0.05-0.2."
-    # default is 0.05
+    # Weight w in [0, 1) of a uniform background mixed into each univariate prior,
+    # (1 - w) * vonMises + w * uniform: bounds how strongly one mode can dominate the
+    # acquisition and gives a smooth floor (0 disables it).
     parser.add_argument(
         "--prior-background-weight",
         type=float,
@@ -373,142 +289,74 @@ def build_parser() -> ArgumentParser:
         help="Select a Boltzmann ensemble of low-energy conformers, tightly "
         "optimize them all, and write ensemble_final.xyz + ensemble.csv",
     )
-    parser.add_argument(
+    run_option(
         "--ensemble-steps",
+        dest="ensemble_steps",
         type=int,
-        default=DEFAULT_ENSEMBLE_STEPS,
         help="With --ensemble: budget of active level-set exploration steps run "
         "after the main search to discover additional basins. -1 = auto "
         "(scale with rotor count), 0 = passive harvest only, >0 = fixed cap.",
     )
-    # Torsion-space diversity penalty subtracted from the level-set acquisition
-    # during ensemble exploration (0 = off).
-    parser.add_argument(
-        "--ensemble-diversity",
-        type=float,
-        default=DEFAULT_ENSEMBLE_DIVERSITY,
-        help=SUPPRESS,
-    )
-    # Exploration mode: "levelset" (P_in*sigma, best low-energy recall) or
-    # "hybrid" (level-set then an annealed boundary sweep for the high-energy shell).
-    parser.add_argument(
+    run_option("--ensemble-diversity", dest="ensemble_diversity", type=float, hidden=True)
+    run_option(
         "--ensemble-explore-mode",
-        choices=list(ENSEMBLE_EXPLORE_MODES),
-        default=DEFAULT_ENSEMBLE_EXPLORE_MODE,
-        help=SUPPRESS,
+        dest="ensemble_explore_mode",
+        choices=ENSEMBLE_EXPLORE_MODES,
+        hidden=True,
     )
-    # "Path to write a per-BO-step stopping-rule certificate CSV "
-    # "(mu_min/lb/alpha_max + e_eval/e_best/n_calls/wall_s). Used by the "
-    # "various benchmarks; off by default."
-    parser.add_argument(
-        "--certificate-log",
-        type=str,
-        default=None,
-        help=SUPPRESS,
-    )
-    # Comma-separated confidence multipliers for the certificate lower
-    # bound (mu - beta*sigma); one lb_b<beta> column is logged per value so the
-    # offline replay can calibrate beta. Only used with --certificate-log.
-    parser.add_argument(
-        "--certificate-betas",
-        type=str,
-        default=format_certificate_betas(DEFAULT_CERTIFICATE_BETAS),
-        help=SUPPRESS,
-    )
-    # Path to write a multi-frame XYZ of the geometry at each best-so-far
-    # improvement (plus the final relaxed best), for the benchmark's
-    # RMSD-identity / distinct-conformer analysis. Off by default.
-    parser.add_argument(
-        "--geometry-log",
-        type=str,
-        default=None,
-        help=SUPPRESS,
-    )
-    # Hidden (SUPPRESS): benchmark-only. Redirects the per-evaluation
-    # (coords, energy) trail so a sweep can collect every trial in one place.
-    parser.add_argument(
-        "--structure-log",
-        type=str,
-        default=None,
-        help=SUPPRESS,
-    )
-    # Hidden (SUPPRESS): acq24 (24 restarts / 24 raw samples) is the validated
-    # default -- a paired sweep vs the old 64/64 showed no quality change at ~2x
-    # speed (see scripts/acq_sweep.py) -- so it is not a knob worth exposing. Kept
-    # functional, though, so scripts/acq_sweep.py can still vary it across arms via
-    # the subprocess CLI.
-    parser.add_argument(
-        "--acq-num-restarts",
-        type=int,
-        default=ACQ_NUM_RESTARTS,
-        help=SUPPRESS,
-    )
-    parser.add_argument(
-        "--acq-raw-samples",
-        type=int,
-        default=ACQ_RAW_SAMPLES,
-        help=SUPPRESS,
-    )
-    parser.add_argument(
+    run_option("--certificate-log", dest="cert_log_path", type=Path, hidden=True)
+    run_option("--certificate-betas", dest="cert_betas", type=parse_certificate_betas, hidden=True)
+    run_option("--geometry-log", dest="geom_log_path", type=Path, hidden=True)
+    run_option("--structure-log", dest="structure_log_path", type=Path, hidden=True)
+    run_option("--acq-num-restarts", dest="acq_num_restarts", type=int, hidden=True)
+    run_option("--acq-raw-samples", dest="acq_raw_samples", type=int, hidden=True)
+    run_option(
         "--gradient-window",
+        dest="gradient_window",
         type=int,
-        default=0,  # 0 = no window, default for now
         help="Gradient GP: keep gradients for only this many high-leverage points. "
         "0 (default) derives the window from --gradient-matrix-cap instead; a "
         "positive value pins it and ignores the cap. Shrinks the augmented GP to "
         "n + window*d -- a high-d speedup that keeps gradients in the active region.",
     )
-    parser.add_argument(
+    run_option(
         "--gradient-matrix-cap",
+        dest="gradient_matrix_cap",
         type=int,
-        default=GRADIENT_MATRIX_CAP,
         help="Gradient GP: cap the augmented covariance at N = n + window*d points, "
         f"deriving the window as (cap - n)/d (default {GRADIENT_MATRIX_CAP}, "
-        "0 = uncapped). Capping N rather than the point count is what bounds cost, "
-        "since per-step acquisition time is ~linear in N and a fixed window still "
-        "grows with d.",
+        "0 = uncapped). Capping N rather than the point count bounds the cost, "
+        "since per-step acquisition time grows with N.",
     )
-    parser.add_argument(
-        "--gradient-window-min",
-        type=int,
-        default=GRADIENT_WINDOW_MIN,
-        help=SUPPRESS,
-    )
-    parser.add_argument(
-        "--gradient-keep",
-        choices=list(GRADIENT_KEEP_MODES),
-        default="both",
-        help=SUPPRESS,
-    )
-    parser.add_argument(
+    run_option("--gradient-window-min", dest="gradient_window_min", type=int, hidden=True)
+    run_option("--gradient-keep", dest="gradient_keep", choices=GRADIENT_KEEP_MODES, hidden=True)
+    run_option(
         "--kernel",
+        dest="kernel_arm",
         choices=KERNEL_ARMS,
-        default="product",
         help="GP covariance. 'product' (default) is a product of per-torsion "
-        "periodic kernels sharing ONE lengthscale; 'ard' gives each torsion its own. "
-        "ARD was the only alternative never worse than product in the end-to-end "
-        "search benchmark (54-59%% of paired trials better at every budget) but was "
-        "not significant at the endpoint, so it stays opt-in.",
+        "periodic kernels sharing one lengthscale; 'ard' gives each torsion its own.",
     )
-    parser.add_argument(
+    run_option(
         "--gc-every",
+        dest="gc_every",
         type=int,
-        default=None,
         help="Run MMFF-screened graph-subtree crossover every N BO steps to "
-        "recombine distinct low-energy basins (default: auto = every 5 steps "
-        "for d >= 6, off below; set 0 to disable or a positive integer to force "
-        "at any d >= 2).",
+        "recombine distinct low-energy basins (default: auto = every "
+        f"{DEFAULT_GC_EVERY} steps for d >= {GC_D_THRESHOLD}, off below; set 0 to "
+        "disable or a positive integer to force at any d >= 2).",
     )
-    parser.add_argument(
+    run_option(
         "--ring-grafts",
+        dest="ring_grafts",
         type=int,
-        default=DEFAULT_RING_GRAFTS,
         help="Post-BO alternate-ring x best-exocyclic grafts to relax on "
         f"flexible-ring molecules (default: {DEFAULT_RING_GRAFTS}; 0 disables). "
         "Reuses alternate ring puckers already embedded in the initial ETKDG pool.",
     )
-    parser.add_argument(
+    run_option(
         "--retain-bonds",
+        dest="retain_bonds",
         action="store_true",
         help="Also reject any evaluated geometry that BROKE a bond relative to the "
         "initial structure (the optimizer can dissociate strained or unusual species "
@@ -517,7 +365,7 @@ def build_parser() -> ArgumentParser:
         "constrained best. Bond *formation* is already rejected by default -- see "
         "--no-species-guard.",
     )
-    parser.add_argument(
+    run_option(
         "--no-rotamer-polish",
         dest="rotamer_polish",
         action="store_false",
@@ -526,7 +374,7 @@ def build_parser() -> ArgumentParser:
         "it flips the lowest members and adds every distinct minimum it reaches to "
         "the ensemble.",
     )
-    parser.add_argument(
+    run_option(
         "--no-species-guard",
         dest="species_guard",
         action="store_false",
@@ -534,17 +382,17 @@ def build_parser() -> ArgumentParser:
         "new bond. Such a collapse reports a spuriously huge negative energy, becomes "
         "the incumbent, and traps the search there for the rest of the budget.",
     )
-    parser.add_argument(
+    run_option(
         "--no-clash-constraint",
         dest="clash_constraint",
         action="store_false",
         help="Search the full torsion box instead of restricting the acquisition "
         "optimizer to sterically feasible geometries.",
     )
-    parser.add_argument(
+    run_option(
         "--clash-threshold",
+        dest="clash_threshold",
         type=float,
-        default=DEFAULT_CLASH_RATIO,
         metavar="RATIO",
         help="Worst permitted non-bonded contact, as a fraction of the summed van der "
         "Waals radii, for the acquisition feasibility region. Applied to the rigid "
@@ -552,7 +400,7 @@ def build_parser() -> ArgumentParser:
         f"would show (default {DEFAULT_CLASH_RATIO}; 0.8 is far too tight and "
         "discards most of the good conformers).",
     )
-    parser.add_argument(
+    run_option(
         "--clash-include-hbonds",
         dest="clash_exclude_hbonds",
         action="store_false",
@@ -589,53 +437,19 @@ def main(argv=None):
     if args.spin is not None and args.spin < 1:
         parser.error(f"--spin/--multiplicity must be a positive integer, got {args.spin}")
 
-    # Search / surrogate / benchmark knobs handed to run_optimization (lowmode_modes
-    # has no CLI flag, so it keeps its RunOptions default). Validation lives in
-    # RunOptions.__post_init__ and Configuration.__post_init__.
+    # Search / surrogate / benchmark knobs handed to run_optimization: every flag
+    # whose dest names a RunOptions field (fields without a flag keep their default).
+    # Validation lives in RunOptions.__post_init__ and Configuration.__post_init__.
     try:
         run_opts = RunOptions(
-            use_gradients=args.use_gradients,
-            grad_refit_dense_until=args.grad_refit_dense_until,
-            gradient_window=args.gradient_window,
-            gradient_matrix_cap=args.gradient_matrix_cap,
-            gradient_window_min=args.gradient_window_min,
-            gradient_keep=args.gradient_keep,
-            acq_num_restarts=args.acq_num_restarts,
-            acq_raw_samples=args.acq_raw_samples,
-            lengthscale_prior=args.lengthscale_prior,
-            lowmode_prob=args.lowmode_prob,
-            lowmode_warmup=args.lowmode_warmup,
-            lowmode_kick_deg=args.lowmode_kick_deg,
-            lowmode_kick_dir=args.lowmode_kick_dir,
-            category_prob=args.category_prob,
-            category_warmup=args.category_warmup,
-            category_min_moves=args.category_min_moves,
-            gc_every=args.gc_every,
-            ring_grafts=args.ring_grafts,
-            rotamer_polish=args.rotamer_polish,
-            initial_prior_exponent=args.prior_exponent,
-            prior_exponent_decay=args.prior_decay,
-            prior_exponent_floor=args.prior_exponent_floor,
-            cert_log_path=Path(args.certificate_log) if args.certificate_log else None,
-            cert_betas=parse_certificate_betas(args.certificate_betas),
-            geom_log_path=Path(args.geometry_log) if args.geometry_log else None,
-            structure_log_path=Path(args.structure_log) if args.structure_log else None,
-            retain_bonds=args.retain_bonds,
-            kernel_arm=args.kernel,
-            species_guard=args.species_guard,
-            clash_constraint=args.clash_constraint,
-            clash_threshold=args.clash_threshold,
-            clash_exclude_hbonds=args.clash_exclude_hbonds,
-            ensemble_steps=args.ensemble_steps,
-            ensemble_diversity=args.ensemble_diversity,
-            ensemble_explore_mode=args.ensemble_explore_mode,
+            **{name: getattr(args, name) for name in _RUN_DEFAULTS if hasattr(args, name)}
         )
         config = Configuration(
             smiles=args.smiles,
-            input_file=Path(args.file) if args.file else None,
+            input_file=args.file,
             name=args.name,
-            out_dir=Path(args.out_dir) if args.out_dir else None,
-            conformer_file=Path(args.conformer_file) if args.conformer_file else None,
+            out_dir=args.out_dir,
+            conformer_file=args.conformer_file,
             max_conformers=args.max_conformers,
             max_conformer_rule=args.select_rule,
             energy_method=args.energy,
@@ -651,7 +465,7 @@ def main(argv=None):
             solvent=args.solvent,
             seed=args.seed,
             priors_file=_resolve_priors_arg(args.priors),
-            bivariate_priors_file=(Path(args.bivariate_priors) if args.bivariate_priors else None),
+            bivariate_priors_file=args.bivariate_priors,
             prior_max_concentration=args.prior_max_concentration,
             prior_background_weight=args.prior_background_weight,
             ensemble=args.ensemble,
@@ -684,45 +498,6 @@ def main(argv=None):
         select_initial_structure,
     )
     from bouquet.topology import detect_dihedrals, dihedral_angles
-
-    # Gradient labels are only consistent with the energy objective when the
-    # geometry is a constrained minimum of the *energy* calculator. With
-    # relaxation the geometry is minimized on the optimizer surface, so the
-    # projected torsion gradient equals dE*/dtheta only if the two calculators
-    # are the same surface. Refuse the mismatched combination rather than feeding
-    # the GP biased gradient labels. (Without --relax the rigid-scan gradient is
-    # always consistent, so the check is limited to the relaxed case.)
-    if (
-        config.run.use_gradients
-        and config.relax
-        and config.energy_method != config.optimizer_method
-    ):
-        raise ValueError(
-            "--use-gradients with --relax requires --energy and --optimizer to be "
-            f"the same method (got energy={config.energy_method!r}, "
-            f"optimizer={config.optimizer_method!r}). The torsion gradient is only "
-            "dE*/dtheta at a constrained minimum of the energy calculator, but the "
-            "geometry is relaxed on the optimizer surface. Use "
-            f"--optimizer {config.energy_method}, or drop --use-gradients / --relax."
-        )
-
-    # Relaxation drives the optimizer calculator through FIRE2/LBFGS, which need
-    # forces (atoms.get_forces()) at every step. _psi4_calculator's DDX solvation
-    # branch (calculator.py) is only exercised for single-point energies in
-    # practice -- gradients under DDX are not validated here -- so reject the
-    # combination outright rather than risk silently wrong or crashing forces.
-    if (
-        config.solvent is not None
-        and config.relax
-        and CalculatorFactory.uses_psi4(config.optimizer_method)
-    ):
-        raise ValueError(
-            "--solvent with --relax and a psi4-based --optimizer is not supported "
-            f"(got optimizer={config.optimizer_method!r}). Relaxation needs forces "
-            "from the optimizer calculator, and psi4 DDX solvation gradients are "
-            "not validated. Drop --solvent, drop --relax, or use a non-psi4 "
-            "--optimizer (e.g. gfn2/gfnff, which support --solvent directly)."
-        )
 
     # Make an output directory (respecting explicit --out-dir if provided)
     if config.out_dir is not None:
@@ -874,7 +649,7 @@ def main(argv=None):
     # consume the whole budget and leave zero BO refinement (worst on small
     # molecules, where a peak grid can be >= the auto total).
     auto_init_cap = (
-        max(1, config.auto_total(len(dihedrals)) - DEFAULT_MIN_AUTO_BO_STEPS)
+        max(1, auto_total_budget(len(dihedrals)) - DEFAULT_MIN_AUTO_BO_STEPS)
         if config.auto_steps
         else None
     )

@@ -191,3 +191,91 @@ class TestCliAndAutoResolution:
         # Explicit user value still passes through (so solver raises clearly).
         explicit = RunOptions(lowmode_prob=0.3)
         assert explicit.resolve_lowmode_prob(15, relax=False) == 0.3
+
+
+class TestValidation:
+    """Run-option validation and the cross-field checks in Configuration."""
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"gradient_keep": "nope"},
+            {"lowmode_kick_dir": "nope"},
+            {"lengthscale_prior": "nope"},
+            {"kernel_arm": "nope"},
+            {"lowmode_prob": 1.5},
+            {"category_prob": -0.1},
+            {"clash_threshold": 0.0},
+            {"ensemble_steps": -2},
+        ],
+    )
+    def test_run_options_reject_bad_values(self, kwargs):
+        from bouquet.config import RunOptions
+
+        with pytest.raises(ValueError, match=next(iter(kwargs))):
+            RunOptions(**kwargs)
+
+    def test_run_options_accept_auto_sentinels(self):
+        from bouquet.config import RunOptions
+
+        opts = RunOptions(
+            lowmode_prob=None, category_prob=None, gc_every=None, cert_log_path="c.csv"
+        )
+        assert opts.cert_log_path == Path("c.csv")
+
+    def test_mismatched_gradient_surfaces_rejected(self):
+        from bouquet.config import RunOptions
+
+        with pytest.raises(ValueError, match="--use-gradients with --relax"):
+            Configuration(
+                smiles="CCCC",
+                energy_method="gfn2",
+                optimizer_method="gfnff",
+                run=RunOptions(use_gradients=True),
+            )
+        # A rigid scan is always consistent.
+        Configuration(
+            smiles="CCCC",
+            energy_method="gfn2",
+            optimizer_method="gfnff",
+            relax=False,
+            run=RunOptions(use_gradients=True),
+        )
+
+    def test_cli_reports_cross_field_errors_as_usage_errors(self, capsys):
+        from bouquet.cli import main
+
+        with pytest.raises(SystemExit) as exc:
+            main(
+                ["--smiles", "CCCC", "--use-gradients", "--energy", "gfnff", "--optimizer", "mmff"]
+            )
+        assert exc.value.code == 2
+        assert "--use-gradients with --relax" in capsys.readouterr().err
+
+    def test_cli_flags_set_run_option_fields(self):
+        from bouquet.cli import _RUN_DEFAULTS, build_parser
+        from bouquet.config import RunOptions
+
+        args = build_parser().parse_args(
+            [
+                "--smiles",
+                "C",
+                "--kernel",
+                "ard",
+                "--prior-exponent",
+                "0.3",
+                "--certificate-betas",
+                "1,2",
+            ]
+        )
+        opts = RunOptions(**{n: getattr(args, n) for n in _RUN_DEFAULTS if hasattr(args, n)})
+        assert (opts.kernel_arm, opts.initial_prior_exponent, opts.cert_betas) == (
+            "ard",
+            0.3,
+            (1.0, 2.0),
+        )
+        defaults = build_parser().parse_args(["--smiles", "C"])
+        assert (
+            RunOptions(**{n: getattr(defaults, n) for n in _RUN_DEFAULTS if hasattr(defaults, n)})
+            == RunOptions()
+        )

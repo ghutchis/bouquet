@@ -187,6 +187,11 @@ GRADIENT_WINDOW_MIN = 50
 # Which points keep their gradients when the window binds (see
 # surrogate._restrict_gradient_mask).
 GRADIENT_KEEP_MODES = ("recent", "best", "both")
+# Value-only-GP lengthscale prior: "auto" resolves to "dim_scaled" at high d (see
+# RunOptions.resolve_lengthscale_prior), "none" is a free fit.
+LENGTHSCALE_PRIORS = ("auto", "none", "dim_scaled")
+# Low-mode kick-direction source (see solver_moves._low_mode_move).
+LOWMODE_KICK_DIRS = ("pca", "enm")
 
 # Initial guess sampling
 INITIAL_GUESS_STD = 90
@@ -342,6 +347,42 @@ DEFAULT_OPTIMIZER_METHOD = "gfnff"
 NUM_THREADS = 4
 
 
+def _check_choice(name: str, value, choices) -> None:
+    """Raise ``ValueError`` unless ``value`` is one of ``choices``."""
+    if value not in choices:
+        raise ValueError(f"{name} must be one of {choices}, got {value!r}.")
+
+
+def _check_range(
+    name: str, value, lo=None, hi=None, *, lo_open: bool = False, note: str = ""
+) -> None:
+    """Raise ``ValueError`` unless ``lo <= value <= hi`` (``lo < value`` with
+    ``lo_open``). ``None`` passes: it is the "auto" sentinel wherever it is allowed.
+    ``note`` documents the special values in the message, e.g. ``"0 = off"``."""
+    if value is None:
+        return
+    below = lo is not None and (value <= lo if lo_open else value < lo)
+    if below or (hi is not None and value > hi):
+        bounds = " and ".join(
+            b
+            for b in (
+                f"{'>' if lo_open else '>='} {lo}" if lo is not None else "",
+                f"<= {hi}" if hi is not None else "",
+            )
+            if b
+        )
+        suffix = f" ({note})" if note else ""
+        raise ValueError(f"{name} must be {bounds}{suffix}, got {value!r}.")
+
+
+def _coerce_paths(obj, *names: str) -> None:
+    """Convert the named attributes from ``str`` to ``Path`` in place (library
+    callers may pass strings; ``None`` is left alone)."""
+    for name in names:
+        if isinstance(getattr(obj, name), str):
+            setattr(obj, name, Path(getattr(obj, name)))
+
+
 @dataclass(slots=True)
 class RunOptions:
     """Tuning knobs for :func:`bouquet.solver.run_optimization`.
@@ -356,45 +397,68 @@ class RunOptions:
     ``RunOptions()`` reproduces the historical defaults).
     """
 
-    # Prior (PiBO) weighting
+    # Prior (PiBO) weighting: the acquisition is multiplied by prior**exponent, the
+    # exponent decays by prior_exponent_decay per BO step (--prior-exponent,
+    # --prior-decay; 0 disables the prior), and the PiBO wrapper is dropped once it
+    # falls below prior_exponent_floor (--prior-exponent-floor; 0 = never drop).
     initial_prior_exponent: float = DEFAULT_PRIOR_EXPONENT
     prior_exponent_decay: float = DEFAULT_PRIOR_DECAY
     prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
 
     # Gradient-enhanced surrogate + its cost controls
     use_gradients: bool = False
+    # Gradient-GP refit schedule (--grad-refit-dense-until): full hyperparameter fits
+    # for the first N BO steps, then the hyperparameters are frozen and later steps
+    # only re-condition (one Cholesky instead of ~200 optimizer iterations). Refitting
+    # dominates the gradient-GP cost; 20 was quality-neutral against refitting every
+    # step at 5-11 dihedrals. 0 refits every step.
     grad_refit_dense_until: int = 20
     # High-leverage gradient subset. gradient_window > 0 pins W explicitly and ignores
-    # the cap; gradient_window == 0 derives W from gradient_matrix_cap (see the
-    # GRADIENT_MATRIX_CAP comment). Set gradient_matrix_cap = 0 for the old keep-all
-    # behaviour. keep = recent | best | both.
+    # the cap; gradient_window == 0 derives W from gradient_matrix_cap, but never below
+    # gradient_window_min (see the GRADIENT_MATRIX_CAP comment). Set
+    # gradient_matrix_cap = 0 to keep every gradient. gradient_keep picks which points
+    # keep theirs: the most recent, the lowest-energy, or both.
     gradient_window: int = 0
     gradient_matrix_cap: int = GRADIENT_MATRIX_CAP
     gradient_window_min: int = GRADIENT_WINDOW_MIN
     gradient_keep: str = "both"
 
-    # Acquisition-optimizer effort (optimize_acqf)
+    # Acquisition-optimizer effort (optimize_acqf; --acq-num-restarts,
+    # --acq-raw-samples). 24/24 matched the quality of 64/64 at about half the cost.
     acq_num_restarts: int = ACQ_NUM_RESTARTS
     acq_raw_samples: int = ACQ_RAW_SAMPLES
 
-    # GP covariance arm (see surrogate.make_covar_module). "product" is the shipped
+    # GP covariance arm (--kernel; see surrogate.make_covar_module). "product" is the shipped
     # kernel; "ard" gives each torsion its own lengthscale. ARD was never worse than
     # product end-to-end but was not significant either (scripts/kernel_bench.py),
     # so it stays opt-in rather than becoming the default on a tie.
     kernel_arm: str = "product"
 
-    # Value-only-GP lengthscale prior: "auto" | "none" | "dim_scaled"
+    # Value-only-GP periodic-lengthscale prior (--lengthscale-prior): "none" is a free
+    # fit; "dim_scaled" is the dimensionality-scaled LogNormal prior of Hvarfner et al.
+    # (ICML 2024), which biases toward smoother fits as d grows; "auto" picks
+    # dim_scaled once d reaches HIGH_D_DIHEDRAL_THRESHOLD.
     lengthscale_prior: str = "auto"
 
-    # Phase 2.5 low-mode / basin-hopping move (None = auto by dihedral count)
+    # Low-mode / basin-hopping move (--lowmode-*). With probability lowmode_prob an
+    # eligible BO step (after lowmode_warmup evaluations) is replaced by a kick of
+    # lowmode_kick_deg RMS per dihedral along one of the lowmode_modes softest modes,
+    # then an UNCONSTRAINED relaxation, so the geometry can slide along a curved fold
+    # valley a dihedral-pinned step cannot cross. Kick directions come from a
+    # position PCA of the low-energy set ("pca") or elastic-network modes ("enm").
+    # lowmode_prob None = auto (0.5 at d >= HIGH_D_DIHEDRAL_THRESHOLD, else off).
     lowmode_prob: float | None = None
     lowmode_warmup: int = 100
     lowmode_kick_deg: float = 60.0
     lowmode_modes: int = 4
     lowmode_kick_dir: str = "pca"
 
-    # Phase 3 category-tied collective move (None = auto; uses torlib SMARTS categories,
-    # independent of the fitted priors)
+    # Category-tied collective move (--category-*). With probability category_prob an
+    # eligible step (after category_warmup evaluations) sets every dihedral sharing a
+    # torsion-library SMARTS category to one shared value, chosen by a periodic GP +
+    # LogEI over the per-category values once category_min_moves prior-seeded points
+    # exist, then relaxes UNCONSTRAINED. Categories come from the SMARTS library, not
+    # the fitted priors. category_prob None = auto (see resolve_category_prob).
     category_prob: float | None = None
     category_warmup: int = 20
     category_min_moves: int = 6
@@ -411,7 +475,11 @@ class RunOptions:
     # One-rotor-at-a-time rotamer polish of the final structure.
     rotamer_polish: bool = DEFAULT_ROTAMER_POLISH
 
-    # Benchmark-only logging (hidden from the normal CLI happy path)
+    # Benchmark-only logging. cert_log_path (--certificate-log) writes a per-BO-step
+    # stopping-rule certificate CSV with one lower bound mu - beta*sigma per value in
+    # cert_betas (--certificate-betas, comma-separated). geom_log_path
+    # (--geometry-log) appends the geometry at each best-so-far improvement to a
+    # multi-frame XYZ.
     cert_log_path: Path | None = None
     cert_betas: tuple = DEFAULT_CERTIFICATE_BETAS
     geom_log_path: Path | None = None
@@ -441,101 +509,40 @@ class RunOptions:
     # Ensemble active level-set exploration (only used when Configuration.ensemble
     # is set). ensemble_steps: -1 = auto, 0 = passive harvest only, >0 = hard cap.
     # ensemble_diversity: torsion-space diversity penalty strength (0 = off).
+    # ensemble_explore_mode: "levelset" (P_in * sigma; best low-energy recall) or
+    # "hybrid" (level set, then an annealed boundary sweep of the higher shell).
     ensemble_steps: int = DEFAULT_ENSEMBLE_STEPS
     ensemble_diversity: float = DEFAULT_ENSEMBLE_DIVERSITY
     ensemble_explore_mode: str = DEFAULT_ENSEMBLE_EXPLORE_MODE
 
     def __post_init__(self):
-        # Coerce string log paths (direct callers may pass str; the CLI already
-        # wraps with Path).
-        if isinstance(self.cert_log_path, str):
-            self.cert_log_path = Path(self.cert_log_path)
-        if isinstance(self.geom_log_path, str):
-            self.geom_log_path = Path(self.geom_log_path)
-        if isinstance(self.structure_log_path, str):
-            self.structure_log_path = Path(self.structure_log_path)
-
-        # Validate the gradient-windowing knobs up front, so a bad value fails at
-        # configuration time rather than at the first surrogate fit
-        # (surrogate._restrict_gradient_mask treats window <= 0 as keep-all).
-        if self.gradient_keep not in GRADIENT_KEEP_MODES:
-            raise ValueError(
-                f"gradient_keep must be one of {GRADIENT_KEEP_MODES}, got {self.gradient_keep!r}"
-            )
-        if self.gradient_window < 0:
-            raise ValueError(
-                "gradient_window must be a non-negative integer (0 = derive from "
-                f"gradient_matrix_cap), got {self.gradient_window}"
-            )
-        if self.gradient_matrix_cap < 0:
-            raise ValueError(
-                "gradient_matrix_cap must be a non-negative integer (0 = uncapped), "
-                f"got {self.gradient_matrix_cap}"
-            )
-        if self.gradient_window_min < 1:
-            raise ValueError(
-                f"gradient_window_min must be a positive integer, got {self.gradient_window_min}"
-            )
-
-        # Acquisition-optimizer effort must be positive: 0 or negative would reach
-        # optimize_acqf as an opaque failure (or silently skip the search).
-        if self.acq_num_restarts < 1 or self.acq_raw_samples < 1:
-            raise ValueError(
-                "acq_num_restarts and acq_raw_samples must be positive integers; got "
-                f"acq_num_restarts={self.acq_num_restarts}, "
-                f"acq_raw_samples={self.acq_raw_samples}."
-            )
-
-        # Kick-direction source must be recognized: solver._lowmode_move silently
-        # falls back to the PCA path for any unknown value, so an out-of-range
-        # value would otherwise change the move source without warning.
-        if self.lowmode_kick_dir not in ("pca", "enm"):
-            raise ValueError(
-                f"lowmode_kick_dir must be one of 'pca', 'enm', got {self.lowmode_kick_dir!r}"
-            )
-
-        # Ensemble exploration budget: -1 (auto) and 0 (off) are sentinels;
-        # anything below -1 is a typo, not a meaningful step cap.
-        if self.ensemble_steps < -1:
-            raise ValueError(
-                "ensemble_steps must be -1 (auto), 0 (passive harvest), or a "
-                f"positive step cap; got {self.ensemble_steps}."
-            )
-        if self.ensemble_diversity < 0:
-            raise ValueError(
-                f"ensemble_diversity must be non-negative (0 = off), got {self.ensemble_diversity}."
-            )
-        if self.ensemble_explore_mode not in ENSEMBLE_EXPLORE_MODES:
-            raise ValueError(
-                f"ensemble_explore_mode must be one of {ENSEMBLE_EXPLORE_MODES}, "
-                f"got {self.ensemble_explore_mode!r}."
-            )
-        if self.prior_exponent_floor < 0:
-            raise ValueError(f"prior_exponent_floor must be >= 0, got {self.prior_exponent_floor}.")
-        if self.kernel_arm not in KERNEL_ARMS:
-            raise ValueError(f"kernel_arm must be one of {KERNEL_ARMS}, got {self.kernel_arm!r}.")
-        if self.lengthscale_prior not in ("auto", "none", "dim_scaled"):
-            raise ValueError(
-                "lengthscale_prior must be one of 'auto', 'none', 'dim_scaled', "
-                f"got {self.lengthscale_prior!r}."
-            )
-        if self.lowmode_prob is not None and not (0.0 <= self.lowmode_prob <= 1.0):
-            raise ValueError(f"lowmode_prob must be in [0, 1] or None, got {self.lowmode_prob}.")
-        if self.category_prob is not None and not (0.0 <= self.category_prob <= 1.0):
-            raise ValueError(f"category_prob must be in [0, 1] or None, got {self.category_prob}.")
-        if self.gc_every is not None and self.gc_every < 0:
-            raise ValueError(
-                f"gc_every must be a non-negative integer (0 = off) or None (auto), "
-                f"got {self.gc_every}."
-            )
-        if self.gc_warmup < 0:
-            raise ValueError(f"gc_warmup must be a non-negative integer, got {self.gc_warmup}.")
-        if self.ring_grafts < 0:
-            raise ValueError(
-                f"ring_grafts must be a non-negative integer (0 = off), got {self.ring_grafts}."
-            )
-        if self.clash_threshold <= 0:
-            raise ValueError(f"clash_threshold must be positive, got {self.clash_threshold}.")
+        _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")
+        # Validated here so a bad value fails at configuration time rather than deep
+        # in the search (e.g. a gradient window <= 0 would silently keep everything,
+        # and an unknown kick direction would silently fall back to PCA).
+        _check_choice("gradient_keep", self.gradient_keep, GRADIENT_KEEP_MODES)
+        _check_choice("lowmode_kick_dir", self.lowmode_kick_dir, LOWMODE_KICK_DIRS)
+        _check_choice("ensemble_explore_mode", self.ensemble_explore_mode, ENSEMBLE_EXPLORE_MODES)
+        _check_choice("kernel_arm", self.kernel_arm, KERNEL_ARMS)
+        _check_choice("lengthscale_prior", self.lengthscale_prior, LENGTHSCALE_PRIORS)
+        _check_range(
+            "gradient_window", self.gradient_window, 0, note="0 = derive from gradient_matrix_cap"
+        )
+        _check_range("gradient_matrix_cap", self.gradient_matrix_cap, 0, note="0 = uncapped")
+        _check_range("gradient_window_min", self.gradient_window_min, 1)
+        _check_range("acq_num_restarts", self.acq_num_restarts, 1)
+        _check_range("acq_raw_samples", self.acq_raw_samples, 1)
+        _check_range(
+            "ensemble_steps", self.ensemble_steps, -1, note="-1 = auto, 0 = passive harvest only"
+        )
+        _check_range("ensemble_diversity", self.ensemble_diversity, 0, note="0 = off")
+        _check_range("prior_exponent_floor", self.prior_exponent_floor, 0)
+        _check_range("lowmode_prob", self.lowmode_prob, 0.0, 1.0, note="None = auto")
+        _check_range("category_prob", self.category_prob, 0.0, 1.0, note="None = auto")
+        _check_range("gc_every", self.gc_every, 0, note="0 = off, None = auto")
+        _check_range("gc_warmup", self.gc_warmup, 0)
+        _check_range("ring_grafts", self.ring_grafts, 0, note="0 = off")
+        _check_range("clash_threshold", self.clash_threshold, 0, lo_open=True)
 
     # ---- auto-default resolution (the "auto"/None sentinels -> concrete values) ----
     # Kept next to the fields and thresholds they read; run_optimization calls these
@@ -673,26 +680,44 @@ class Configuration:
         """Validate configuration after initialization."""
         if self.smiles is None and self.input_file is None:
             raise ValueError("Must specify either smiles or input_file")
+        _coerce_paths(
+            self, "input_file", "conformer_file", "out_dir", "priors_file", "bivariate_priors_file"
+        )
 
-        # Convert string paths to Path objects if needed
-        if isinstance(self.input_file, str):
-            self.input_file = Path(self.input_file)
-        if isinstance(self.conformer_file, str):
-            self.conformer_file = Path(self.conformer_file)
-        if isinstance(self.out_dir, str):
-            self.out_dir = Path(self.out_dir)
-        if isinstance(self.priors_file, str):
-            self.priors_file = Path(self.priors_file)
-        if isinstance(self.bivariate_priors_file, str):
-            self.bivariate_priors_file = Path(self.bivariate_priors_file)
+        # Gradient labels are only consistent with the energy objective when the
+        # geometry is a constrained minimum of the *energy* calculator. With
+        # relaxation the geometry is minimized on the optimizer surface, so the
+        # projected torsion gradient equals dE*/dtheta only if the two calculators
+        # are the same surface. Refuse the mismatched combination rather than feed
+        # the GP biased gradient labels (a rigid scan is always consistent).
+        if self.run.use_gradients and self.relax and self.energy_method != self.optimizer_method:
+            raise ValueError(
+                "--use-gradients with --relax requires --energy and --optimizer to be "
+                f"the same method (got energy={self.energy_method!r}, "
+                f"optimizer={self.optimizer_method!r}). The torsion gradient is only "
+                "dE*/dtheta at a constrained minimum of the energy calculator, but the "
+                "geometry is relaxed on the optimizer surface. Use "
+                f"--optimizer {self.energy_method}, or drop --use-gradients / --relax."
+            )
+
+        # Relaxation needs forces from the optimizer calculator at every step, and
+        # psi4's DDX solvation is only validated for single-point energies.
+        if self.solvent is not None and self.relax:
+            from bouquet.calculator import CalculatorFactory
+
+            if CalculatorFactory.uses_psi4(self.optimizer_method):
+                raise ValueError(
+                    "--solvent with --relax and a psi4-based --optimizer is not supported "
+                    f"(got optimizer={self.optimizer_method!r}). Relaxation needs forces "
+                    "from the optimizer calculator, and psi4 DDX solvation gradients are "
+                    "not validated. Drop --solvent, drop --relax, or use a non-psi4 "
+                    "--optimizer (e.g. gfn2/gfnff, which support --solvent directly)."
+                )
 
         # Derive a run name from the input if one wasn't provided: prefer the
         # SMILES string, otherwise fall back to the input file's stem.
         if self.name is None:
-            if self.smiles is not None:
-                self.name = self.smiles
-            elif self.input_file is not None:
-                self.name = self.input_file.stem
+            self.name = self.smiles if self.smiles is not None else self.input_file.stem
 
     def resolve_init_steps(self, num_dihedrals: int) -> int:
         """Resolve the initial guess count: explicit ``init_steps`` if set, else
@@ -700,18 +725,6 @@ class Configuration:
         if self.init_steps is not None:
             return self.init_steps
         return auto_init_steps(num_dihedrals)
-
-    def auto_total(self, num_dihedrals: int) -> int:
-        """Total --auto evaluation budget (initial guesses + BO steps).
-
-        Args:
-            num_dihedrals: Number of dihedral angles detected
-
-        Returns:
-            The calibrated n*_95 budget for this dihedral count (see
-            :func:`auto_total_budget`).
-        """
-        return auto_total_budget(num_dihedrals)
 
     def compute_auto_steps(self, num_dihedrals: int, num_initial: int) -> int:
         """Compute the number of optimization steps based on dihedral count.
@@ -726,4 +739,4 @@ class Configuration:
         if not self.auto_steps:
             return self.num_steps
 
-        return max(0, self.auto_total(num_dihedrals) - num_initial)
+        return max(0, auto_total_budget(num_dihedrals) - num_initial)
