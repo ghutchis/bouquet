@@ -14,17 +14,17 @@ rdkit = pytest.importorskip("rdkit")
 from rdkit import Chem  # noqa: E402
 from rdkit.Chem import AllChem  # noqa: E402
 
+from bouquet.geometry import kabsch_rmsd  # noqa: E402
 from bouquet.rings.harvest import (  # noqa: E402
     cluster_ring_states,
     coarse_prefilter,
     harvest,
     rank_and_window,
-    stereo_retained,
-    stereo_signature,
     topology_retained,
 )
-from bouquet.rings.systems import _kabsch_rmsd, perceive_ring_systems  # noqa: E402
-from bouquet.setup import mol_to_ase_atoms  # noqa: E402
+from bouquet.rings.systems import perceive_ring_systems  # noqa: E402
+from bouquet.structure import mol_to_ase_atoms  # noqa: E402
+from bouquet.topology import stereo_retained, stereo_signature  # noqa: E402
 
 
 def _embed(smiles, seed=1):
@@ -188,7 +188,7 @@ def test_coarse_prefilter_tolerance_separates_close_frames():
     b = a.copy()
     b[0] += 0.30  # one atom displaced -> ~0.12 A ring RMSD
     ring_idx = np.arange(6)
-    sep = _kabsch_rmsd(a[ring_idx], b[ring_idx])
+    sep = kabsch_rmsd(a[ring_idx], b[ring_idx])
     assert len(coarse_prefilter([a, b], ring_idx, coarse_tol=sep * 0.5)) == 2
     assert len(coarse_prefilter([a, b], ring_idx, coarse_tol=sep * 2.0)) == 1
 
@@ -214,10 +214,10 @@ def test_coarse_prefilter_budget_keeps_the_spread_not_a_prefix():
     frames += [base * 4.0, base * -4.0]
     kept = coarse_prefilter(frames, ring_idx, coarse_tol=1e-9, max_coarse=4)
     assert len(kept) == 4
-    spread = max(_kabsch_rmsd(x[ring_idx], y[ring_idx]) for x in kept for y in kept)
-    allspread = max(_kabsch_rmsd(x[ring_idx], y[ring_idx]) for x in frames for y in frames)
+    spread = max(kabsch_rmsd(x[ring_idx], y[ring_idx]) for x in kept for y in kept)
+    allspread = max(kabsch_rmsd(x[ring_idx], y[ring_idx]) for x in frames for y in frames)
     prefix = coarse_prefilter(frames, ring_idx, coarse_tol=1e-9)[:4]
-    prefix_spread = max(_kabsch_rmsd(x[ring_idx], y[ring_idx]) for x in prefix for y in prefix)
+    prefix_spread = max(kabsch_rmsd(x[ring_idx], y[ring_idx]) for x in prefix for y in prefix)
     # Farthest-point keeps essentially the whole spread; a prefix cut keeps ~none of it.
     assert spread > 0.9 * allspread, "budget dropped the extremes"
     assert prefix_spread < 0.01 * allspread, "test setup no longer discriminates"

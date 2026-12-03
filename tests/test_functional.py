@@ -11,7 +11,8 @@ from bouquet.assess import evaluate_energy, relax_structure
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import Configuration
 from bouquet.io import create_output_directory, save_structure
-from bouquet.setup import detect_dihedrals, get_initial_structure, get_initial_structure_from_file
+from bouquet.structure import get_initial_structure, get_initial_structure_from_file
+from bouquet.topology import detect_dihedrals
 
 # Mark all tests in this module as slow (they involve actual calculations)
 pytestmark = pytest.mark.slow
@@ -19,12 +20,6 @@ pytestmark = pytest.mark.slow
 
 class TestSmilesOptimization:
     """Functional tests using SMILES input."""
-
-    @pytest.fixture
-    def gfnff_calc(self):
-        """Create a GFNFF calculator for fast testing."""
-        pytest.importorskip("xtb")
-        return CalculatorFactory.create("gfnff")
 
     def test_ethane_structure_generation(self):
         """Test generating 3D structure from ethane SMILES."""
@@ -99,9 +94,9 @@ class TestSmilesOptimization:
         # Energy should decrease or stay the same
         assert final_energy <= initial_energy + 0.01  # Small tolerance
 
-    def test_hexane_full_workflow(self, gfnff_calc, temp_dir, monkeypatch):
+    def test_hexane_full_workflow(self, gfnff_calc, tmp_path, monkeypatch):
         """Test complete workflow for hexane optimization."""
-        monkeypatch.chdir(temp_dir)
+        monkeypatch.chdir(tmp_path)
 
         # Generate structure
         atoms, mol = get_initial_structure("CCCCCC")
@@ -154,12 +149,6 @@ class TestSmilesOptimization:
 class TestXyzFileOptimization:
     """Functional tests using XYZ file input."""
 
-    @pytest.fixture
-    def gfnff_calc(self):
-        """Create a GFNFF calculator for fast testing."""
-        pytest.importorskip("xtb")
-        return CalculatorFactory.create("gfnff")
-
     def test_read_and_optimize_xyz(self, gfnff_calc, pentane_xyz_file):
         """Test reading XYZ file and optimizing structure."""
         atoms, mol = get_initial_structure_from_file(str(pentane_xyz_file))
@@ -190,12 +179,6 @@ class TestXyzFileOptimization:
 
 class TestEnergyEvaluation:
     """Functional tests for energy evaluation with constraints."""
-
-    @pytest.fixture
-    def gfnff_calc(self):
-        """Create a GFNFF calculator."""
-        pytest.importorskip("xtb")
-        return CalculatorFactory.create("gfnff")
 
     def test_dihedral_constraint_applied(self, gfnff_calc):
         """Test that dihedral constraints are properly applied."""
@@ -244,7 +227,6 @@ class TestEnergyEvaluation:
 class TestCalculatorIntegration:
     """Test that different calculators work correctly."""
 
-    @pytest.mark.slow
     def test_gfn2_calculator(self):
         """Test GFN2 calculator produces valid energies."""
         pytest.importorskip("xtb")
@@ -259,7 +241,6 @@ class TestCalculatorIntegration:
         # GFN2 energies for ethane should be around -7 to -8 Hartree * 27.2 = -190 to -220 eV
         assert energy < 0  # Should be negative
 
-    @pytest.mark.slow
     def test_gfnff_calculator(self):
         """Test GFNFF calculator produces valid energies."""
         pytest.importorskip("xtb")
@@ -272,7 +253,6 @@ class TestCalculatorIntegration:
 
         assert np.isfinite(energy)
 
-    @pytest.mark.slow
     def test_ani_calculator(self):
         """Test ANI calculator produces valid energies."""
         pytest.importorskip("torchani")
@@ -289,15 +269,9 @@ class TestCalculatorIntegration:
 class TestEndToEndOptimization:
     """End-to-end tests for the full optimization workflow."""
 
-    @pytest.fixture
-    def gfnff_calc(self):
-        """Create a GFNFF calculator."""
-        pytest.importorskip("xtb")
-        return CalculatorFactory.create("gfnff")
-
-    def test_propane_short_optimization(self, gfnff_calc, temp_dir, monkeypatch):
+    def test_propane_short_optimization(self, gfnff_calc, tmp_path, monkeypatch):
         """Test a short optimization run for propane."""
-        monkeypatch.chdir(temp_dir)
+        monkeypatch.chdir(tmp_path)
 
         # Setup
         atoms, mol = get_initial_structure("CCC")
@@ -326,9 +300,9 @@ class TestEndToEndOptimization:
         best_energy = min(energies)
         assert np.isfinite(best_energy)
 
-    def test_config_to_calculation_workflow(self, gfnff_calc, temp_dir, monkeypatch):
+    def test_config_to_calculation_workflow(self, gfnff_calc, tmp_path, monkeypatch):
         """Test workflow from Configuration to calculation."""
-        monkeypatch.chdir(temp_dir)
+        monkeypatch.chdir(tmp_path)
 
         # Create configuration
         config = Configuration(

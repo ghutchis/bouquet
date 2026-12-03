@@ -35,7 +35,7 @@ from ase.calculators.calculator import Calculator
 from botorch.models import SingleTaskGP
 from botorch.models.transforms.outcome import Standardize
 
-from bouquet.assess import _reset_calculators, relax_structure
+from bouquet.assess import is_failed_rel, relax_structure, reset_calculators
 from bouquet.config import (
     ENSEMBLE_BASIN_DEG,
     ENSEMBLE_BOUNDARY_HI_KCAL,
@@ -57,42 +57,29 @@ from bouquet.config import (
     RunOptions,
 )
 from bouquet.ensemble import (
-    _boltzmann_weights,
-    _BoundaryAcquisition,
-    _dedup,
-    _exploration_plan,
-    _LevelSetAcquisition,
-    _periodic_min_dist,
-    _resolve_ensemble_budget,
-    _rmsd,
+    BoundaryAcquisition,
+    LevelSetAcquisition,
+    exploration_plan,
+    periodic_min_dist,
+    resolve_ensemble_budget,
 )
-from bouquet.setup import DihedralInfo, geometry_bond_set
+from bouquet.geometry import boltzmann_weights, dedup_conformers
 from bouquet.surrogate import (
     _FEASIBLE_MAX_CHUNKS,
     _cert_sobol_pool,
     _deg_to_unit,
     _fit_value_gp,
     _optimize_acqf_clash_free,
-    _periodic_covar_module,
     _suppress_fit_warnings,
+    make_covar_module,
+    unit_bounds,
 )
+from bouquet.topology import DihedralInfo, dihedral_angles, geometry_bond_set, has_symmetric_rotor
 
 if TYPE_CHECKING:
     from bouquet.solver import OptimizationState
 
 logger = logging.getLogger(__name__)
-
-
-def _state_periods(
-    state: OptimizationState, dtype: torch.dtype, device: torch.device
-) -> tuple[torch.Tensor | float, np.ndarray | float]:
-    """Per-dihedral irreducible periods in degrees (torch + numpy), or scalar 360.0."""
-    orders = getattr(state, "symmetry_orders", None)
-    if orders is not None and any(m > 1 for m in orders):
-        p_np = 360.0 / np.asarray(orders, dtype=float)
-        p_t = torch.as_tensor(p_np, dtype=dtype, device=device)
-        return p_t, p_np
-    return 360.0, 360.0
 
 
 def _build_selection_gp(
@@ -113,7 +100,7 @@ def _build_selection_gp(
     return _fit_value_gp(
         train_x,
         train_y,
-        covar_module=_periodic_covar_module(train_x.shape[1], symmetry_orders=symmetry_orders),
+        covar_module=make_covar_module(train_x.shape[1], symmetry_orders=symmetry_orders),
         outcome_transform=Standardize(m=1),
     )
 
@@ -155,8 +142,7 @@ def _select_ensemble_candidates(
     coords = state.observed_coords
 
     # Drop failed evaluations BEFORE fitting (the ~1000 eV sentinel wrecks the GP).
-    valid = energies < failure_energy_eV
-    idx = torch.nonzero(valid, as_tuple=False).flatten()
+    idx = state.valid_indices(failure_energy_eV)
     if idx.numel() == 0:
         logger.warning("No valid observations for ensemble selection.")
         return []
@@ -164,22 +150,14 @@ def _select_ensemble_candidates(
     x = coords[idx]
 
     # Fit selection GP and evaluate the posterior at the observed coordinates.
-    periods_t, _ = _state_periods(state, x.dtype, x.device)
+    periods_t, _ = state.fold_periods(x.dtype, x.device)
     if idx.numel() < 3:
         # Too few points for a meaningful posterior: fall back to a flat window.
         mu, sigma = e, torch.full_like(e, sigma_floor_eV)
     else:
-        with _suppress_fit_warnings():
-            gp = _build_selection_gp(
-                x,
-                e,
-                periods_deg=periods_t,
-                symmetry_orders=getattr(state, "symmetry_orders", None),
-            )
-            gp.eval()
-            xq = _deg_to_unit(x, periods_t)
-            with torch.no_grad():
-                post = gp.posterior(xq)
+        gp = _fit_selection_gp_on(state, idx)
+        with _suppress_fit_warnings(), torch.no_grad():
+            post = gp.posterior(_deg_to_unit(x, periods_t))
         mu = post.mean.flatten()
         sigma = post.variance.clamp_min(0.0).sqrt().flatten()
     sigma = sigma.clamp_min(sigma_floor_eV)
@@ -210,7 +188,7 @@ def _perform_ensemble_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     extra_candidates: list[Atoms] | None = None,
     graft_candidates: list[Atoms] | None = None,
     graft_validator: Callable[[Atoms], str | None] | None = None,
@@ -267,7 +245,7 @@ def _perform_ensemble_relaxation(
     return tight_optimize_and_weight(
         to_optimize,
         calc,
-        relaxCalc,
+        relax_calc,
         state.start_energy,
         dihedrals=dihedrals,
         add_entry=state.add_entry,
@@ -278,7 +256,7 @@ def _perform_ensemble_relaxation(
 def tight_optimize_and_weight(
     to_optimize: list[Atoms],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     start_energy: float,
     dihedrals: list[DihedralInfo] | None = None,
     add_entry=None,
@@ -298,17 +276,17 @@ def tight_optimize_and_weight(
 
     Every dropped candidate resets the calculators, so a broken SCF solution from a
     failed or different-species relaxation cannot carry over into the next one
-    (see :func:`bouquet.assess._reset_calculators`).
+    (see :func:`bouquet.assess.reset_calculators`).
     """
     optimized: list[tuple[Atoms, float]] = []
     for k, atoms in enumerate(to_optimize):
         a = atoms.copy()
         a.set_constraint()  # remove any dihedral constraints
         bonds_before = geometry_bond_set(a)  # connectivity before unconstrained opt
-        energy, a = relax_structure(a, calc, relaxCalc, steps=None)
+        energy, a = relax_structure(a, calc, relax_calc, steps=None)
         rel = energy - start_energy
-        if rel >= FAILURE_ENERGY_EV:  # relative cutoff, as in candidate selection
-            _reset_calculators(calc, relaxCalc)
+        if is_failed_rel(rel):  # relative cutoff, as in candidate selection
+            reset_calculators(calc, relax_calc)
             continue
         # A tight, unconstrained opt that formed/broke a bond is a different species,
         # not a conformer of the input candidate -- discard it (cf. the final-relax
@@ -318,17 +296,17 @@ def tight_optimize_and_weight(
                 f"Tight opt {k + 1}/{len(to_optimize)}: connectivity changed "
                 f"(formed/broke a bond); discarding."
             )
-            _reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relax_calc)
             continue
         if validate is not None:
             reason = validate(k, a)
             if reason is not None:
                 logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: {reason}; discarding.")
-                _reset_calculators(calc, relaxCalc)
+                reset_calculators(calc, relax_calc)
                 continue
         optimized.append((a, rel))
         if add_entry is not None:
-            add_entry(np.array([d.get_angle(a) for d in (dihedrals or [])]), a, energy)
+            add_entry(dihedral_angles(a, dihedrals or []), a, energy)
         logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: E-E0 = {rel:12.6f} eV")
 
     return _dedup_window_weight(optimized)
@@ -342,25 +320,32 @@ def _dedup_window_weight(
     ``optimized`` is ``[(atoms, relative_energy_eV)]`` in any order; returns
     ``[(atoms, relative_energy_eV, weight)]`` sorted by energy ascending.
     """
-    if not optimized:
-        return []
-    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
     e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
-
     # Post-optimization dedup: pre-opt duplicates can split, distinct points merge.
     optimized = sorted(optimized, key=lambda t: t[1])
-    unique = _dedup(optimized, rmsd_thr=ENSEMBLE_RMSD_THRESHOLD, e_tol_eV=e_tol_eV)
+    unique = dedup_conformers(optimized, rmsd_thr=ENSEMBLE_RMSD_THRESHOLD, e_tol_eV=e_tol_eV)
+    return _window_and_weight(unique)
 
-    # Final reporting cut + Boltzmann populations on the deduped set.
-    e_min = min(e for _, e in unique)
-    unique = [(a, e) for a, e in unique if (e - e_min) <= window_eV]
-    energies = np.array([e for _, e in unique])
-    weights = _boltzmann_weights(energies, ENSEMBLE_TEMPERATURE)
 
+def _window_and_weight(
+    members: list[tuple[Atoms, float]],
+) -> list[tuple[Atoms, float, float]]:
+    """Reporting-window cut and Boltzmann populations for energy-sorted members.
+
+    ``members`` is ``[(atoms, relative_energy_eV)]`` sorted ascending; returns
+    ``[(atoms, relative_energy_eV, weight)]`` for those within
+    ``ENSEMBLE_WINDOW_KCAL`` of the lowest.
+    """
+    if not members:
+        return []
+    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
+    e_min = members[0][1]
+    kept = [(a, e) for a, e in members if (e - e_min) <= window_eV]
+    weights = boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
     logger.info(
-        f"Final ensemble: {len(unique)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
+        f"Final ensemble: {len(kept)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
     )
-    return [(a, e, float(w)) for (a, e), w in zip(unique, weights)]
+    return [(a, e, float(w)) for (a, e), w in zip(kept, weights)]
 
 
 def _merge_new_minima(
@@ -370,7 +355,7 @@ def _merge_new_minima(
     """Add ``new`` minima to ``existing`` members WITHOUT re-deduplicating the members.
 
     Each new minimum (lowest first) is kept unless it duplicates (energy AND RMSD
-    close, the :func:`bouquet.ensemble._dedup` criterion) an existing member or an
+    close, the :func:`bouquet.geometry.dedup_conformers` criterion) an existing member or an
     already-added new one. Existing members are never merged with each other, so
     the result is a superset of ``existing`` -- apart from the reporting window,
     re-applied relative to the (possibly lower) new minimum -- even when the
@@ -378,23 +363,11 @@ def _merge_new_minima(
     ``[(atoms, relative_energy_eV, weight)]`` sorted by energy ascending.
     """
     e_tol_eV = ENSEMBLE_ENERGY_TOL_KCAL * KCAL_TO_EV
-    window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
-    kept = list(existing)
-    for atoms, energy in sorted(new, key=lambda t: t[1]):
-        if any(
-            abs(energy - ue) < e_tol_eV and _rmsd(ua, atoms) < ENSEMBLE_RMSD_THRESHOLD
-            for ua, ue in kept
-        ):
-            continue
-        kept.append((atoms, energy))
-    kept.sort(key=lambda t: t[1])
-    e_min = kept[0][1]
-    kept = [(a, e) for a, e in kept if (e - e_min) <= window_eV]
-    weights = _boltzmann_weights(np.array([e for _, e in kept]), ENSEMBLE_TEMPERATURE)
-    logger.info(
-        f"Final ensemble: {len(kept)} unique conformer(s) within {ENSEMBLE_WINDOW_KCAL} kcal/mol."
+    kept = dedup_conformers(
+        sorted(new, key=lambda t: t[1]), ENSEMBLE_RMSD_THRESHOLD, e_tol_eV, existing=existing
     )
-    return [(a, e, float(w)) for (a, e), w in zip(kept, weights)]
+    kept.sort(key=lambda t: t[1])
+    return _window_and_weight(kept)
 
 
 def _expand_ensemble_with_rotamers(
@@ -402,7 +375,7 @@ def _expand_ensemble_with_rotamers(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     max_members: int = ROTAMER_POLISH_ENSEMBLE_MEMBERS,
     max_rounds: int = 2,
 ) -> list[tuple[Atoms, float, float]]:
@@ -444,15 +417,15 @@ def _expand_ensemble_with_rotamers(
                 if trial is None:
                     continue
                 n_tried += 1
-                energy, rel_a = relax_structure(trial, calc, relaxCalc, steps=None)
+                energy, rel_a = relax_structure(trial, calc, relax_calc, steps=None)
                 rel = energy - state.start_energy
-                if not np.isfinite(rel) or rel >= FAILURE_ENERGY_EV:
+                if is_failed_rel(rel):
                     n_rejected += 1
-                    _reset_calculators(calc, relaxCalc)
+                    reset_calculators(calc, relax_calc)
                     continue
                 if geometry_bond_set(rel_a) != ref_bonds:
                     n_rejected += 1
-                    _reset_calculators(calc, relaxCalc)
+                    reset_calculators(calc, relax_calc)
                     logger.info(
                         f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg changed "
                         f"connectivity; discarding."
@@ -460,10 +433,7 @@ def _expand_ensemble_with_rotamers(
                     continue
                 n_valid += 1
                 pool.append((rel_a, rel))
-                if state.add_entry is not None:
-                    state.add_entry(
-                        np.array([d.get_angle(rel_a) for d in dihedrals]), rel_a, energy
-                    )
+                state.log_structure(rel_a, energy, dihedrals)
                 if rel < best_e - ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV and (
                     found_lower is None or rel < found_lower[1]
                 ):
@@ -500,10 +470,19 @@ def _expand_ensemble_with_rotamers(
 # ---------------------------------------------------------------------------
 
 
-def _valid_observation_idx(state: OptimizationState) -> torch.Tensor:
-    """Indices of observations that are not failure sentinels (rel E below the
-    ~1000 eV cutoff), which would otherwise wreck a GP fit or basin seeding."""
-    return torch.nonzero(state.observed_energies < FAILURE_ENERGY_EV, as_tuple=False).flatten()
+def _fit_selection_gp_on(state: OptimizationState, idx: torch.Tensor) -> SingleTaskGP:
+    """Fit the selection GP on observations ``idx`` (in eval mode)."""
+    x = state.observed_coords[idx]
+    periods_t, _ = state.fold_periods(x.dtype, x.device)
+    with _suppress_fit_warnings():
+        gp = _build_selection_gp(
+            x,
+            state.observed_energies[idx],
+            periods_deg=periods_t,
+            symmetry_orders=state.symmetry_orders,
+        )
+        gp.eval()
+    return gp
 
 
 def _fit_selection_gp_valid(
@@ -515,21 +494,10 @@ def _fit_selection_gp_valid(
     observations exist (too few for a meaningful posterior). Failure sentinels
     are dropped exactly as in ``_select_ensemble_candidates``.
     """
-    idx = _valid_observation_idx(state)
+    idx = state.valid_indices()
     if idx.numel() < 3:
         return None, None
-    e = state.observed_energies[idx]
-    x = state.observed_coords[idx]
-    periods_t, _ = _state_periods(state, x.dtype, x.device)
-    with _suppress_fit_warnings():
-        gp = _build_selection_gp(
-            x,
-            e,
-            periods_deg=periods_t,
-            symmetry_orders=getattr(state, "symmetry_orders", None),
-        )
-    gp.eval()
-    return gp, float(e.min())
+    return _fit_selection_gp_on(state, idx), float(state.observed_energies[idx].min())
 
 
 def _max_posterior_sigma(
@@ -558,7 +526,7 @@ def _initial_basins(state: OptimizationState, delta_eV: float, basin_deg: float)
     """
     coords = state.observed_coords
     d = coords.shape[1]
-    idx = _valid_observation_idx(state)
+    idx = state.valid_indices()
     if idx.numel() == 0:
         return coords.new_zeros((0, d))
     e = state.observed_energies[idx]
@@ -568,12 +536,12 @@ def _initial_basins(state: OptimizationState, delta_eV: float, basin_deg: float)
     # Greedy dedup into a preallocated buffer (at most one seed per in-window
     # observation), filling the first ``m`` rows -- avoids re-stacking the whole
     # growing seed list on every iteration.
-    periods_t, _ = _state_periods(state, coords.dtype, coords.device)
+    periods_t, _ = state.fold_periods(coords.dtype, coords.device)
     seeds = xw.new_zeros((xw.shape[0], d))
     m = 0
     for i in order.tolist():
         c = xw[i]
-        if m == 0 or float(_periodic_min_dist(c, seeds[:m], periods_deg=periods_t)) >= basin_deg:
+        if m == 0 or float(periodic_min_dist(c, seeds[:m], periods_deg=periods_t)) >= basin_deg:
             seeds[m] = c
             m += 1
     return seeds[:m]
@@ -605,10 +573,10 @@ def _select_exploration_point(
         return None, None
     d = state.observed_coords.shape[1]
     tx = state.observed_coords
-    periods_t, periods_np = _state_periods(state, tx.dtype, tx.device)
-    p_buf = periods_t if torch.is_tensor(periods_t) else None
+    periods_t, periods_np = state.fold_periods(tx.dtype, tx.device)
+    p_buf = periods_t if has_symmetric_rotor(state.symmetry_orders) else None
     if mode == "boundary":
-        acqf = _BoundaryAcquisition(
+        acqf = BoundaryAcquisition(
             gp,
             e_min + offset_eV,
             kappa,
@@ -617,15 +585,14 @@ def _select_exploration_point(
             periods_deg=p_buf,
         )
     else:
-        acqf = _LevelSetAcquisition(
+        acqf = LevelSetAcquisition(
             gp,
             e_min + offset_eV,
             minima_deg=minima_deg,
             diversity_lambda=diversity_lambda,
             periods_deg=p_buf,
         )
-    bounds = torch.zeros(2, d, dtype=tx.dtype, device=tx.device)
-    bounds[1, :] = 1.0
+    bounds = unit_bounds(d, tx.dtype, tx.device)
     with _suppress_fit_warnings():
         # Level-set exploration deliberately walks *up* to an energy offset, so it
         # is more likely than the main loop to wander into clashed geometry; apply
@@ -647,7 +614,7 @@ def _perform_ensemble_exploration(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool,
     opts: RunOptions,
     seed: int = 0,
@@ -655,7 +622,7 @@ def _perform_ensemble_exploration(
     """Active exploration; enriches ``state`` in place with new basins.
 
     Runs a hard budget of q=1 steps (auto-scaled by rotor count) following the
-    ``opts.ensemble_explore_mode`` schedule (see :func:`_exploration_plan`). Pure
+    ``opts.ensemble_explore_mode`` schedule (see :func:`exploration_plan`). Pure
     ``levelset`` stops early once the search saturates -- no new basin for
     ``ENSEMBLE_SATURATION_ITERS`` steps AND the posterior sigma has collapsed below
     ``ENSEMBLE_SIGMA_STOP_KCAL``; ``boundary``/``hybrid`` run the full budget so the
@@ -668,7 +635,7 @@ def _perform_ensemble_exploration(
     from bouquet.solver import _evaluate_point
 
     n_dihedrals = state.observed_coords.shape[1]
-    budget = _resolve_ensemble_budget(opts.ensemble_steps, n_dihedrals)
+    budget = resolve_ensemble_budget(opts.ensemble_steps, n_dihedrals)
     if budget <= 0:
         return
 
@@ -678,11 +645,11 @@ def _perform_ensemble_exploration(
     dtype = state.observed_coords.dtype
     device = state.observed_coords.device
 
-    periods_t, _ = _state_periods(state, dtype, device)
+    periods_t, _ = state.fold_periods(dtype, device)
     minima_deg = _initial_basins(state, delta_eV, ENSEMBLE_BASIN_DEG)
     state.reserve(budget)  # loop appends at most one observation per step
 
-    plan = _exploration_plan(mode, budget, delta_eV)
+    plan = exploration_plan(mode, budget, delta_eV)
     # Only pure level-set exploration may stop early; boundary/hybrid run the full
     # budget so the annealed target marches through every energy shell.
     allow_early_stop = mode == "levelset"
@@ -722,23 +689,20 @@ def _perform_ensemble_exploration(
             break
 
         energy, atoms, gradient = _evaluate_point(
-            state, coords_deg, dihedrals, calc, relaxCalc, relax
+            state, coords_deg, dihedrals, calc, relax_calc, relax
         )
         rel = energy - state.start_energy
-        if state.add_entry is not None:
-            state.add_entry(coords_deg, atoms, energy)
-        state.append_observation(coords_deg, rel, atoms, gradient)
+        state.record(coords_deg, energy, atoms, gradient)
 
         # New-basin bookkeeping: only in-window, non-failed points can seed a
         # basin, and only if far enough (in wrapped torsion space) from every
         # known basin -- a coarse in-search analog of the final RMSD dedup.
         e_min = state.observed_energies.min().item()
         is_new = False
-        if rel < FAILURE_ENERGY_EV and rel <= e_min + delta_eV:
+        if not is_failed_rel(rel) and rel <= e_min + delta_eV:
             c = torch.as_tensor(coords_deg, dtype=dtype, device=device)
             if minima_deg.shape[0] == 0 or (
-                float(_periodic_min_dist(c, minima_deg, periods_deg=periods_t))
-                >= ENSEMBLE_BASIN_DEG
+                float(periodic_min_dist(c, minima_deg, periods_deg=periods_t)) >= ENSEMBLE_BASIN_DEG
             ):
                 minima_deg = torch.cat([minima_deg, c.unsqueeze(0)], dim=0)
                 is_new = True

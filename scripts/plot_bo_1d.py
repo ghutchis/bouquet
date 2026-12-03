@@ -4,9 +4,9 @@ Generates a publication-quality frame (PDF) for every observation added to a 1D
 torsion-scan BO run, for both arms:
 
   * ``no_gradients`` -- the value-only periodic GP (``SingleTaskGP`` +
-    :func:`bouquet.solver._periodic_covar_module`), and
+    :func:`bouquet.surrogate.make_covar_module`), and
   * ``gradients``   -- the gradient-enhanced periodic GP
-    (:func:`bouquet.solver._fit_gradient_gp`), which also conditions on the
+    (:func:`bouquet.surrogate._fit_gradient_gp`), which also conditions on the
     analytic torsion gradient ``dE/dtheta`` at each point.
 
 Both arms share the same synthetic periodic energy surface and the same two

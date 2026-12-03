@@ -228,7 +228,7 @@ def etkdg_seed_pool_size(num_dihedrals: int) -> int:
 
 # Upper bound on the number of ETKDG embeddings generated and scored (with the
 # energy calculator) when picking the initial 3D structure from SMILES. The
-# actual count scales with ring flexibility (see setup.num_initial_embeddings);
+# actual count scales with ring flexibility (see structure.num_initial_embeddings);
 # this caps the cost on highly flexible polycyclic systems. 1 disables the
 # multi-embedding search and restores the single-conformer behavior.
 DEFAULT_INIT_CONFORMER_CAP = 16
@@ -258,11 +258,11 @@ DEFAULT_PRIOR_DECAY = 0.5
 # ~40% of t_acq in a d=12 profile. 0 restores the old always-on behaviour (the paired
 # control arm). The prior MODULE is unaffected: category warmup and peak init still use it.
 DEFAULT_PRIOR_EXPONENT_FLOOR = 1e-4
-# Cap on von Mises concentration when fitted priors are used for search; see
-# bouquet.priors.DEFAULT_MAX_CONCENTRATION.
+# Cap on von Mises concentration when fitted priors are used for search
+# (kappa = 50 is a ~8 deg basin); the library default too (bouquet.priors).
 DEFAULT_PRIOR_MAX_CONCENTRATION = 50.0
-# Uniform background weight mixed into each univariate prior; see
-# bouquet.priors.DEFAULT_BACKGROUND_WEIGHT. 0.0 disables it.
+# Uniform background weight mixed into each univariate prior, for the CLI and the
+# library alike. 0.0 disables it.
 DEFAULT_PRIOR_BACKGROUND_WEIGHT = 0.05
 
 KCAL_TO_EV = 1.0 / 23.0605
@@ -300,7 +300,7 @@ ENSEMBLE_EXPLORE_KCAL = 10.0
 # Multiplicative local penalization: the acquisition near a known basin is scaled
 # by (1 - diversity), so 0.5 halves it there and 1.0 fully suppresses re-sampling
 # it, while regions far from every basin are left untouched (see
-# _LevelSetAcquisition). Values in (0, 1]; the basin width is ENSEMBLE_BASIN_DEG.
+# LevelSetAcquisition). Values in (0, 1]; the basin width is ENSEMBLE_BASIN_DEG.
 DEFAULT_ENSEMBLE_DIVERSITY = 0.5
 # Two conformers count as the same basin when their wrapped RMS angular distance
 # is below this (degrees); the coarse in-search analog of the final RMSD dedup.
@@ -377,7 +377,7 @@ class RunOptions:
     acq_num_restarts: int = ACQ_NUM_RESTARTS
     acq_raw_samples: int = ACQ_RAW_SAMPLES
 
-    # GP covariance arm (see surrogate.COVAR_ARMS). "product" is the shipped
+    # GP covariance arm (see surrogate.make_covar_module). "product" is the shipped
     # kernel; "ard" gives each torsion its own lengthscale. ARD was never worse than
     # product end-to-end but was not significant either (scripts/kernel_bench.py),
     # so it stays opt-in rather than becoming the default on a tie.

@@ -32,14 +32,27 @@ from bouquet.clash import DegenerateDihedralError, TorsionGeometry
 from bouquet.config import (
     DEFAULT_FMAX,
     DEFAULT_RELAXATION_STEPS,
+    FAILURE_ENERGY_EV,
     RELAX_FAILURE_ENERGY_EV,
     TIGHT_FMAX,
     TIGHT_MAX_STEPS,
 )
 from bouquet.gradients import compute_torsion_gradient
-from bouquet.setup import DihedralInfo
+from bouquet.topology import DihedralInfo
 
 logger = logging.getLogger(__name__)
+
+
+def is_failed(energy: float) -> bool:
+    """True for a failed evaluation: the ``RELAX_FAILURE_ENERGY_EV`` sentinel (or
+    above) or a non-finite energy. Use on absolute energies (eV)."""
+    return not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV
+
+
+def is_failed_rel(rel_energy: float) -> bool:
+    """True for a failed evaluation expressed relative to the start structure:
+    at or above ``FAILURE_ENERGY_EV``, or non-finite."""
+    return not np.isfinite(rel_energy) or rel_energy >= FAILURE_ENERGY_EV
 
 
 def evaluate_energy(
@@ -47,7 +60,7 @@ def evaluate_energy(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool = True,
     steps: int | None = DEFAULT_RELAXATION_STEPS,
 ) -> tuple[float, Atoms]:
@@ -59,7 +72,7 @@ def evaluate_energy(
         atoms (Atoms): Atomic structure to copy and modify; returned Atoms is the copy after any applied constraints/relaxation.
         dihedrals (List[DihedralInfo]): Descriptors of dihedral definitions (expected to provide `chain` and `group` for setting angles).
         calc (Calculator): Calculator used to evaluate the potential energy of the (constrained) structure.
-        relaxCalc (Calculator): Calculator assigned to the Atoms for geometry optimization when relaxation is enabled.
+        relax_calc (Calculator): Calculator assigned to the Atoms for geometry optimization when relaxation is enabled.
         relax (bool): If True, relax non-dihedral degrees of freedom after fixing dihedrals; if False, return the energy of the constrained structure as-is.
         steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight L-BFGS relaxation (`TIGHT_FMAX`, no step limit).
 
@@ -95,20 +108,21 @@ def evaluate_energy(
     # with the (typically cheap) optimizer calculator rather than burning an
     # expensive energy-calculator single point (e.g. GFN2/DFT) that is immediately
     # discarded. When not relaxing, evaluate directly on `calc`.
-    guard_calc = relaxCalc if relax else calc
+    guard_calc = relax_calc if relax else calc
     try:
         energy = guard_calc.get_potential_energy(atoms)
     except Exception:
+        logger.debug("Energy evaluation raised; using the failure energy.", exc_info=True)
         # A THROWN evaluation poisons the calculator exactly like a rejected one:
         # xtb leaves its restart wavefunction in whatever state failed to converge
-        # and feeds it to every later call (see _reset_calculators). The geometry
+        # and feeds it to every later call (see reset_calculators). The geometry
         # guards reset on REJECTION, but nothing here was rejected -- the point was
         # simply unevaluable -- so without this reset the run continues on a broken
         # calculator and reports ~-2700 eV for perfectly intact geometries.
-        _reset_calculators(guard_calc)
+        reset_calculators(guard_calc)
         energy = RELAX_FAILURE_ENERGY_EV
 
-    if not relax or energy >= RELAX_FAILURE_ENERGY_EV:
+    if not relax or is_failed(energy):
         # too high energy, just return
         return energy, atoms
 
@@ -118,11 +132,11 @@ def evaluate_energy(
 
     # Relax non-dihedral degrees of freedom (quick when `steps` is a limit,
     # tight when `steps` is None).
-    return relax_structure(atoms, calc, relaxCalc, steps)
+    return relax_structure(atoms, calc, relax_calc, steps)
 
 
 def relax_structure(
-    atoms: Atoms, energyCalc: Calculator, calc: Calculator, steps: int | None
+    atoms: Atoms, energy_calc: Calculator, relax_calc: Calculator, steps: int | None
 ) -> tuple[float, Atoms]:
     """
     Relax the atomic geometry using the provided optimizer and evaluate its potential energy.
@@ -130,22 +144,22 @@ def relax_structure(
     Two relaxation regimes are selected by `steps`:
       * a positive step limit runs a quick FIRE2 / ABC-FIRE relaxation to
         `DEFAULT_FMAX`, used during the Bayesian-optimization search; and
-      * `None` runs a tight L-BFGS relaxation to `TIGHT_FMAX` with no step
-        limit, used for the final geometry.
+      * `None` runs a tight L-BFGS relaxation to `TIGHT_FMAX`, capped at
+        `TIGHT_MAX_STEPS`, used for the final geometry.
 
-    Constraints on dihedral angles should be applied to `atoms` before calling. `calc` is used to perform the geometry optimization; `energyCalc` is used to evaluate the final potential energy.
+    Constraints on dihedral angles should be applied to `atoms` before calling.
 
     Parameters:
         atoms (Atoms): The atomic configuration to relax.
-        energyCalc (Calculator): Calculator used to compute the potential energy after relaxation.
-        calc (Calculator): Calculator used for the geometry optimization.
-        steps (int or None): Maximum number of optimization steps to perform; if `None`, run a tight relaxation until convergence.
+        energy_calc (Calculator): Calculator used to compute the potential energy after relaxation.
+        relax_calc (Calculator): Calculator used for the geometry optimization.
+        steps (int or None): Step limit for the quick relaxation; `None` runs the tight one.
 
     Returns:
         tuple: A pair `(energy, atoms)` where `energy` is the potential energy of the (possibly relaxed) structure and `atoms` is the resulting Atoms object. If the energy evaluation fails, `energy` will be `1000.0`.
     """
 
-    atoms.calc = calc
+    atoms.calc = relax_calc
 
     try:
         if steps is not None:
@@ -159,6 +173,7 @@ def relax_structure(
             dyn = LBFGS(atoms, logfile=os.devnull)
             dyn.run(fmax=TIGHT_FMAX, steps=TIGHT_MAX_STEPS)
     except Exception:
+        logger.debug("Relaxation step raised; evaluating the partial geometry.", exc_info=True)
         # The optimizer step failed -- either a non-convergent line search
         # (ValueError) or a calculator failure mid-relaxation (e.g. xtb SCF
         # non-convergence raised as CalculationFailed) when the geometry walks
@@ -175,13 +190,14 @@ def relax_structure(
         # which is far worse than the failure sentinel because nothing downstream
         # can tell it from a real minimum. Resetting means that evaluation is a
         # clean SCF on the partially relaxed geometry.
-        _reset_calculators(calc, energyCalc)
+        reset_calculators(relax_calc, energy_calc)
 
     # if the energy calculation fails, return a high energy
     try:
-        energy = energyCalc.get_potential_energy(atoms)
+        energy = energy_calc.get_potential_energy(atoms)
     except Exception:
-        _reset_calculators(energyCalc)  # same poisoning risk as above
+        logger.debug("Post-relaxation energy raised; using the failure energy.", exc_info=True)
+        reset_calculators(energy_calc)  # same poisoning risk as above
         energy = RELAX_FAILURE_ENERGY_EV
 
     return energy, atoms
@@ -192,7 +208,7 @@ def evaluate_energy_with_gradient(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool = True,
     steps: int | None = DEFAULT_RELAXATION_STEPS,
     per_degree: bool = False,
@@ -211,8 +227,8 @@ def evaluate_energy_with_gradient(
 
     Consistency requirement: the envelope-theorem identity only holds when the
     geometry is a constrained minimum of ``calc``. With ``relax=True`` the
-    geometry is minimized on ``relaxCalc``, so ``dE*/dtheta`` from ``calc`` forces
-    is only correct when ``calc`` and ``relaxCalc`` are the same surface. If they
+    geometry is minimized on ``relax_calc``, so ``dE*/dtheta`` from ``calc`` forces
+    is only correct when ``calc`` and ``relax_calc`` are the same surface. If they
     differ (e.g. gfn2 energy on a gfnff-optimized geometry), the projection drops
     the relaxation-response term and the gradient is biased -- callers that feed
     these to a model (``use_gradients``) must use matching calculators. The CLI
@@ -229,10 +245,10 @@ def evaluate_energy_with_gradient(
         be dropped by the caller).
     """
     energy, relaxed = evaluate_energy(
-        angles, atoms, dihedrals, calc, relaxCalc, relax=relax, steps=steps
+        angles, atoms, dihedrals, calc, relax_calc, relax=relax, steps=steps
     )
 
-    if energy >= RELAX_FAILURE_ENERGY_EV:
+    if is_failed(energy):
         gradient = np.full(len(dihedrals), np.nan, dtype=float)
         return energy, relaxed, gradient
 
@@ -240,7 +256,7 @@ def evaluate_energy_with_gradient(
     return energy, relaxed, gradient
 
 
-def _reset_calculators(*calcs: Calculator) -> None:
+def reset_calculators(*calcs: Calculator) -> None:
     """Clear cached calculator state after a bad geometry.
 
     xtb's ASE calculator keeps the converged wavefunction between calls and feeds

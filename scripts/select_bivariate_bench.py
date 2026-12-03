@@ -43,12 +43,8 @@ from rdkit.Chem.Scaffolds import MurckoScaffold
 RDLogger.DisableLog("rdApp.*")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bouquet.priors import (  # noqa: E402
-    BivariateSMARTS,
-    BivariateTopology,
-    DihedralPriorMatcher,
-)
-from bouquet.setup import detect_dihedrals  # noqa: E402
+from bouquet.topology import detect_dihedrals  # noqa: E402
+from bouquet.torsion_types import BivariateSMARTS, BivariateTopology, DihedralPriorMatcher
 
 
 def main() -> None:

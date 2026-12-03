@@ -43,7 +43,6 @@ from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crest_wins_diagnosis as C  # noqa: E402
-
 from ring_mtd_bench import TOL_LOOSE, TOL_STRICT, _score_pool, ring_class  # noqa: E402
 
 
@@ -55,9 +54,10 @@ def run_one(task: dict) -> list[dict]:
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
-    from bouquet.rings.harvest import harvest, quench, stereo_retained, stereo_signature
+    from bouquet.rings.harvest import harvest, quench
     from bouquet.rings.mtd import RingMTDConfig, _run_walker, seed_walkers
     from bouquet.rings.systems import perceive_ring_systems
+    from bouquet.topology import stereo_retained, stereo_signature
 
     mid = task["mol_id"]
     base = {"mol_id": mid, "md_seed": task["seed"]}

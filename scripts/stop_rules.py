@@ -153,7 +153,7 @@ def _reopt_curve_worker(task: dict):
     import reference as ref  # same scripts/ dir; reuses the reference build machinery
     from rdkit import Chem
 
-    from bouquet.setup import connectivity_changed
+    from bouquet.topology import connectivity_changed
 
     name = task["name"]
     seed = task["seed"]
@@ -854,8 +854,8 @@ def cmd_rmsd(df, args, out: Path):
     (best-so-far geometry within --rmsd-identity of the reference global minimum),
     vs the energy criterion. Resolves the 'lower energy but same/wrong basin' issue:
     a run can be energy-close yet a distinct conformer, or in the right basin but
-    not energy-converged. Reuses bouquet's symmetry-aware iRMSD (_rmsd)."""
-    from bouquet.ensemble import _rmsd
+    not energy-converged. Reuses bouquet's symmetry-aware iRMSD (rmsd)."""
+    from bouquet.geometry import rmsd
 
     if not args.geom_dir or not args.reference:
         sys.exit("rmsd needs --geom-dir (trails) and --reference (reference dir)")
@@ -879,7 +879,7 @@ def cmd_rmsd(df, args, out: Path):
         best_rmsd = np.inf
         for nc, atoms in frames:
             try:
-                r = _rmsd(atoms, gmin)
+                r = rmsd(atoms, gmin)
             except Exception:
                 continue
             best_rmsd = min(best_rmsd, r)
@@ -1002,7 +1002,7 @@ def cmd_basin(df, args, out: Path):
     budget the CAP should target -- it ignores the post-basin energy creep that
     inflates the 'step with best energy'. n*(d) here is identifiable (every run
     enters its own best basin -> reliability 1)."""
-    from bouquet.ensemble import _rmsd
+    from bouquet.geometry import rmsd
 
     if not args.geom_dir:
         sys.exit("basin needs --geom-dir (geometry trails)")
@@ -1015,7 +1015,7 @@ def cmd_basin(df, args, out: Path):
             continue
         bi = min(range(len(fr)), key=lambda i: fr[i][1])  # lowest-energy frame
         best = fr[bi][2]
-        t_basin = next((nc for nc, e, a in fr if _rmsd(a, best) < thr), fr[bi][0])
+        t_basin = next((nc for nc, e, a in fr if rmsd(a, best) < thr), fr[bi][0])
         rows.append(
             {
                 "name": name,

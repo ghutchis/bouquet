@@ -36,7 +36,6 @@ classifiers = [
 ]
 dependencies = [
     "rdkit",
-    "networkx",
     "torch",
     "gpytorch",
     "botorch",

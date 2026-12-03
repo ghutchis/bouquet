@@ -17,7 +17,8 @@ pytest.importorskip("botorch")
 from bouquet import solver  # noqa: E402
 from bouquet.assess import RELAX_FAILURE_ENERGY_EV  # noqa: E402
 from bouquet.calc_rdkit import RDKitMMFFCalculator  # noqa: E402
-from bouquet.setup import detect_dihedrals, get_initial_structure  # noqa: E402
+from bouquet.structure import get_initial_structure  # noqa: E402
+from bouquet.topology import detect_dihedrals, dihedral_angles  # noqa: E402
 
 
 @pytest.fixture
@@ -38,7 +39,7 @@ def test_final_relaxation_reverts_to_constrained(populated_state, monkeypatch):
     # The unconstrained relax goes through solver.relax_structure; the constrained
     # one goes through solver.evaluate_energy -> assess.relax_structure, which we
     # leave real. So patching solver.relax_structure fails only the released step.
-    def failing_relax(atoms, energyCalc, relaxCalc, steps):
+    def failing_relax(atoms, energy_calc, relax_calc, steps):
         return RELAX_FAILURE_ENERGY_EV, atoms
 
     monkeypatch.setattr(solver, "relax_structure", failing_relax)
@@ -56,14 +57,14 @@ def test_final_relaxation_reverts_on_formed_bond(populated_state, monkeypatch):
     structure as a spurious global minimum."""
     import numpy as np
 
-    from bouquet.setup import geometry_bond_set
+    from bouquet.topology import geometry_bond_set
 
     state, dihedrals, calc = populated_state
 
     # Patch only the unconstrained relax (solver.relax_structure): return a geometry
     # with a NEW bond (collapse the two terminal carbons together) at an absurdly low
     # energy. The constrained relax (assess.evaluate_energy) is left real and valid.
-    def transmuting_relax(atoms, energyCalc, relaxCalc, steps):
+    def transmuting_relax(atoms, energy_calc, relax_calc, steps):
         bad = atoms.copy()
         pos = bad.get_positions()
         pos[3] = pos[0] + np.array([0.5, 0.0, 0.0])  # C3 onto C0 -> forms a bond
@@ -86,7 +87,7 @@ def test_final_relaxation_reverts_to_best_observed(populated_state, monkeypatch)
     best_idx = state.observed_energies.argmin().item()
     best_observed_eV = state.observed_energies[best_idx].item()
 
-    def failing_relax(atoms, energyCalc, relaxCalc, steps):
+    def failing_relax(atoms, energy_calc, relax_calc, steps):
         return RELAX_FAILURE_ENERGY_EV, atoms
 
     def failing_eval(*args, **kwargs):
@@ -111,7 +112,7 @@ def test_final_relaxation_reverts_on_unconstrained_energy_regression(populated_s
     best_idx = state.observed_energies.argmin().item()
     best_observed_abs = state.observed_energies[best_idx].item() + state.start_energy
 
-    def regressing_relax(atoms, energyCalc, relaxCalc, steps):
+    def regressing_relax(atoms, energy_calc, relax_calc, steps):
         # Finite energy below RELAX_FAILURE_ENERGY_EV, but +3.5 eV worse!
         return best_observed_abs + 3.5, atoms.copy()
 
@@ -133,7 +134,7 @@ def test_final_relaxation_reverts_on_constrained_energy_regression(populated_sta
         atoms = args[1]
         return best_observed_abs + 4.0, atoms.copy()
 
-    def failing_relax(atoms, energyCalc, relaxCalc, steps):
+    def failing_relax(atoms, energy_calc, relax_calc, steps):
         return RELAX_FAILURE_ENERGY_EV, atoms.copy()
 
     monkeypatch.setattr(solver, "evaluate_energy", regressing_eval)
@@ -153,7 +154,7 @@ def _gauche_butane(state, dihedrals, calc):
     central = next(k for k, d in enumerate(dihedrals) if d.symmetry_order == 1)
     atoms = state.start_atoms.copy()
     atoms.set_constraint()
-    angles = [d.get_angle(atoms) for d in dihedrals]
+    angles = list(dihedral_angles(atoms, dihedrals))
     angles[central] = 65.0
     atoms.positions[:] = TorsionGeometry(atoms, dihedrals).build(angles)
     energy, atoms = solver.relax_structure(atoms, calc, calc, None)
@@ -180,7 +181,7 @@ def test_rotamer_polish_skips_symmetric_tops(populated_state, monkeypatch):
     n_sym1 = sum(d.symmetry_order == 1 for d in dihedrals)
     calls = []
 
-    def fake_relax(atoms, energyCalc, relaxCalc, steps):
+    def fake_relax(atoms, energy_calc, relax_calc, steps):
         calls.append(1)
         return 0.0, atoms.copy()  # never lower -> one pass, every candidate tried once
 
@@ -196,7 +197,7 @@ def test_rotamer_polish_rejects_connectivity_change(populated_state, monkeypatch
 
     state, dihedrals, calc = populated_state
 
-    def transmuting_relax(atoms, energyCalc, relaxCalc, steps):
+    def transmuting_relax(atoms, energy_calc, relax_calc, steps):
         bad = atoms.copy()
         pos = bad.get_positions()
         pos[3] = pos[0] + np.array([0.5, 0.0, 0.0])
@@ -244,7 +245,7 @@ def test_ensemble_rotamer_expansion_rejects_connectivity_change(populated_state,
 
     state, dihedrals, calc = populated_state
 
-    def transmuting_relax(atoms, energyCalc, relaxCalc, steps=None):
+    def transmuting_relax(atoms, energy_calc, relax_calc, steps=None):
         bad = atoms.copy()
         pos = bad.get_positions()
         pos[3] = pos[0] + np.array([0.5, 0.0, 0.0])
@@ -278,7 +279,7 @@ def test_ensemble_rotamer_expansion_never_drops_existing_members(populated_state
 # --------------------------------------------------------------------------- #
 def _record_resets(monkeypatch, module):
     resets: list[int] = []
-    monkeypatch.setattr(module, "_reset_calculators", lambda *calcs: resets.append(len(calcs)))
+    monkeypatch.setattr(module, "reset_calculators", lambda *calcs: resets.append(len(calcs)))
     return resets
 
 
@@ -303,7 +304,7 @@ def test_rotamer_polish_resets_after_each_rejected_flip(populated_state, monkeyp
     resets = _record_resets(monkeypatch, solver)
     tried: list[int] = []
 
-    def failing_relax(atoms, energyCalc, relaxCalc, steps):
+    def failing_relax(atoms, energy_calc, relax_calc, steps):
         tried.append(1)
         return RELAX_FAILURE_ENERGY_EV, atoms.copy()
 
@@ -325,7 +326,7 @@ def test_ensemble_rotamer_expansion_resets_after_each_rejected_flip(populated_st
     resets = _record_resets(monkeypatch, solver_ensemble)
     tried: list[int] = []
 
-    def failing_relax(atoms, energyCalc, relaxCalc, steps=None):
+    def failing_relax(atoms, energy_calc, relax_calc, steps=None):
         tried.append(1)
         return RELAX_FAILURE_ENERGY_EV, atoms.copy()
 

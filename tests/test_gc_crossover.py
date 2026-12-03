@@ -9,17 +9,15 @@ from rdkit import Chem
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.clash import build_feasibility
 from bouquet.config import DEFAULT_GC_EVERY, GC_D_THRESHOLD, RunOptions
-from bouquet.setup import (
-    _periodic_torsion_rms_deg,
-    detect_dihedrals,
-    get_initial_structure,
-)
+from bouquet.geometry import periodic_torsion_rms_deg
 from bouquet.solver import (
     _evaluate_initial_guesses,
     _setup_initial_state,
     run_optimization,
 )
 from bouquet.solver_moves import _propose_gc_crossover, build_graph_cuts
+from bouquet.structure import get_initial_structure
+from bouquet.topology import detect_dihedrals, dihedral_periods
 
 
 def test_build_graph_cuts_linear_and_branched():
@@ -88,13 +86,13 @@ def test_propose_gc_crossover_novel_clash_free_and_deterministic():
 
     assert cand1 is not None
     assert np.allclose(cand1, cand2)
-    periods = np.array([d.period_deg for d in dihs], dtype=float)
+    periods = dihedral_periods(dihs)
     assert np.all(cand1 >= 0.0) and np.all(cand1 < periods + 1e-9)
     if state.clash_feasibility is not None:
         assert bool(state.clash_feasibility(cand1[None, :])[0])
     obs = state.observed_coords.cpu().numpy() % periods
     for row in obs:
-        assert _periodic_torsion_rms_deg(cand1, row, periods) >= 15.0 - 1e-6
+        assert periodic_torsion_rms_deg(cand1, row, periods) >= 15.0 - 1e-6
 
 
 def test_end_to_end_run_optimization_with_gc_and_cli_flag():
@@ -113,7 +111,7 @@ def test_end_to_end_run_optimization_with_gc_and_cli_flag():
         dihs,
         n_steps=6,
         calc=calc,
-        relaxCalc=calc,
+        relax_calc=calc,
         init_steps=6,
         out_dir=None,
         relax=True,

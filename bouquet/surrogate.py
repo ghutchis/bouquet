@@ -62,6 +62,7 @@ from bouquet.config import (
     KERNEL_ARMS,
 )
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
+from bouquet.topology import has_symmetric_rotor
 
 if TYPE_CHECKING:
     from bouquet.priors import DihedralPriorModule
@@ -85,22 +86,6 @@ def _suppress_fit_warnings():
 # different final NLLs), so 100 trims the cold fits at no quality cost; 50 showed a
 # faint degradation and is under-converged for larger molecules.
 _GP_FIT_STEPS = 100
-
-
-def _periodic_kernel_kwargs(num_dims: int, lengthscale_prior: str) -> tuple[dict, float | None]:
-    """Shared PeriodicKernel kwargs and optional LogNormal prior median."""
-    kwargs: dict = dict(
-        period_length_prior=NormalPrior(GP_PERIOD_LENGTH_MEAN, GP_PERIOD_LENGTH_STD)
-    )
-    loc = None
-    if lengthscale_prior == "dim_scaled":
-        loc = math.sqrt(2.0) + 0.5 * math.log(num_dims)
-        kwargs["lengthscale_prior"] = LogNormalPrior(loc, math.sqrt(3.0))
-    elif lengthscale_prior != "none":
-        raise ValueError(
-            f"lengthscale_prior must be 'none' or 'dim_scaled', got {lengthscale_prior!r}"
-        )
-    return kwargs, loc
 
 
 class _SymmetryPeriodicKernel(gpykernels.PeriodicKernel):
@@ -142,36 +127,67 @@ class _SymmetryPeriodicKernel(gpykernels.PeriodicKernel):
         return exp_term.exp()
 
 
-def _periodic_covar_module(
+# Covariance arms. The shipped kernel is a product of per-torsion periodic kernels
+# sharing ONE lengthscale ("product"); "ard" is the same product form with a
+# lengthscale per torsion.
+#
+# A first-order ADDITIVE component and two pairwise ("trellis") variants were also
+# built and measured, and all were removed. They are worth not re-deriving:
+#   * pairwise psi+- terms lost to a plain no-pairwise control (-0.119 nats), and the
+#     fitted sum/difference weights came out symmetric, i.e. no directional structure
+#     was ever used;
+#   * the additive term won held-out prediction decisively (+0.25 to +0.30 nats, 93%
+#     of 509 trials, uniform in d and n) and then made the SEARCH WORSE end-to-end
+#     (+0.41 kcal/mol vs product, 63% of paired trials worse), with the deficit
+#     GROWING with budget -- the over-exploitation signature, since a sharper
+#     posterior shrinks sigma and EI stops exploring.
+# Predictive accuracy and search utility turned out anti-correlated here. Keep that
+# in mind before trusting a cross-validation result about this surrogate again.
+def make_covar_module(
     num_dims: int,
     lengthscale_prior: str = "none",
+    arm: str = "product",
     symmetry_orders: Sequence[int] | None = None,
-    ard: bool = False,
 ) -> gpykernels.ScaleKernel:
-    """Build the periodic GP covariance module shared by the acquisition GP and
-    the ensemble-selection GP (a scaled product of per-dihedral periodic kernels).
+    """Build the periodic GP covariance shared by the acquisition GP and the
+    ensemble-selection GP: a scaled product of per-dihedral periodic kernels.
 
-    ``lengthscale_prior`` selects the prior on the (shared) periodic lengthscale:
-    - ``"none"`` (default): no lengthscale prior -- the historical behavior, where
-      the lengthscale is a free MLL fit.
+    ``arm`` (see :data:`bouquet.config.KERNEL_ARMS`): ``"product"`` shares one
+    lengthscale across every torsion; ``"ard"`` gives each torsion its own (for
+    ``num_dims >= 2``; 1D falls back to shared). ``PeriodicKernel`` with
+    ``ard_num_dims=d`` is already the product form
+    ``exp(-2 sum_m sin^2(pi dx_m / p) / l_m)``; the shared, non-symmetric case wraps
+    it in ``ProductStructureKernel`` instead.
+
+    ``lengthscale_prior`` selects the prior on the periodic lengthscale:
+    - ``"none"`` (default): no prior -- the lengthscale is a free MLL fit.
     - ``"dim_scaled"``: the Hvarfner et al. (ICML 2024) dimensionality-scaled
       LogNormal prior, ``LogNormal(sqrt(2) + 0.5*ln d, sqrt(3))``, biasing the GP
-      toward smoother fits as ``d`` grows. The lengthscale is also initialized at
-      the prior median.
+      toward smoother fits as ``d`` grows; the lengthscale starts at its median.
 
     When ``symmetry_orders`` contains any ``m_j > 1``, uses
     :class:`_SymmetryPeriodicKernel` so dimension ``j`` has effective lengthscale
     ``m_j^2 * l`` (preserving physical angular curvature under ``u_j = m_j * x_j``).
-
-    ``ard=True`` gives each torsion its own lengthscale. ``PeriodicKernel`` with
-    ``ard_num_dims=d`` is already the product form
-    ``exp(-2 sum_m sin^2(pi dx_m / p) / l_m)``; without ARD, the non-symmetric
-    path wraps it in ``ProductStructureKernel`` to share one ``l`` across torsions.
     """
-    base_kwargs, loc = _periodic_kernel_kwargs(num_dims, lengthscale_prior)
+    if arm not in KERNEL_ARMS:
+        raise ValueError(f"arm must be one of {KERNEL_ARMS}, got {arm!r}")
+    ard = arm == "ard" and num_dims >= 2
+
+    base_kwargs: dict = dict(
+        period_length_prior=NormalPrior(GP_PERIOD_LENGTH_MEAN, GP_PERIOD_LENGTH_STD)
+    )
+    loc = None
+    if lengthscale_prior == "dim_scaled":
+        loc = math.sqrt(2.0) + 0.5 * math.log(num_dims)
+        base_kwargs["lengthscale_prior"] = LogNormalPrior(loc, math.sqrt(3.0))
+    elif lengthscale_prior != "none":
+        raise ValueError(
+            f"lengthscale_prior must be 'none' or 'dim_scaled', got {lengthscale_prior!r}"
+        )
     if ard:
         base_kwargs["ard_num_dims"] = num_dims
-    symmetric = symmetry_orders is not None and any(m > 1 for m in symmetry_orders)
+
+    symmetric = has_symmetric_rotor(symmetry_orders)
     if symmetric:
         # Folded inputs span exactly one irreducible period per dimension, so the
         # period is a structural constant (1.0), not a fitted hyperparameter --
@@ -189,46 +205,6 @@ def _periodic_covar_module(
         return gpykernels.ScaleKernel(base_kernel)
     return gpykernels.ScaleKernel(
         gpykernels.ProductStructureKernel(num_dims=num_dims, base_kernel=base_kernel)
-    )
-
-
-# Covariance arms. The shipped kernel is a product of per-torsion periodic kernels
-# sharing ONE lengthscale ("product"); "ard" is the same product form with a
-# lengthscale per torsion.
-#
-# A first-order ADDITIVE component and two pairwise ("trellis") variants were also
-# built and measured, and all were removed. They are worth not re-deriving:
-#   * pairwise psi+- terms lost to a plain no-pairwise control (-0.119 nats), and the
-#     fitted sum/difference weights came out symmetric, i.e. no directional structure
-#     was ever used;
-#   * the additive term won held-out prediction decisively (+0.25 to +0.30 nats, 93%
-#     of 509 trials, uniform in d and n) and then made the SEARCH WORSE end-to-end
-#     (+0.41 kcal/mol vs product, 63% of paired trials worse), with the deficit
-#     GROWING with budget -- the over-exploitation signature, since a sharper
-#     posterior shrinks sigma and EI stops exploring.
-# Predictive accuracy and search utility turned out anti-correlated here. Keep that
-# in mind before trusting a cross-validation result about this surrogate again.
-COVAR_ARMS = KERNEL_ARMS
-
-
-def make_covar_module(
-    num_dims: int,
-    lengthscale_prior: str = "none",
-    arm: str = "product",
-    symmetry_orders: Sequence[int] | None = None,
-):
-    """Build the surrogate covariance for one arm (see :data:`COVAR_ARMS`).
-
-    ``"product"`` shares one lengthscale across every torsion; ``"ard"`` gives each
-    torsion its own lengthscale (for ``num_dims >= 2``; 1D falls back to shared).
-    """
-    if arm not in COVAR_ARMS:
-        raise ValueError(f"arm must be one of {COVAR_ARMS}, got {arm!r}")
-    return _periodic_covar_module(
-        num_dims,
-        lengthscale_prior,
-        symmetry_orders=symmetry_orders,
-        ard=(arm == "ard" and num_dims >= 2),
     )
 
 
@@ -343,7 +319,7 @@ class _SymmetryScaledPrior(torch.nn.Module):
         return self.prior_module(X, symmetry_orders=self.sym_orders)
 
 
-def _periods_deg_array(num_dims: int, symmetry_orders: Sequence[int] | None) -> np.ndarray:
+def periods_deg_array(num_dims: int, symmetry_orders: Sequence[int] | None) -> np.ndarray:
     """Per-dihedral irreducible period in degrees (``360 / m_j``)."""
     if symmetry_orders is None:
         return np.full(num_dims, 360.0, dtype=float)
@@ -351,6 +327,31 @@ def _periods_deg_array(num_dims: int, symmetry_orders: Sequence[int] | None) -> 
     if orders.shape != (num_dims,):
         raise ValueError(f"symmetry_orders length {orders.shape} != num_dims ({num_dims},)")
     return 360.0 / orders
+
+
+def fold_periods(
+    symmetry_orders: Sequence[int] | None,
+    num_dims: int,
+    dtype: torch.dtype,
+    device: torch.device,
+) -> tuple[torch.Tensor | float, np.ndarray | float]:
+    """Periods for mapping torsions into the GP's unit cube, as (torch, numpy).
+
+    Per-dihedral ``360 / m_j`` when any rotor is symmetric (inputs are then wrapped
+    into the irreducible cell); otherwise the scalar 360.0 for both, under which
+    :func:`_deg_to_unit` only rescales.
+    """
+    if has_symmetric_rotor(symmetry_orders):
+        p_np = periods_deg_array(num_dims, symmetry_orders)
+        return torch.as_tensor(p_np, dtype=dtype, device=device), p_np
+    return 360.0, 360.0
+
+
+def unit_bounds(num_dims: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    """``[0, 1]^d`` box bounds (2 x d) for optimizing over the unit cube."""
+    bounds = torch.zeros(2, num_dims, dtype=dtype, device=device)
+    bounds[1, :] = 1.0
+    return bounds
 
 
 def _deg_to_unit(x_deg: torch.Tensor, periods_deg: torch.Tensor | float) -> torch.Tensor:
@@ -445,9 +446,9 @@ def _fit_gradient_gp(
     if frozen_hypers is None:
         gp.fit(steps=_GP_FIT_STEPS, lr=0.05)  # cold fit: optimize fresh hypers
     else:
-        # Condition-only: load the frozen hypers and re-condition (steps=0, no Adam).
+        # Condition-only: load the frozen hypers and re-condition (no Adam).
         gp.load_state_dict(frozen_hypers, strict=True)
-        gp.fit(steps=0, lr=0.05)
+        gp._condition()
     return gp
 
 
@@ -473,12 +474,7 @@ def _cert_sobol_pool(num_dims: int, dtype: torch.dtype, device: torch.device) ->
     device) instead of regenerating 1024 points on every BO step. Returned
     read-only -- callers ``cat`` it with the step's observations, never mutate it.
     """
-    bounds = torch.stack(
-        [
-            torch.zeros(num_dims, device=device, dtype=dtype),
-            torch.ones(num_dims, device=device, dtype=dtype),
-        ]
-    )
+    bounds = unit_bounds(num_dims, dtype, device)
     return draw_sobol_samples(bounds=bounds, n=_CERT_POOL_SIZE, q=1, seed=_CERT_POOL_SEED).squeeze(
         1
     )
@@ -512,12 +508,7 @@ def _draw_feasible_pool(
     if nothing feasible turned up, which tells the caller to fall back to the
     unconstrained optimizer rather than stall.
     """
-    bounds = torch.stack(
-        [
-            torch.zeros(num_dims, device=device, dtype=dtype),
-            torch.ones(num_dims, device=device, dtype=dtype),
-        ]
-    )
+    bounds = unit_bounds(num_dims, dtype, device)
     kept: list[torch.Tensor] = []
     found = 0
     base_seed = _FEASIBLE_POOL_SEED + seed_offset
@@ -816,7 +807,7 @@ def _select_next_points_botorch(
         cert_betas: Confidence multipliers for the certificate lower bound ``lb``
             (``mu - beta*sigma``); one bound is computed per beta so the offline
             replay can calibrate beta. Only used when ``cert_out`` is provided.
-        kernel_arm: Which covariance to use (see :data:`COVAR_ARMS`), on both the
+        kernel_arm: Which covariance to use (see :data:`bouquet.config.KERNEL_ARMS`), on both the
             value-only and gradient-enhanced paths. "product" is the shipped
             kernel: a product of per-torsion periodic kernels sharing ONE
             lengthscale; "ard" gives each torsion its own lengthscale.
@@ -833,14 +824,9 @@ def _select_next_points_botorch(
     # each dihedral j with symmetry order m_j has period 360 / m_j degrees, so
     # u_j = (theta_j mod period_j) / period_j has exact unit period 1.0 in the GP.
     num_dims = train_X.shape[1]
-    has_symmetry = symmetry_orders is not None and any(m > 1 for m in symmetry_orders)
-    periods_deg = _periods_deg_array(num_dims, symmetry_orders) if has_symmetry else 360.0
-    train_x = _deg_to_unit(
-        train_X,
-        torch.as_tensor(periods_deg, dtype=train_X.dtype, device=train_X.device)
-        if has_symmetry
-        else 360.0,
-    )
+    periods_t, periods_deg = fold_periods(symmetry_orders, num_dims, train_X.dtype, train_X.device)
+    has_symmetry = has_symmetric_rotor(symmetry_orders)
+    train_x = _deg_to_unit(train_X, periods_t)
 
     # Clip the energies if needed
     raw_y = train_y  # relative energies (eV), positive = worse
@@ -931,8 +917,7 @@ def _select_next_points_botorch(
             acqf = base_acqf
 
         # bounds are [0, 1] for each dihedral since we standardized above
-        bounds = torch.zeros(2, train_x.shape[1], dtype=train_x.dtype, device=train_x.device)
-        bounds[1, :] = 1.0
+        bounds = unit_bounds(train_x.shape[1], train_x.dtype, train_x.device)
         acq_stats: dict | None = {} if cert_out is not None else None
         with _count_module_calls(effective_prior, acq_stats, time_key="t_prior"):
             candidate = _optimize_acqf_clash_free(

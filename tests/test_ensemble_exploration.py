@@ -7,36 +7,21 @@ The pure-function tests run without a calculator; the integration test is marked
 import numpy as np
 import pytest
 import torch
-from ase import Atoms
 
 from bouquet.config import KCAL_TO_EV, RunOptions
 from bouquet.ensemble import (
-    _LevelSetAcquisition,
-    _periodic_min_dist,
-    _resolve_ensemble_budget,
+    LevelSetAcquisition,
+    periodic_min_dist,
+    resolve_ensemble_budget,
 )
-from bouquet.solver import (
-    OptimizationState,
+from bouquet.solver_ensemble import (
     _build_selection_gp,
     _fit_selection_gp_valid,
     _initial_basins,
     _max_posterior_sigma,
 )
-
-
-def _h2(length: float) -> Atoms:
-    return Atoms("H2", positions=[[0, 0, 0], [0, 0, length]])
-
-
-def _make_state(energies, coords, atoms, start_energy=-100.0):
-    return OptimizationState(
-        start_atoms=atoms[0],
-        start_coords=np.zeros(coords.shape[1]),
-        start_energy=start_energy,
-        initial_coords=coords,
-        initial_energies=energies,
-        observed_atoms=atoms,
-    )
+from bouquet.surrogate import unit_bounds
+from tests.helpers import h2, make_state
 
 
 def _toy_selection_gp(seed=0, n=15):
@@ -54,54 +39,54 @@ def _toy_selection_gp(seed=0, n=15):
 class TestPeriodicMinDist:
     def test_wraps_across_360(self):
         # 350 deg and 10 deg are 20 deg apart, not 340.
-        d = _periodic_min_dist(torch.tensor([350.0]), torch.tensor([[10.0]]))
+        d = periodic_min_dist(torch.tensor([350.0]), torch.tensor([[10.0]]))
         assert float(d) == pytest.approx(20.0)
 
     def test_wraps_negative(self):
         # 350 deg and -20 deg are 10 deg apart.
-        d = _periodic_min_dist(torch.tensor([350.0]), torch.tensor([[-20.0]]))
+        d = periodic_min_dist(torch.tensor([350.0]), torch.tensor([[-20.0]]))
         assert float(d) == pytest.approx(10.0)
 
     def test_wraps_large_difference(self):
         # 700 deg (which is 340 deg) and -10 deg (which is 350 deg) are 10 deg apart.
-        d = _periodic_min_dist(torch.tensor([700.0]), torch.tensor([[-10.0]]))
+        d = periodic_min_dist(torch.tensor([700.0]), torch.tensor([[-10.0]]))
         assert float(d) == pytest.approx(10.0)
 
     def test_min_over_basins(self):
         # Nearest of two basins wins.
         x = torch.tensor([[0.0, 0.0]])
         m = torch.tensor([[180.0, 180.0], [5.0, 5.0]])
-        assert float(_periodic_min_dist(x, m)) == pytest.approx(5.0)
+        assert float(periodic_min_dist(x, m)) == pytest.approx(5.0)
 
     def test_rms_over_dihedrals(self):
         # sqrt(mean(30^2, 40^2)) = sqrt((900+1600)/2) = sqrt(1250).
         x = torch.tensor([[0.0, 0.0]])
         m = torch.tensor([[30.0, 40.0]])
-        assert float(_periodic_min_dist(x, m)) == pytest.approx(np.sqrt(1250.0))
+        assert float(periodic_min_dist(x, m)) == pytest.approx(np.sqrt(1250.0))
 
     def test_leading_batch_dims_preserved(self):
         x = torch.zeros(4, 1, 2)  # (b, q, d)
         m = torch.tensor([[10.0, 10.0]])
-        assert _periodic_min_dist(x, m).shape == (4, 1)
+        assert periodic_min_dist(x, m).shape == (4, 1)
 
 
 class TestResolveEnsembleBudget:
     def test_zero_disables(self):
-        assert _resolve_ensemble_budget(0, 8) == 0
+        assert resolve_ensemble_budget(0, 8) == 0
 
     def test_positive_is_verbatim(self):
-        assert _resolve_ensemble_budget(30, 8) == 30
+        assert resolve_ensemble_budget(30, 8) == 30
 
     def test_auto_scales_and_is_bounded(self):
-        assert _resolve_ensemble_budget(-1, 1) == 25  # floor
-        assert _resolve_ensemble_budget(-1, 4) == 60  # 15 * 4
-        assert _resolve_ensemble_budget(-1, 100) == 250  # cap
+        assert resolve_ensemble_budget(-1, 1) == 25  # floor
+        assert resolve_ensemble_budget(-1, 4) == 60  # 15 * 4
+        assert resolve_ensemble_budget(-1, 100) == 250  # cap
 
 
 class TestLevelSetAcquisition:
     def test_shapes_and_nonnegative(self):
         gp, e_min = _toy_selection_gp()
-        acqf = _LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
+        acqf = LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
         X = torch.rand(5, 1, 2, dtype=torch.float64)  # (b, q=1, d)
         with torch.no_grad():
             vals = acqf(X)
@@ -117,11 +102,11 @@ class TestLevelSetAcquisition:
         far = torch.tensor([[250.0, 250.0]], dtype=torch.float64) / 360.0
         Xq = torch.stack([near, far])  # (2, 1, 2)
 
-        base = _LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
-        half = _LevelSetAcquisition(
+        base = LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
+        half = LevelSetAcquisition(
             gp, e_min + 10.0 * KCAL_TO_EV, minima_deg=seed, diversity_lambda=0.5
         )
-        full = _LevelSetAcquisition(
+        full = LevelSetAcquisition(
             gp, e_min + 10.0 * KCAL_TO_EV, minima_deg=seed, diversity_lambda=1.0
         )
         with torch.no_grad():
@@ -138,9 +123,8 @@ class TestLevelSetAcquisition:
         from botorch.optim import optimize_acqf
 
         gp, e_min = _toy_selection_gp()
-        acqf = _LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
-        bounds = torch.zeros(2, 2, dtype=torch.float64)
-        bounds[1, :] = 1.0
+        acqf = LevelSetAcquisition(gp, e_min + 10.0 * KCAL_TO_EV)
+        bounds = unit_bounds(2, torch.float64, None)
         cand, _ = optimize_acqf(acqf, bounds=bounds, q=1, num_restarts=4, raw_samples=32)
         assert cand.shape == (1, 2)
         assert torch.all((cand >= 0) & (cand <= 1))
@@ -150,7 +134,7 @@ class TestFitSelectionGpValid:
     def test_none_with_too_few_valid(self):
         energies = torch.tensor([0.0, 1000.0], dtype=torch.float64)
         coords = torch.zeros(2, 2, dtype=torch.float64)
-        state = _make_state(energies, coords, [_h2(1.0), _h2(1.01)])
+        state = make_state(energies, coords, [h2(1.0), h2(1.01)])
         gp, e_min = _fit_selection_gp_valid(state)
         assert gp is None and e_min is None
 
@@ -158,7 +142,7 @@ class TestFitSelectionGpValid:
         energies = torch.tensor([0.2, 0.0, 1000.0, 0.1, 0.3], dtype=torch.float64)
         rng = np.random.RandomState(1)
         coords = torch.tensor(rng.uniform(0, 360, (5, 2)), dtype=torch.float64)
-        state = _make_state(energies, coords, [_h2(1.0 + 0.01 * i) for i in range(5)])
+        state = make_state(energies, coords, [h2(1.0 + 0.01 * i) for i in range(5)])
         gp, e_min = _fit_selection_gp_valid(state)
         assert gp is not None
         # e_min ignores the 1000 eV failure sentinel.
@@ -174,8 +158,8 @@ class TestInitialBasins:
     def _state(self, energies, coords):
         e = torch.tensor(energies, dtype=torch.float64)
         c = torch.tensor(coords, dtype=torch.float64)
-        atoms = [_h2(1.0 + 0.01 * i) for i in range(len(energies))]
-        return _make_state(e, c, atoms)
+        atoms = [h2(1.0 + 0.01 * i) for i in range(len(energies))]
+        return make_state(e, c, atoms)
 
     def test_dedup_and_window(self):
         delta = 10.0 * KCAL_TO_EV
@@ -215,17 +199,11 @@ class TestRunOptionsValidation:
 class TestExplorationIntegration:
     """End-to-end: active exploration appends points and yields a valid ensemble."""
 
-    @pytest.fixture
-    def gfnff_calc(self):
-        pytest.importorskip("xtb")
-        from bouquet.calculator import CalculatorFactory
-
-        return CalculatorFactory.create("gfnff")
-
-    def test_active_exploration_enriches_ensemble(self, gfnff_calc, temp_dir, monkeypatch):
-        monkeypatch.chdir(temp_dir)
-        from bouquet.setup import detect_dihedrals, get_initial_structure
+    def test_active_exploration_enriches_ensemble(self, gfnff_calc, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         from bouquet.solver import run_optimization
+        from bouquet.structure import get_initial_structure
+        from bouquet.topology import detect_dihedrals
 
         atoms, mol = get_initial_structure("CCCC")
         dihedrals = detect_dihedrals(mol)
@@ -236,7 +214,7 @@ class TestExplorationIntegration:
             dihedrals,
             n_steps=n_steps,
             calc=gfnff_calc,
-            relaxCalc=gfnff_calc,
+            relax_calc=gfnff_calc,
             init_steps=init_steps,
             out_dir=None,
             relax=True,
@@ -258,11 +236,11 @@ class TestExplorationIntegration:
 
 def test_unknown_exploration_mode_is_rejected():
     """An unrecognized mode used to run the hybrid schedule silently."""
-    from bouquet.ensemble import _exploration_plan
+    from bouquet.ensemble import exploration_plan
 
-    assert len(_exploration_plan("hybrid", 6, 0.01)) == 6
+    assert len(exploration_plan("hybrid", 6, 0.01)) == 6
     with pytest.raises(ValueError, match="exploration mode"):
-        _exploration_plan("boundary", 6, 0.01)
+        exploration_plan("boundary", 6, 0.01)
 
 
 def test_unknown_exploration_step_mode_is_rejected():

@@ -15,6 +15,7 @@ from ase import Atoms
 from ase.calculators.calculator import CalculationFailed, Calculator, all_changes
 
 from bouquet.assess import RELAX_FAILURE_ENERGY_EV, relax_structure
+from tests.helpers import h2
 
 
 class _FailingCalculator(Calculator):
@@ -27,7 +28,7 @@ class _FailingCalculator(Calculator):
 
 
 def test_relax_structure_swallows_calculator_failure():
-    atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.7]])
+    atoms = h2(0.7)
     calc = _FailingCalculator()
 
     # A positive step limit selects the FIRE2 search relaxation, whose first
@@ -39,7 +40,7 @@ def test_relax_structure_swallows_calculator_failure():
 
 
 def test_relax_structure_tight_path_swallows_failure():
-    atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.7]])
+    atoms = h2(0.7)
     calc = _FailingCalculator()
 
     # steps=None selects the tight LBFGS final relaxation; same guarantee.
@@ -91,7 +92,7 @@ def test_relax_structure_resets_after_calculator_failure():
     perfectly valid structure. Swallowing the exception is not enough; the poisoned
     state has to be dropped or every later step inherits it.
     """
-    atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.7]])
+    atoms = h2(0.7)
     calc = _PoisoningCalculator()
 
     energy, _ = relax_structure(atoms, calc, calc, steps=10)
@@ -106,7 +107,7 @@ def test_relax_structure_resets_after_calculator_failure():
 def test_evaluate_energy_resets_after_calculator_failure():
     """Same guarantee on the non-relaxing path in evaluate_energy."""
     from bouquet.assess import evaluate_energy
-    from bouquet.setup import DihedralInfo
+    from bouquet.topology import DihedralInfo
 
     atoms = Atoms("H4", positions=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [1, 1, 1.0]])
     calc = _PoisoningCalculator()
@@ -134,7 +135,7 @@ def test_reference_optimize_resets_after_failure():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     import reference
 
-    atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.7]])
+    atoms = h2(0.7)
     calc = _PoisoningCalculator()
 
     assert reference._optimize(atoms, calc) is None, "a thrown optimization returns None"
@@ -176,3 +177,17 @@ def test_reference_optimize_stamps_molecular_charge():
     _, energy = reference._optimize(atoms, calc)
     assert energy == pytest.approx(1.0), "the +1 charge must reach the calculator"
     assert atoms.get_initial_charges().sum() == 0, "caller's Atoms must not be mutated"
+
+
+def test_failure_predicates_reject_non_finite():
+    """A calculator that returns NaN/inf without raising is a failure, not a
+    success that slips under the sentinel comparison."""
+    import math
+
+    from bouquet.assess import is_failed, is_failed_rel
+    from bouquet.config import FAILURE_ENERGY_EV, RELAX_FAILURE_ENERGY_EV
+
+    for bad in (math.nan, math.inf, -math.inf):
+        assert is_failed(bad) and is_failed_rel(bad)
+    assert is_failed(RELAX_FAILURE_ENERGY_EV) and not is_failed(-250.0)
+    assert is_failed_rel(FAILURE_ENERGY_EV) and not is_failed_rel(0.5)

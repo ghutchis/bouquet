@@ -24,6 +24,8 @@ be fed in.
 
 from __future__ import annotations
 
+from bouquet.geometry import farthest_point_select, kabsch_rmsd
+
 RULES = ("energy", "coverage", "novelty", "diversity", "population", "geometry", "hybrid")
 
 
@@ -91,8 +93,6 @@ def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int
     if rule == "population":
         return sorted(range(n), key=lambda i: (-_population(seeds[i]), _energy(seeds[i])))[:k]
     if rule in ("geometry", "hybrid"):
-        from bouquet.rings.systems import _kabsch_rmsd
-
         pts = [_ring_coords(seeds[i], ring_idx) for i in range(n)]
         # `hybrid` spends the first half of the budget on the energy ranking and the rest on
         # geometric spread. Pure `geometry` starts from the single lowest-energy seed and
@@ -100,37 +100,27 @@ def select_seeds(seeds, k: int, rule: str = "energy", ring_idx=None) -> list[int
         # energy rank 9) but drops near-in ones that energy would have kept (m020 at rank 1).
         # Reserving half the budget for each keeps both kinds.
         n_energy = max(1, k // 2) if rule == "hybrid" else 1
-        picked = list(by_energy[:n_energy])
-        dist = [min(_kabsch_rmsd(pts[i], pts[p]) for p in picked) for i in range(n)]
-        while len(picked) < k:
-            i = max(
-                (j for j in range(n) if j not in picked),
-                key=lambda j: (dist[j], -_energy(seeds[j])),
-            )
-            picked.append(i)
-            dist = [min(dist[j], _kabsch_rmsd(pts[j], pts[i])) for j in range(n)]
-        return picked
+        return farthest_point_select(
+            pts,
+            k,
+            kabsch_rmsd,
+            picked=by_energy[:n_energy],
+            tiebreak=lambda j: -_energy(seeds[j]),
+        )
 
     states = [_state(seeds[i]) for i in range(n)]
     system_ids = sorted({sid for s in states for sid in s})
 
     if rule == "diversity":
-        picked = [by_energy[0]]
         keys = [tuple(s.get(sid) for sid in system_ids) for s in states]
-
-        def hamming(a, b):
-            return sum(x != y for x, y in zip(a, b))
-
-        dist = [hamming(keys[i], keys[picked[0]]) for i in range(n)]
-        while len(picked) < k:
-            # Farthest from everything picked so far; ties to lower energy.
-            i = max(
-                (i for i in range(n) if i not in picked),
-                key=lambda i: (dist[i], -_energy(seeds[i])),
-            )
-            picked.append(i)
-            dist = [min(dist[j], hamming(keys[j], keys[i])) for j in range(n)]
-        return picked
+        # Farthest (Hamming) from everything picked so far; ties to lower energy.
+        return farthest_point_select(
+            keys,
+            k,
+            lambda a, b: sum(x != y for x, y in zip(a, b)),
+            picked=[by_energy[0]],
+            tiebreak=lambda j: -_energy(seeds[j]),
+        )
 
     picked: list[int] = []
     if rule == "novelty":

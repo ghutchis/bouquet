@@ -28,10 +28,11 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator
 
 from bouquet.assess import (
-    _reset_calculators,
     evaluate_energy,
     evaluate_energy_with_gradient,
+    is_failed,
     relax_structure,
+    reset_calculators,
 )
 from bouquet.clash import build_feasibility
 from bouquet.config import (
@@ -43,6 +44,7 @@ from bouquet.config import (
     DEFAULT_PRIOR_EXPONENT,
     DEFAULT_PRIOR_EXPONENT_FLOOR,
     DEFAULT_RELAXATION_STEPS,
+    FAILURE_ENERGY_EV,
     GRADIENT_MATRIX_CAP,
     GRADIENT_WINDOW_MIN,
     INITIAL_GUESS_STD,
@@ -58,12 +60,15 @@ from bouquet.io import (
     create_structure_logger,
     initialize_structure_log,
     save_structure,
+    start_xyz_trail,
     write_run_result,
 )
 from bouquet.priors import DihedralPriorModule
-from bouquet.setup import (
+from bouquet.topology import (
     DihedralInfo,
     bonds_broken,
+    dihedral_angles,
+    dihedral_periods,
     geometry_bond_set,
 )
 
@@ -71,29 +76,12 @@ if TYPE_CHECKING:
     from rdkit import Chem
 
 # The GP/acquisition, collective-move, and ensemble machinery split out of this
-# file. Imported here because the loop/orchestrator below call into them (plus a
-# minimal set of historical re-exports, marked `x as x`, still imported via
-# ``solver.*`` by tests).
-from bouquet.solver_ensemble import (
-    _build_selection_gp as _build_selection_gp,
-)
+# file; the loop/orchestrator below call into them.
 from bouquet.solver_ensemble import (
     _expand_ensemble_with_rotamers,
     _perform_ensemble_exploration,
     _perform_ensemble_relaxation,
     tight_optimize_and_weight,
-)
-from bouquet.solver_ensemble import (
-    _fit_selection_gp_valid as _fit_selection_gp_valid,
-)
-from bouquet.solver_ensemble import (
-    _initial_basins as _initial_basins,
-)
-from bouquet.solver_ensemble import (
-    _max_posterior_sigma as _max_posterior_sigma,
-)
-from bouquet.solver_ensemble import (
-    _select_ensemble_candidates as _select_ensemble_candidates,
 )
 from bouquet.solver_moves import (
     _build_category_groups,
@@ -110,14 +98,9 @@ from bouquet.solver_moves import (
 )
 from bouquet.surrogate import (
     _FEASIBLE_MAX_CHUNKS,
-    _periods_deg_array,
     _select_next_points_botorch,
-)
-from bouquet.surrogate import (
-    _fit_gradient_gp as _fit_gradient_gp,
-)
-from bouquet.surrogate import (
-    _periodic_covar_module as _periodic_covar_module,
+    fold_periods,
+    periods_deg_array,
 )
 
 logger = logging.getLogger(__name__)
@@ -137,7 +120,7 @@ class OptimizationState:
     start_coords: np.ndarray
     start_energy: float
     # Observations live in pre-sized buffers grown once per phase (see reserve /
-    # append_observation) so accumulating N points is O(N) copy cost, not O(N^2).
+    # _append_observation) so accumulating N points is O(N) copy cost, not O(N^2).
     # They are exposed as index-aligned tensors via the observed_coords /
     # observed_energies / observed_gradients properties below; the constructor
     # takes the initial rows through these InitVar parameters (kwarg names differ
@@ -216,7 +199,7 @@ class OptimizationState:
     gradient_keep: str = "both"
     # Value-only-GP lengthscale prior: "none" (free fit, historical) or
     # "dim_scaled" (Hvarfner dimensionality-scaled LogNormal). See
-    # _periodic_covar_module.
+    # surrogate.make_covar_module.
     lengthscale_prior: str = "none"
 
     # Phase 2.5 low-mode / basin-hopping move. With probability lowmode_prob an eligible
@@ -342,7 +325,37 @@ class OptimizationState:
         if self._grads_buf is not None:
             self._grads_buf = _grown(self._grads_buf, (need, d))
 
-    def append_observation(
+    def record(
+        self,
+        coords: np.ndarray,
+        energy: float,
+        atoms: Atoms,
+        gradient: np.ndarray | None = None,
+    ) -> None:
+        """Record an evaluation: append it as an observation (relative energy) and
+        write it to the structure log (absolute energy ``energy``, eV)."""
+        self._append_observation(coords, energy - self.start_energy, atoms, gradient)
+        if self.add_entry is not None:
+            self.add_entry(coords, atoms, energy)
+
+    def log_structure(self, atoms: Atoms, energy: float, dihedrals: list[DihedralInfo]) -> None:
+        """Write a structure (absolute energy, eV) to the structure log without
+        recording it as an observation (e.g. final relaxations, polish, grafts)."""
+        if self.add_entry is not None:
+            self.add_entry(dihedral_angles(atoms, dihedrals), atoms, energy)
+
+    def fold_periods(
+        self, dtype: torch.dtype, device: torch.device
+    ) -> tuple[torch.Tensor | float, np.ndarray | float]:
+        """:func:`bouquet.surrogate.fold_periods` for this run's dihedrals."""
+        return fold_periods(self.symmetry_orders, self.observed_coords.shape[1], dtype, device)
+
+    def valid_indices(self, cutoff_eV: float = FAILURE_ENERGY_EV) -> torch.Tensor:
+        """Indices of observations below the relative-energy failure cutoff (drops
+        the ~1000 eV failure sentinels, which would wreck a GP fit)."""
+        return torch.nonzero(self.observed_energies < cutoff_eV, as_tuple=False).flatten()
+
+    def _append_observation(
         self,
         coords: np.ndarray,
         energy: float,
@@ -433,7 +446,7 @@ def _setup_initial_state(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool,
     out_dir: Path | None,
     use_gradients: bool = False,
@@ -445,7 +458,7 @@ def _setup_initial_state(
         atoms: Atoms object with the initial geometry
         dihedrals: List of dihedral angles to modify
         calc: Calculator for energy evaluation
-        relaxCalc: Calculator used for geometry relaxation
+        relax_calc: Calculator used for geometry relaxation
         relax: Whether to relax non-dihedral degrees of freedom
         out_dir: Output path for logging information
         use_gradients: If True, also record dE/dtheta at the starting point so it
@@ -456,7 +469,7 @@ def _setup_initial_state(
     """
     if relax:
         logger.info("Initial relaxation")
-        _, init_atoms = relax_structure(atoms, calc, relaxCalc, DEFAULT_RELAXATION_STEPS)
+        _, init_atoms = relax_structure(atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS)
         if out_dir is not None:
             save_structure(out_dir, init_atoms, "relaxed.xyz")
     else:
@@ -466,15 +479,15 @@ def _setup_initial_state(
     # start contributes a gradient observation like every other point). When
     # relax=True we already relaxed init_atoms above, so evaluate directly at
     # its geometry without repeating a redundant 10-step relaxation.
-    start_coords = np.array([d.get_angle(init_atoms) for d in dihedrals])
+    start_coords = dihedral_angles(init_atoms, dihedrals)
     logger.info(f"Initial dihedral angles: {start_coords}")
     if use_gradients:
         start_energy, start_atoms, start_gradient = evaluate_energy_with_gradient(
-            start_coords, init_atoms, dihedrals, calc, relaxCalc, relax=False
+            start_coords, init_atoms, dihedrals, calc, relax_calc, relax=False
         )
     else:
         start_energy, start_atoms = evaluate_energy(
-            start_coords, init_atoms, dihedrals, calc, relaxCalc, relax=False
+            start_coords, init_atoms, dihedrals, calc, relax_calc, relax=False
         )
         start_gradient = np.full(len(start_coords), np.nan, dtype=float)
     logger.info(f"Computed initial energy: {start_energy}")
@@ -554,7 +567,7 @@ def plan_initial_points(
     """
     axes, uniform_dims = prior_module.peak_modes()
     start_coords = np.asarray(start_coords, dtype=float)
-    periods_deg = _periods_deg_array(n_dihedrals, symmetry_orders)
+    periods_deg = periods_deg_array(n_dihedrals, symmetry_orders)
     rng = np.random.default_rng(seed)
 
     grid_size = 1
@@ -630,7 +643,7 @@ def _evaluate_point(
     guess: np.ndarray,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool,
 ) -> tuple[float, Atoms, np.ndarray | None]:
     """Evaluate a dihedral guess, optionally also returning dE/dtheta.
@@ -640,11 +653,11 @@ def _evaluate_point(
     """
     if state.use_gradients:
         energy, cur_atoms, gradient = evaluate_energy_with_gradient(
-            guess, state.start_atoms, dihedrals, calc, relaxCalc, relax
+            guess, state.start_atoms, dihedrals, calc, relax_calc, relax
         )
     else:
         energy, cur_atoms = evaluate_energy(
-            guess, state.start_atoms, dihedrals, calc, relaxCalc, relax
+            guess, state.start_atoms, dihedrals, calc, relax_calc, relax
         )
         gradient = None
     # Species guard: a relaxed geometry that changed connectivity is a different
@@ -652,8 +665,9 @@ def _evaluate_point(
     # as best (and drop its gradient so it doesn't bias the GP). Without this a
     # collapsed geometry reports a hugely negative energy, becomes the incumbent,
     # and the search never leaves it. The guard also resets the calculators on a
-    # rejected or failed evaluation.
-    if _species_guard(state, cur_atoms, energy, calc, relaxCalc):
+    # rejected or failed evaluation. A failed evaluation (including a NaN or -inf
+    # energy) is stored as the finite failure sentinel so it never reaches the GP.
+    if _species_guard(state, cur_atoms, energy, calc, relax_calc) or is_failed(energy):
         energy = RELAX_FAILURE_ENERGY_EV
         gradient = None
     return energy, cur_atoms, gradient
@@ -744,7 +758,7 @@ def _evaluate_initial_guesses(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool,
     init_steps: int,
     seed: int,
@@ -760,7 +774,7 @@ def _evaluate_initial_guesses(
         state: Optimization state to update
         dihedrals: List of dihedral angles to modify
         calc: Calculator for energy evaluation
-        relaxCalc: Calculator used for geometry relaxation
+        relax_calc: Calculator used for geometry relaxation
         relax: Whether to relax non-dihedral degrees of freedom
         init_steps: Number of random guesses if no conformers/peaks provided
         seed: Random seed for random sampling
@@ -772,12 +786,9 @@ def _evaluate_initial_guesses(
     # only the source and a log label differ, so a single evaluation loop follows.
     # Conformer angles are used as reported by get_angle; peak/random guesses are
     # wrapped to [0, 360) so standardization later sees a consistent range.
-    periods_deg = _periods_deg_array(len(dihedrals), state.symmetry_orders)
+    periods_deg = dihedral_periods(dihedrals)
     if initial_conformers is not None:
-        guesses = [
-            np.array([d.get_angle(conformer) for d in dihedrals])
-            for conformer in initial_conformers
-        ]
+        guesses = [dihedral_angles(conformer, dihedrals) for conformer in initial_conformers]
         label = "provided conformer"
     elif initial_dihedrals is not None:
         guesses = [np.asarray(g, dtype=float) % periods_deg for g in initial_dihedrals]
@@ -795,7 +806,7 @@ def _evaluate_initial_guesses(
     # candidates. This is not a nicety: the random init design is drawn blind, so
     # it is the most likely source of a badly clashed geometry, and evaluating one
     # can leave the calculator in a broken state that corrupts the whole run (see
-    # _reset_calculators). Conformer guesses are screened too: only their TORSIONS
+    # reset_calculators). Conformer guesses are screened too: only their TORSIONS
     # transfer -- _evaluate_point rebuilds every guess on state.start_atoms -- so a
     # vetted conformer can still clash once its angles land on the start geometry.
     # User-provided seeds are never replaced by random draws; a clashed one is
@@ -817,15 +828,13 @@ def _evaluate_initial_guesses(
     logger.info(f"Evaluating {state.init_steps} initial guesses ({label}s)")
     for i, guess in enumerate(guesses):
         energy, cur_atoms, gradient = _evaluate_point(
-            state, guess, dihedrals, calc, relaxCalc, relax
+            state, guess, dihedrals, calc, relax_calc, relax
         )
         rel_energy = energy - state.start_energy
         logger.info(
             f"Evaluated {label} {i + 1: >3}/{state.init_steps}. Energy-E0: {rel_energy:12.6f}"
         )
-        state.append_observation(guess, rel_energy, cur_atoms, gradient)
-        if state.add_entry is not None:
-            state.add_entry(guess, cur_atoms, energy)
+        state.record(guess, energy, cur_atoms, gradient)
 
 
 def _grad_gp_refit_decision(
@@ -884,7 +893,7 @@ def _run_optimization_loop(
     n_steps: int,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     relax: bool,
     out_dir: Path | None,
     seed: int = 0,
@@ -896,7 +905,7 @@ def _run_optimization_loop(
         n_steps: Number of optimization steps to perform
         dihedrals: List of dihedral angles to modify
         calc: Calculator for energy evaluation
-        relaxCalc: Calculator used for geometry relaxation
+        relax_calc: Calculator used for geometry relaxation
         relax: Whether to relax non-dihedral degrees of freedom
         out_dir: Output path for saving best structure
     """
@@ -955,7 +964,7 @@ def _run_optimization_loop(
         ):
             _t0 = time.perf_counter()
             collective_result = _category_move(
-                state, dihedrals, calc, relaxCalc, state.category_rng
+                state, dihedrals, calc, relax_calc, state.category_rng
             )
             t_collective += time.perf_counter() - _t0
             if collective_result is not None:
@@ -969,7 +978,9 @@ def _run_optimization_loop(
             and state.lowmode_rng.random() < state.lowmode_prob
         ):
             _t0 = time.perf_counter()
-            collective_result = _low_mode_move(state, dihedrals, calc, relaxCalc, state.lowmode_rng)
+            collective_result = _low_mode_move(
+                state, dihedrals, calc, relax_calc, state.lowmode_rng
+            )
             t_collective += time.perf_counter() - _t0
             if collective_result is not None:
                 state.lowmode_count += 1
@@ -1033,7 +1044,7 @@ def _run_optimization_loop(
 
             _t0 = time.perf_counter()
             energy, cur_atoms, gradient = _evaluate_point(
-                state, next_coords, dihedrals, calc, relaxCalc, relax
+                state, next_coords, dihedrals, calc, relax_calc, relax
             )
             t_eval = time.perf_counter() - _t0
             if cert_out is not None:
@@ -1064,10 +1075,7 @@ def _run_optimization_loop(
                 e_e0_eV=rel_energy,
             )
 
-        if state.add_entry is not None:
-            state.add_entry(next_coords, cur_atoms, energy)
-
-        state.append_observation(next_coords, rel_energy, cur_atoms, gradient)
+        state.record(next_coords, energy, cur_atoms, gradient)
 
         # Per-step stopping-rule certificate row. cert_out was filled during
         # selection (GP fit on data through step-1, predicting this step); pair it
@@ -1187,11 +1195,58 @@ def _search_milestones(state: OptimizationState) -> dict[str, int | None]:
     }
 
 
+def _release_rejection_reason(
+    atoms: Atoms,
+    energy: float,
+    constrained_atoms: Atoms,
+    constrained_energy: float,
+    state: OptimizationState,
+) -> str | None:
+    """Why the released (unconstrained) final geometry must be rejected, or None.
+
+    In order: the calculator failed (SCF non-convergence -> sentinel energy); the
+    energy regressed above the constrained/observed geometry; the release FORMED or
+    BROKE a bond relative to the constrained geometry (a different species --
+    proton transfer, ring closure, H2 collapse -- which xTB can place hundreds of
+    kcal below the true conformers, so it would be recorded as a bogus global
+    minimum; unconditional, since a formed-bond species is never a valid conformer
+    answer); or, under --retain-bonds, it broke a bond of the START structure.
+    """
+    if is_failed(energy):
+        return (
+            "Final unconstrained relaxation failed (calculator error, e.g. SCF "
+            "non-convergence); reverting to the constrained/observed best."
+        )
+    if energy > constrained_energy + 1e-6:
+        return (
+            f"Final unconstrained relaxation regressed in energy "
+            f"({energy - constrained_energy:+.4f} eV vs constrained/observed best); "
+            f"reverting to the lower-energy geometry."
+        )
+    if is_failed(constrained_energy):
+        return None  # no trusted constrained geometry to compare bonds against
+    if geometry_bond_set(atoms) != geometry_bond_set(constrained_atoms):
+        return (
+            "Final unconstrained relaxation changed connectivity (formed/broke a "
+            "bond) vs the constrained geometry; reverting to the constrained best."
+        )
+    if (
+        state.check_bond_breaks
+        and state.required_bonds is not None
+        and bonds_broken(atoms, state.required_bonds)
+    ):
+        return (
+            "Final unconstrained relaxation broke a bond; "
+            "reverting to the constrained best (--retain-bonds)."
+        )
+    return None
+
+
 def _perform_final_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
 ) -> tuple[Atoms, float]:
     """Perform final relaxation steps and return the best atoms and its e_e0.
 
@@ -1201,7 +1256,7 @@ def _perform_final_relaxation(
         state: Optimization state with best structure
         dihedrals: List of dihedral angles to modify
         calc: Calculator for energy evaluation
-        relaxCalc: Calculator used for geometry relaxation
+        relax_calc: Calculator used for geometry relaxation
 
     Returns:
         (Final optimized Atoms structure, its energy relative to state.start_energy)
@@ -1228,14 +1283,14 @@ def _perform_final_relaxation(
     observed_bonds = geometry_bond_set(observed_atoms)
 
     constrained_energy, constrained_atoms = evaluate_energy(
-        best_coords, observed_atoms, dihedrals, calc, relaxCalc, steps=None
+        best_coords, observed_atoms, dihedrals, calc, relax_calc, steps=None
     )
     # Guard the constrained tight relaxation against calculator failures,
     # connectivity changes, or energy regressions (e.g. FixInternals + BFGS
     # stepping onto a higher-energy surface while still returning a finite energy
     # below RELAX_FAILURE_ENERGY_EV). Reverting BEFORE releasing constraints lets
     # the unconstrained relaxation start from the clean best observed geometry.
-    if not np.isfinite(constrained_energy) or constrained_energy >= RELAX_FAILURE_ENERGY_EV:
+    if is_failed(constrained_energy):
         revert_reason = (
             "Final constrained relaxation failed (calculator error, e.g. SCF "
             "non-convergence); seeding unconstrained relaxation from best observed."
@@ -1259,7 +1314,7 @@ def _perform_final_relaxation(
         constrained_energy = observed_energy
         # The rejected geometry may have left a broken SCF solution as the restart
         # guess; don't let it seed the unconstrained relaxation of the reverted one.
-        _reset_calculators(calc, relaxCalc)
+        reset_calculators(calc, relax_calc)
 
     # (E-E0 is logged once at the end, after any failed-relax fallback, so the value
     # the sweep log-parser reads is always the trustworthy final energy.)
@@ -1274,79 +1329,27 @@ def _perform_final_relaxation(
     # set_dihedral/FixInternals), leaving final.xyz still constrained and making
     # the --retain-bonds release check test a pinned geometry rather than a real
     # released one.
-    best_energy, best_atoms = relax_structure(best_atoms, calc, relaxCalc, None)
-    released_rejected = False
-    # If the final tight relaxation walked into a geometry the calculator cannot
-    # evaluate (SCF non-convergence -> sentinel failure energy) or regressed to a
-    # higher finite energy than the geometry it started from, revert to the
-    # lower-energy constrained/observed geometry.
-    if not np.isfinite(best_energy) or best_energy >= RELAX_FAILURE_ENERGY_EV:
-        logger.warning(
-            "Final unconstrained relaxation failed (calculator error, e.g. SCF "
-            "non-convergence); reverting to the constrained/observed best."
-        )
-        best_atoms, best_energy = constrained_atoms, constrained_energy
-        released_rejected = True
-    elif best_energy > constrained_energy + 1e-6:
-        logger.warning(
-            f"Final unconstrained relaxation regressed in energy "
-            f"({best_energy - constrained_energy:+.4f} eV vs constrained/observed best); "
-            f"reverting to the lower-energy geometry."
-        )
-        best_atoms, best_energy = constrained_atoms, constrained_energy
-        released_rejected = True
+    best_energy, best_atoms = relax_structure(best_atoms, calc, relax_calc, None)
 
-    # Species guard (always on): if releasing the dihedral constraints let the
-    # geometry FORM or BREAK any bond relative to the constrained final geometry
-    # (same fold, trusted species), the released structure is a different chemical
-    # species -- proton transfer, ring closure, H2 collapse -- which xTB can place
-    # hundreds of kcal below the true conformers, so it would be recorded as a bogus
-    # global minimum (and poison any reference anchored on this trail). Revert to the
-    # constrained best. This is broader than the --retain-bonds check below (that only
-    # catches BROKEN bonds, vs the START structure, and only when requested); a
-    # formed-bond species is never a valid conformer answer, so this is unconditional.
-    if (
-        best_energy < RELAX_FAILURE_ENERGY_EV
-        and constrained_energy < RELAX_FAILURE_ENERGY_EV
-        and geometry_bond_set(best_atoms) != geometry_bond_set(constrained_atoms)
-    ):
-        logger.warning(
-            "Final unconstrained relaxation changed connectivity (formed/broke a "
-            "bond) vs the constrained geometry; reverting to the constrained best."
-        )
+    released_problem = _release_rejection_reason(
+        best_atoms, best_energy, constrained_atoms, constrained_energy, state
+    )
+    released_rejected = released_problem is not None
+    if released_rejected:
+        logger.warning(released_problem)
         best_atoms, best_energy = constrained_atoms, constrained_energy
-        released_rejected = True
-
-    # --retain-bonds: if releasing the dihedral constraints let the geometry
-    # rearrange, keep the constrained (bond-preserving) result instead (only if
-    # the constrained relaxation actually succeeded).
-    if (
-        state.check_bond_breaks
-        and state.required_bonds is not None
-        and constrained_energy < RELAX_FAILURE_ENERGY_EV
-        and bonds_broken(best_atoms, state.required_bonds)
-    ):
-        logger.warning(
-            "Final unconstrained relaxation broke a bond; "
-            "reverting to the constrained best (--retain-bonds)."
-        )
-        best_atoms = constrained_atoms
-        best_energy = constrained_energy
-        released_rejected = True
 
     # A rejected release may have left a broken SCF solution as the calculators'
     # restart guess; reset before ring grafts / rotamer polish relax anything else.
     # (An accepted release keeps the restart, and its speedup.)
     if released_rejected:
-        _reset_calculators(calc, relaxCalc)
+        reset_calculators(calc, relax_calc)
 
     # Log the FINAL energies here -- after any failed-relax fallback above -- so the
     # values the sweep log-parser scrapes are always trustworthy and never the sentinel
     # failure energy. If the constrained final relax itself failed, report the reverted
     # best in its place rather than the sentinel.
-    report_constrained = (
-        constrained_energy if constrained_energy < RELAX_FAILURE_ENERGY_EV else best_energy
-    )
+    report_constrained = best_energy if is_failed(constrained_energy) else constrained_energy
     state.e_e0_constrained = report_constrained - state.start_energy
     logger.info(
         f"Performed final relaxation with dihedral constraints. "
@@ -1357,10 +1360,7 @@ def _perform_final_relaxation(
         f"E: {best_energy}. E-E0: {best_energy - state.start_energy}"
     )
 
-    best_coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
-    if state.add_entry is not None:
-        state.add_entry(best_coords, best_atoms, best_energy)
-
+    state.log_structure(best_atoms, best_energy, dihedrals)
     return best_atoms, best_energy - state.start_energy
 
 
@@ -1370,7 +1370,7 @@ def _rotamer_polish(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     max_passes: int = 2,
 ) -> tuple[Atoms, float]:
     """Greedy one-rotor-at-a-time rotamer polish of the final structure.
@@ -1415,14 +1415,14 @@ def _rotamer_polish(
             if trial is None:
                 continue
             n_tried += 1
-            energy, rel = relax_structure(trial, calc, relaxCalc, None)
-            if not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV:
+            energy, rel = relax_structure(trial, calc, relax_calc, None)
+            if is_failed(energy):
                 n_rejected += 1
-                _reset_calculators(calc, relaxCalc)
+                reset_calculators(calc, relax_calc)
                 continue
             if geometry_bond_set(rel) != ref_bonds:
                 n_rejected += 1
-                _reset_calculators(calc, relaxCalc)
+                reset_calculators(calc, relax_calc)
                 logger.info(
                     f"Rotamer polish: rotor {k} {offset:+.0f} deg changed connectivity; discarding."
                 )
@@ -1436,9 +1436,7 @@ def _rotamer_polish(
                 n_accepted += 1
                 improved = True
                 done_rotor = k
-                if state.add_entry is not None:
-                    coords = np.array([d.get_angle(best_atoms) for d in dihedrals])
-                    state.add_entry(coords, best_atoms, best_energy)
+                state.log_structure(best_atoms, best_energy, dihedrals)
         if not improved:
             break
 
@@ -1457,7 +1455,7 @@ def run_optimization(
     dihedrals: list[DihedralInfo],
     n_steps: int,
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     init_steps: int,
     out_dir: Path | None,
     relax: bool = True,
@@ -1480,7 +1478,7 @@ def run_optimization(
         n_steps: Number of optimization steps to perform
         init_steps: Number of initial guesses to evaluate (ignored if initial_conformers provided)
         calc: Calculator to pick the energy
-        relaxCalc: Calculator used for geometry relaxation
+        relax_calc: Calculator used for geometry relaxation
         out_dir: Output path for logging information
         relax: Whether to relax non-dihedral degrees of freedom each step
         seed: Random seed to use for initial sampling
@@ -1493,7 +1491,7 @@ def run_optimization(
                            of the category-tied collective move (see
                            ``category_assignments``).
         category_assignments: Optional ``{dihedral_index: torlib category id}`` map
-                           (from :func:`bouquet.priors.assign_categories`) that ties
+                           (from :func:`bouquet.torsion_types.assign_categories`) that ties
                            chemically-equivalent rotors for the category-tied
                            collective move. Decoupled from ``prior_module`` so category
                            moves work with PiBO steering off. When ``None``, falls back
@@ -1503,7 +1501,7 @@ def run_optimization(
             structure.
         opts: Search/surrogate/benchmark tuning knobs (see :class:`RunOptions`).
             ``None`` uses the defaults. The gradient-enhanced surrogate
-            (``opts.use_gradients``) needs ``calc`` and ``relaxCalc`` to be the
+            (``opts.use_gradients``) needs ``calc`` and ``relax_calc`` to be the
             same surface when ``relax=True`` (the envelope theorem makes the
             projected torsion gradient equal ``dE/dtheta`` only at a constrained
             minimum of the *energy* calculator); pass matching calculators then.
@@ -1527,7 +1525,7 @@ def run_optimization(
     if n_dihedrals == 0:
         logger.info("No rotatable dihedrals detected; relaxing once and returning.")
         if relax:
-            energy, best_atoms = relax_structure(atoms, calc, relaxCalc, None)
+            energy, best_atoms = relax_structure(atoms, calc, relax_calc, None)
         else:
             best_atoms = atoms.copy()
             best_atoms.calc = calc
@@ -1547,7 +1545,7 @@ def run_optimization(
             ensemble = tight_optimize_and_weight(
                 [best_atoms] + list(ensemble_seed_geometries),
                 calc,
-                relaxCalc,
+                relax_calc,
                 start_energy=energy,
             )
             if ensemble:
@@ -1573,11 +1571,8 @@ def run_optimization(
         # Benchmark geometry trail (no-op unless --geom-log is set): one 'final'
         # frame, matching _log_improvement_geometry(state, best_atoms, "final").
         if opts.geom_log_path is not None:
-            geom_log_path = Path(opts.geom_log_path)
-            geom_log_path.parent.mkdir(parents=True, exist_ok=True)
-            geom_log_path.open("w").close()
             append_xyz_frame(
-                geom_log_path,
+                start_xyz_trail(opts.geom_log_path),
                 best_atoms,
                 f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
             )
@@ -1634,7 +1629,7 @@ def run_optimization(
             raise ValueError(
                 "category_prob > 0 requires category_assignments: the torlib SMARTS "
                 "categories define which dihedrals are tied. Build them with "
-                "bouquet.priors.assign_categories (or pass a prior_module)."
+                "bouquet.torsion_types.assign_categories (or pass a prior_module)."
             )
 
     # Seed every RNG the run touches from `seed`, so a run is reproducible and the
@@ -1651,7 +1646,7 @@ def run_optimization(
         atoms,
         dihedrals,
         calc,
-        relaxCalc,
+        relax_calc,
         relax,
         out_dir,
         use_gradients=opts.use_gradients,
@@ -1733,9 +1728,7 @@ def run_optimization(
     # at each best-so-far improvement (and the final relaxed best) for the offline
     # RMSD-identity / distinct-conformer analysis.
     if opts.geom_log_path is not None:
-        state.geom_log_path = Path(opts.geom_log_path)
-        state.geom_log_path.parent.mkdir(parents=True, exist_ok=True)
-        state.geom_log_path.open("w").close()
+        state.geom_log_path = start_xyz_trail(opts.geom_log_path)
 
     # Add prior settings to state
     state.prior_module = prior_module
@@ -1748,7 +1741,7 @@ def run_optimization(
         state,
         dihedrals,
         calc,
-        relaxCalc,
+        relax_calc,
         relax,
         init_steps,
         seed,
@@ -1757,7 +1750,7 @@ def run_optimization(
     )
 
     # Run Bayesian optimization loop
-    _run_optimization_loop(state, n_steps, dihedrals, calc, relaxCalc, relax, out_dir, seed=seed)
+    _run_optimization_loop(state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=seed)
 
     if state.n_bond_forms:
         logger.info(
@@ -1802,7 +1795,9 @@ def run_optimization(
         # keeps the historical passive-harvest behavior). Enriches `state` with
         # newly discovered basins before the harvest reads it.
         if opts.ensemble_steps != 0:
-            _perform_ensemble_exploration(state, dihedrals, calc, relaxCalc, relax, opts, seed=seed)
+            _perform_ensemble_exploration(
+                state, dihedrals, calc, relax_calc, relax, opts, seed=seed
+            )
         # Select and tightly optimize the low-energy ensemble. The best member
         # is the lowest-energy conformer; fall back to single-best relaxation if
         # the ensemble comes back empty (e.g. all evaluations failed).
@@ -1810,7 +1805,7 @@ def run_optimization(
             state,
             dihedrals,
             calc,
-            relaxCalc,
+            relax_calc,
             extra_candidates=ensemble_seed_geometries,
             graft_candidates=ring_grafts or None,
             # Same guard as _evaluate_ring_grafts on the single-best path.
@@ -1819,22 +1814,22 @@ def run_optimization(
         # Rotamer polish, ensemble flavour: rotor-flip minima of the lowest members
         # join the ensemble (and can replace its minimum).
         if ensemble and opts.rotamer_polish:
-            ensemble = _expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, relaxCalc)
+            ensemble = _expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, relax_calc)
         if ensemble:
             best_atoms, best_e_e0, _weight = ensemble[0]
         else:
-            best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
+            best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
     else:
         # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish.
         ensemble = None
-        best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relaxCalc)
+        best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
         if ring_grafts:
             best_atoms, best_e_e0 = _evaluate_ring_grafts(
-                ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relaxCalc
+                ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relax_calc
             )
         if opts.rotamer_polish:
             best_atoms, best_e_e0 = _rotamer_polish(
-                best_atoms, best_e_e0, state, dihedrals, calc, relaxCalc
+                best_atoms, best_e_e0, state, dihedrals, calc, relax_calc
             )
 
     _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)

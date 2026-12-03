@@ -8,8 +8,9 @@ import pytest
 
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.config import RUN_RESULT_SCHEMA
-from bouquet.setup import detect_dihedrals, get_initial_structure
 from bouquet.solver import run_optimization
+from bouquet.structure import get_initial_structure
+from bouquet.topology import detect_dihedrals
 
 
 def _run(smiles: str, out_dir, **kwargs):
@@ -21,7 +22,7 @@ def _run(smiles: str, out_dir, **kwargs):
         dihs,
         n_steps=4,
         calc=calc,
-        relaxCalc=calc,
+        relax_calc=calc,
         init_steps=2,
         out_dir=out_dir,
         relax=True,

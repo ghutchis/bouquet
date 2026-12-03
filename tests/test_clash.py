@@ -12,15 +12,17 @@ from bouquet.clash import (
     TorsionGeometry,
     build_feasibility,
 )
-from bouquet.setup import (
+from bouquet.structure import get_initial_structure
+from bouquet.surrogate import _optimize_acqf_clash_free, unit_bounds
+from bouquet.topology import (
     bonds_broken,
     bonds_formed,
     detect_dihedrals,
+    dihedral_angles,
     geometry_bond_set,
-    get_initial_structure,
+    mol_bond_set,
     species_changed,
 )
-from bouquet.surrogate import _optimize_acqf_clash_free
 
 # Flexible enough to have real non-bonded contacts, small enough to stay fast.
 FLEXIBLE_SMILES = "CCCCCCOC(=O)c1ccccc1"
@@ -151,7 +153,7 @@ class TestFeasibilityCallable:
     def test_start_point_is_accepted(self, flexible):
         atoms, mol, dihedrals = flexible
         feas = build_feasibility(atoms, mol, dihedrals)
-        start = np.array([di.get_angle(atoms) for di in dihedrals])
+        start = dihedral_angles(atoms, dihedrals)
         assert bool(feas(start[None, :])[0])
 
 
@@ -172,8 +174,7 @@ class TestClashConstrainedAcquisition:
         atoms, mol, dihedrals = flexible
         feas = build_feasibility(atoms, mol, dihedrals)
         d = len(dihedrals)
-        bounds = torch.zeros(2, d, dtype=torch.double)
-        bounds[1, :] = 1.0
+        bounds = unit_bounds(d, torch.double, None)
 
         candidate = _optimize_acqf_clash_free(self._acqf(d), bounds, 4, 32, feas)
         assert candidate.shape == (1, d)
@@ -183,8 +184,7 @@ class TestClashConstrainedAcquisition:
         """An impossible constraint must still yield a point, not hang or raise."""
         atoms, mol, dihedrals = flexible
         d = len(dihedrals)
-        bounds = torch.zeros(2, d, dtype=torch.double)
-        bounds[1, :] = 1.0
+        bounds = unit_bounds(d, torch.double, None)
 
         def never(angles):
             return np.zeros(len(np.atleast_2d(angles)), dtype=bool)
@@ -256,7 +256,7 @@ class TestInitialGuessScreening:
 
         atoms, mol, dihedrals = flexible
         state = OptimizationState.__new__(OptimizationState)
-        state.start_coords = np.array([di.get_angle(atoms) for di in dihedrals])
+        state.start_coords = dihedral_angles(atoms, dihedrals)
         state.clash_feasibility = build_feasibility(atoms, mol, dihedrals)
         return state, dihedrals
 
@@ -324,7 +324,7 @@ class TestCalculatorReset:
     """A bad geometry must not be allowed to poison later evaluations."""
 
     def test_resets_every_calculator(self):
-        from bouquet.solver import _reset_calculators
+        from bouquet.assess import reset_calculators
 
         class Spy:
             def __init__(self):
@@ -334,11 +334,11 @@ class TestCalculatorReset:
                 self.n += 1
 
         a, b = Spy(), Spy()
-        _reset_calculators(a, b)
+        reset_calculators(a, b)
         assert a.n == 1 and b.n == 1
 
     def test_tolerates_a_calculator_without_reset(self):
-        from bouquet.solver import _reset_calculators
+        from bouquet.assess import reset_calculators
 
         class NoReset:
             pass
@@ -347,7 +347,7 @@ class TestCalculatorReset:
             def reset(self):
                 raise RuntimeError("boom")
 
-        _reset_calculators(NoReset(), Raises())  # must not propagate
+        reset_calculators(NoReset(), Raises())  # must not propagate
 
 
 # A collinear inner angle leaves the torsion undefined; ASE raises ZeroDivisionError
@@ -357,7 +357,7 @@ COINCIDENT = [[0, 0, 0], [1.5, 0, 0], [1.5, 0, 0], [3.0, 1.0, 0]]
 
 
 def _linear_chain(positions):
-    from bouquet.setup import DihedralInfo
+    from bouquet.topology import DihedralInfo
 
     atoms = Atoms("CCCC", positions=positions)
     return atoms, [DihedralInfo(chain=(0, 1, 2, 3), group={3})]
@@ -482,31 +482,32 @@ class TestConformerAlignment:
         from rdkit import Chem
         from rdkit.Chem import AllChem
 
-        from bouquet.setup import mol_to_ase_atoms
+        from bouquet.structure import mol_to_ase_atoms
 
         mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
         AllChem.EmbedMolecule(mol, randomSeed=7)
         return mol, mol_to_ase_atoms(mol)
 
     def test_aligned_conformer_is_kept_unchanged(self):
-        from bouquet.setup import align_conformers_to_mol
+        from bouquet.structure import align_conformers_to_mol
 
         mol, atoms = self._mol_and_atoms("CCO")
         out = align_conformers_to_mol([atoms], mol)
         assert out[0] is atoms
 
     def test_permuted_conformer_is_reordered(self):
-        from bouquet.setup import align_conformers_to_mol, geometry_bond_set
+        from bouquet.structure import align_conformers_to_mol
+        from bouquet.topology import geometry_bond_set
 
         mol, atoms = self._mol_and_atoms("CCO")
         perm = np.random.default_rng(0).permutation(len(atoms))
         out = align_conformers_to_mol([atoms[perm]], mol)
         assert list(out[0].get_atomic_numbers()) == list(atoms.get_atomic_numbers())
-        ref = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in mol.GetBonds()}
+        ref = mol_bond_set(mol)
         assert geometry_bond_set(out[0]) == ref
 
     def test_wrong_molecule_is_rejected(self):
-        from bouquet.setup import align_conformers_to_mol
+        from bouquet.structure import align_conformers_to_mol
 
         mol, _ = self._mol_and_atoms("CCO")
         _, other = self._mol_and_atoms("COC")  # same formula, different graph
@@ -517,7 +518,7 @@ class TestConformerAlignment:
         """Geometric perception reads bicyclo[1.1.1]pentane's ~1.85 A bridgehead
         contact as a bond the SMILES graph lacks; perceiving the reference from the
         start geometry keeps an aligned conformer instead of rejecting it."""
-        from bouquet.setup import align_conformers_to_mol
+        from bouquet.structure import align_conformers_to_mol
 
         mol, atoms = self._mol_and_atoms("C1C2CC1C2")
         start = atoms.copy()

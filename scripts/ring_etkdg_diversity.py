@@ -58,7 +58,7 @@ def diversity(task: dict) -> dict:
 
     from rdkit import Chem
 
-    from bouquet.setup import get_initial_candidates
+    from bouquet.structure import get_initial_candidates
 
     mid = task["mol_id"]
     row = {"mol_id": mid}

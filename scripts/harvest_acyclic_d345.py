@@ -5,7 +5,7 @@ d4: 3/10, d5: 0/11). Acyclic molecules hit their global min fast, so adding them
 the n*_90(d) estimate off the ceiling that a few stubborn aromatics pin it to.
 
 Definitions match select_smiles.py / the benchmark exactly:
-  * d       = len(setup.detect_dihedrals(AddHs(mol)))   -- Bouquet's own dihedral count
+  * d       = len(topology.detect_dihedrals(AddHs(mol)))   -- Bouquet's own dihedral count
   * acyclic = stop_rules.ring_class(smiles) == "acyclic" (RingInfo NumRings == 0)
   * inchikey= Chem.MolToInchiKey                         -- dedup + exclusion key
 
@@ -82,7 +82,7 @@ def descr(arg):
         from rdkit import Chem
         from stop_rules import ring_class
 
-        from bouquet.setup import detect_dihedrals
+        from bouquet.topology import detect_dihedrals
 
         mol = Chem.MolFromSmiles(smi)
         if mol is None or Chem.GetFormalCharge(mol) != 0:

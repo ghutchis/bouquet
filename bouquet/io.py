@@ -116,8 +116,9 @@ def save_run_parameters(out_dir: Path, args_dict: dict) -> None:
         out_dir: Output directory
         args_dict: Dictionary of arguments to save
     """
-    with (out_dir / "run_params.json").open("w") as fp:
-        json.dump(args_dict, fp, default=str)
+    with (out_dir / "run_params.json").open("w", encoding="utf-8") as fp:
+        json.dump(args_dict, fp, default=str, indent=2, sort_keys=True)
+        fp.write("\n")
 
 
 def write_run_result(out_dir: Path, result: dict) -> None:
@@ -140,6 +141,14 @@ def save_structure(out_dir: Path, atoms: Atoms, filename: str, comment: str = ""
     """
     with (out_dir / filename).open("w") as fp:
         simple_write_xyz(fp, [atoms], comment=comment)
+
+
+def start_xyz_trail(path: str | Path) -> Path:
+    """Create (or truncate) an empty multi-frame XYZ file for :func:`append_xyz_frame`."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.open("w").close()
+    return path
 
 
 def append_xyz_frame(path: Path, atoms: Atoms, comment: str = "") -> None:
@@ -168,6 +177,10 @@ def atoms_to_xyz_string(atoms: Atoms) -> str:
     return xyz.getvalue()
 
 
+# Columns of the per-evaluation structure log (structures.csv).
+STRUCTURE_LOG_FIELDNAMES = ["time", "coords", "xyz", "energy", "ediff"]
+
+
 def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tuple[Path, Path]:
     """Initialize the structure logging files.
 
@@ -193,11 +206,11 @@ def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tup
         ens_path = out_dir / "ensemble.xyz"
 
     with log_path.open("w", newline="") as fp:
-        writer = DictWriter(fp, ["time", "coords", "xyz", "energy", "ediff"])
+        writer = DictWriter(fp, STRUCTURE_LOG_FIELDNAMES)
         writer.writeheader()
     # The structure logger appends each evaluated geometry to ens_path; start it
     # empty too, so a rerun into the same directory keeps the two files in step.
-    ens_path.open("w").close()
+    start_xyz_trail(ens_path)
 
     return log_path, ens_path
 
@@ -218,7 +231,7 @@ def create_structure_logger(
 
     def add_entry(coords, atoms: Atoms, energy: float) -> None:
         with log_path.open("a", newline="") as fp:
-            writer = DictWriter(fp, ["time", "coords", "xyz", "energy", "ediff"])
+            writer = DictWriter(fp, STRUCTURE_LOG_FIELDNAMES)
             writer.writerow(
                 {
                     "time": datetime.now().timestamp(),
@@ -305,24 +318,19 @@ def create_certificate_logger(log_path: Path, betas: tuple[float, ...]) -> Calla
         wall_s: float,
         cert: dict,
     ) -> None:
-        row = {
+        # Step outcome from the arguments; every other column from the certificate.
+        outcome = {
             "step": step,
             "e_eval": e_eval,
             "e_best": e_best,
-            "mu_min": cert.get("mu_min"),
-            "alpha_max": cert.get("alpha_max"),
             "n_calls": n_calls,
             "wall_s": wall_s,
-            "t_select": cert.get("t_select"),
-            "t_eval": cert.get("t_eval"),
-            "t_gp_fit": cert.get("t_gp_fit"),
-            "t_acq": cert.get("t_acq"),
-            "t_collective": cert.get("t_collective"),
         }
-        for col, val in zip(lb_cols, cert.get("lb", [])):
-            row[col] = val
-        for col in CERTIFICATE_DIAG_FIELDNAMES:
-            row[col] = cert.get(col)
+        row = {
+            col: outcome[col] if col in outcome else cert.get(col)
+            for col in CERTIFICATE_BASE_FIELDNAMES + CERTIFICATE_DIAG_FIELDNAMES
+        }
+        row.update(zip(lb_cols, cert.get("lb", [])))
         with log_path.open("a", newline="") as fp:
             DictWriter(fp, fieldnames).writerow(row)
 

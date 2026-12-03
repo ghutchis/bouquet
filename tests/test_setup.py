@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
-"""Test the refactored bouquet/setup.py with RDKit"""
+"""Tests for structure building and dihedral detection (bouquet.structure / topology)."""
 
-import sys
-import tempfile
-from pathlib import Path
-
-# Add parent directory to path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from bouquet.setup import (
-    count_flexible_ring_atoms,
-    detect_dihedrals,
-    get_bonding_graph,
+from bouquet.structure import (
     get_conformers_from_file,
     get_initial_candidates,
     get_initial_structure,
     get_initial_structure_from_file,
     num_initial_embeddings,
 )
+from bouquet.topology import count_flexible_ring_atoms, detect_dihedrals
 
 
 def test_smiles_to_structure():
@@ -40,13 +31,13 @@ def test_smiles_to_structure():
         print(f"  {name:15} ({smiles:15}): {len(atoms):3} atoms, {len(dihedrals):2} dihedrals")
 
         # Verify atoms object has expected attributes
-        assert hasattr(atoms, "charge"), "atoms should have charge attribute"
+        assert atoms.info["charge"] == 0, "atoms should carry the total charge in info"
         assert len(atoms.get_positions()) == len(atoms), "positions should match atom count"
 
     print("  ✓ All SMILES tests passed\n")
 
 
-def test_xyz_file_reading():
+def test_xyz_file_reading(tmp_path):
     """Test reading from XYZ file"""
     print("=" * 60)
     print("Test 2: XYZ file reading")
@@ -65,28 +56,16 @@ H     0.509235    -0.881823    -1.158568
 H     0.509235     0.881823    -1.158568
 """
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".xyz", delete=False) as f:
-        f.write(xyz_content)
-        xyz_path = f.name
-
-    try:
-        atoms, mol = get_initial_structure_from_file(xyz_path)
-        print(f"  Loaded ethane from XYZ: {len(atoms)} atoms")
-
-        # Check bond detection worked
-        g = get_bonding_graph(mol)
-        print(f"  Bond graph: {g.number_of_nodes()} nodes, {g.number_of_edges()} edges")
-
-        dihedrals = detect_dihedrals(mol)
-        print(f"  Detected {len(dihedrals)} dihedrals")
-
-        print("  ✓ XYZ reading test passed\n")
-
-    finally:
-        Path(xyz_path).unlink()
+    xyz_path = tmp_path / "ethane.xyz"
+    xyz_path.write_text(xyz_content)
+    atoms, mol = get_initial_structure_from_file(str(xyz_path))
+    assert len(atoms) == mol.GetNumAtoms() == 8
+    # Bond detection: ethane has 7 bonds (1 C-C + 6 C-H) and one C-C rotor.
+    assert mol.GetNumBonds() == 7
+    assert len(detect_dihedrals(mol)) == 1
 
 
-def test_sdf_file_reading():
+def test_sdf_file_reading(tmp_path):
     """Test reading from SDF file"""
     print("=" * 60)
     print("Test 3: SDF file reading")
@@ -109,20 +88,14 @@ def test_sdf_file_reading():
 M  END
 """
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".sdf", delete=False) as f:
-        f.write(sdf_content)
-        sdf_path = f.name
-
-    try:
-        atoms, mol = get_initial_structure_from_file(sdf_path)
-        print(f"  Loaded methane from SDF: {len(atoms)} atoms")
-        print("  ✓ SDF reading test passed\n")
-
-    finally:
-        Path(sdf_path).unlink()
+    sdf_path = tmp_path / "methane.sdf"
+    sdf_path.write_text(sdf_content)
+    atoms, mol = get_initial_structure_from_file(str(sdf_path))
+    assert list(atoms.get_chemical_symbols()) == ["C", "H", "H", "H", "H"]
+    assert mol.GetNumBonds() == 4
 
 
-def test_multi_conformer_xyz():
+def test_multi_conformer_xyz(tmp_path):
     """Test reading multiple conformers from XYZ"""
     print("=" * 60)
     print("Test 4: Multi-conformer XYZ reading")
@@ -146,18 +119,10 @@ H     0.750000     0.000000    -0.460000
 H    -0.750000     0.000000    -0.460000
 """
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".xyz", delete=False) as f:
-        f.write(xyz_content)
-        xyz_path = f.name
-
-    try:
-        conformers = get_conformers_from_file(xyz_path)
-        print(f"  Loaded {len(conformers)} water conformers")
-        assert len(conformers) == 3, "Should have 3 conformers"
-        print("  ✓ Multi-conformer test passed\n")
-
-    finally:
-        Path(xyz_path).unlink()
+    xyz_path = tmp_path / "water_confs.xyz"
+    xyz_path.write_text(xyz_content)
+    conformers = get_conformers_from_file(str(xyz_path))
+    assert len(conformers) == 3, "Should have 3 conformers"
 
 
 def test_dihedral_detection():
@@ -188,31 +153,26 @@ def test_dihedral_detection():
     print("  ✓ Dihedral detection test passed\n")
 
 
-def test_bonding_graph():
-    """Test bonding graph generation"""
-    print("=" * 60)
-    print("Test 6: Bonding graph generation")
-    print("=" * 60)
+def test_rotating_group():
+    """The rotating group of a rotor is everything on the far side of its bond, and
+    ring bonds and bonds in multi-fragment molecules are not rotors."""
+    from rdkit import Chem
 
-    atoms, mol = get_initial_structure("c1ccccc1C")  # toluene
+    from bouquet.topology import get_dihedral_info
 
-    g = get_bonding_graph(mol)
+    mol = Chem.AddHs(Chem.MolFromSmiles("CCCC"))  # n-butane, atoms 0-3 carbons
+    heavy = {0, 1, 2, 3}
+    info = get_dihedral_info(mol, (1, 2), heavy)
+    assert info.chain == (0, 1, 2, 3)
+    # C2, C3 and their hydrogens rotate; C0, C1 and theirs stay.
+    far = {2, 3} | {n.GetIdx() for i in (2, 3) for n in mol.GetAtomWithIdx(i).GetNeighbors()}
+    assert info.group == far - {1}
 
-    print(f"  Toluene graph: {g.number_of_nodes()} nodes, {g.number_of_edges()} edges")
+    ring = Chem.AddHs(Chem.MolFromSmiles("C1CCCCC1"))
+    assert get_dihedral_info(ring, (0, 1), set(range(6))) is None
 
-    # Count carbons and hydrogens
-    carbons = sum(1 for _, d in g.nodes(data=True) if d["z"] == 6)
-    hydrogens = sum(1 for _, d in g.nodes(data=True) if d["z"] == 1)
-    print(f"  Atoms: {carbons} C, {hydrogens} H")
-
-    # Count ring vs non-ring bonds
-    ring_bonds = sum(1 for _, _, d in g.edges(data=True) if d["data"]["ring"])
-    rotor_bonds = sum(1 for _, _, d in g.edges(data=True) if d["data"]["rotor"])
-    print(f"  Bonds: {ring_bonds} in ring, {rotor_bonds} rotatable")
-
-    assert carbons == 7, "Toluene should have 7 carbons"
-    assert hydrogens == 8, "Toluene should have 8 hydrogens"
-    print("  ✓ Bonding graph test passed\n")
+    two = Chem.AddHs(Chem.MolFromSmiles("CCCC.C"))
+    assert get_dihedral_info(two, (1, 2), {0, 1, 2, 3, 4}) is None
 
 
 def test_charge_handling():
@@ -296,31 +256,6 @@ def test_initial_candidates():
     print("  ✓ Initial candidate generation test passed\n")
 
 
-def main():
-    """Run all tests"""
-    print("\n" + "=" * 60)
-    print("TESTING REFACTORED BOUQUET/SETUP.PY (RDKit-based)")
-    print("=" * 60 + "\n")
-
-    test_smiles_to_structure()
-    test_xyz_file_reading()
-    test_sdf_file_reading()
-    test_multi_conformer_xyz()
-    test_dihedral_detection()
-    test_bonding_graph()
-    test_charge_handling()
-    test_flexible_ring_atoms()
-    test_initial_candidates()
-
-    print("=" * 60)
-    print("ALL TESTS PASSED!")
-    print("=" * 60)
-
-
-if __name__ == "__main__":
-    main()
-
-
 def test_file_without_coordinates_embed_fallback(tmp_path, monkeypatch):
     """When a file yields no conformer and ETKDG fails, the fallback embed must
     actually use random starting coordinates (it used to pass plain
@@ -328,12 +263,14 @@ def test_file_without_coordinates_embed_fallback(tmp_path, monkeypatch):
     from rdkit import Chem
     from rdkit.Chem import AllChem
 
-    import bouquet.setup as setup_mod
+    import bouquet.structure as structure_mod
 
     path = tmp_path / "ethanol.mol"
     path.write_text("placeholder")  # the reader is patched below
-    monkeypatch.setattr(
-        setup_mod.Chem, "MolFromMolFile", lambda *a, **k: Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    monkeypatch.setitem(
+        structure_mod._MOL_READERS,
+        ".mol",
+        (lambda *a, **k: Chem.AddHs(Chem.MolFromSmiles("CCO")), True),
     )
     real_embed = AllChem.EmbedMolecule
     calls = []
@@ -342,8 +279,8 @@ def test_file_without_coordinates_embed_fallback(tmp_path, monkeypatch):
         calls.append(params)
         return -1 if len(calls) == 1 else real_embed(mol, params)
 
-    monkeypatch.setattr(setup_mod.AllChem, "EmbedMolecule", embed)
-    atoms, mol = setup_mod.get_initial_structure_from_file(str(path))
+    monkeypatch.setattr(structure_mod.AllChem, "EmbedMolecule", embed)
+    atoms, mol = structure_mod.get_initial_structure_from_file(str(path))
     assert len(calls) == 2
     assert calls[1].useRandomCoords
     assert len(atoms) == mol.GetNumAtoms() == 9

@@ -10,7 +10,7 @@ manifest stage: ingest everything, deduplicate, compute per-molecule descriptors
 show the per-source ``d`` histogram, then **stratified-sample by d-bin** so every
 bin gets a comparable, chemically diverse sample.
 
-``d`` is Bouquet's OWN rotatable-dihedral count (``setup.detect_dihedrals`` on the
+``d`` is Bouquet's OWN rotatable-dihedral count (``topology.detect_dihedrals`` on the
 H-added molecule), so it matches what ``bouquet --auto`` and the benchmark see --
 not RDKit's ``CalcNumRotatableBonds`` (logged too, for comparison). It is a pure
 graph property, so no 3D embedding is needed and ~300k molecules ingest in
@@ -146,7 +146,7 @@ def compute_descriptors(arg):
         from rdkit import Chem
         from rdkit.Chem import Descriptors, rdMolDescriptors
 
-        from bouquet.setup import detect_dihedrals
+        from bouquet.topology import detect_dihedrals
 
         mol = Chem.MolFromSmiles(smi)
         if mol is None:

@@ -11,16 +11,17 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from bouquet.calc_rdkit import RDKitMMFFCalculator
-from bouquet.ensemble import _diversity_factor, _periodic_min_dist
+from bouquet.ensemble import diversity_factor, periodic_min_dist
 from bouquet.priors import DihedralPriorModule
-from bouquet.setup import detect_dihedrals, mol_to_ase_atoms
 from bouquet.solver import plan_initial_points
+from bouquet.structure import mol_to_ase_atoms
 from bouquet.subspace import LowEnergySubspace
 from bouquet.surrogate import (
     _fit_gradient_gp,
     _select_next_points_botorch,
     _SymmetryScaledPrior,
 )
+from bouquet.topology import detect_dihedrals
 
 
 def _orders_by_bond(smiles: str) -> dict[tuple[str, str], list[int]]:
@@ -176,6 +177,7 @@ class TestSymmetryInSurrogateAndEnsemble:
             univariate_priors={},
             bivariate_priors={},
             input_in_degrees=False,
+            background_weight=0.0,  # the expected value below is the pure mixture
         )
         wrapped = _SymmetryScaledPrior(pm, (3, 2))
         u = torch.tensor([[[0.5, 0.5]]], dtype=torch.float64)
@@ -240,12 +242,12 @@ class TestSymmetryInSurrogateAndEnsemble:
         minima = torch.tensor([[10.0, 20.0]], dtype=torch.float64)
         # (190, 140) is symmetry-equivalent to (10, 20) under (C2, C3) -> distance 0
         equiv = torch.tensor([190.0, 140.0], dtype=torch.float64)
-        assert float(_periodic_min_dist(equiv, minima, periods_deg=periods)) == pytest.approx(
+        assert float(periodic_min_dist(equiv, minima, periods_deg=periods)) == pytest.approx(
             0.0, abs=1e-12
         )
-        # _diversity_factor suppresses at u = (10/180, 20/120)
+        # diversity_factor suppresses at u = (10/180, 20/120)
         u_at = torch.tensor([[[10.0 / 180.0, 20.0 / 120.0]]], dtype=torch.float64)
-        assert float(_diversity_factor(u_at, minima, 0.5, periods_deg=periods)) == pytest.approx(
+        assert float(diversity_factor(u_at, minima, 0.5, periods_deg=periods)) == pytest.approx(
             0.5, abs=1e-9
         )
 
@@ -427,8 +429,8 @@ class TestDropTrivialHC3Rotors:
         assert parser.parse_args(["--smiles", "CCCC", "--no-drop-h-rotors"]).drop_h_c3 is False
 
     def test_zero_active_rotors_runs_cleanly(self):
-        from bouquet.setup import get_initial_structure
         from bouquet.solver import run_optimization
+        from bouquet.structure import get_initial_structure
 
         atoms, mol = get_initial_structure("Cc1ccccc1", seed=1)
         dihs = detect_dihedrals(mol, drop_h_c3=True)
@@ -439,7 +441,7 @@ class TestDropTrivialHC3Rotors:
             dihs,
             n_steps=5,
             calc=calc,
-            relaxCalc=calc,
+            relax_calc=calc,
             init_steps=2,
             out_dir=None,
             relax=True,

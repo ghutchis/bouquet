@@ -7809,7 +7809,6 @@ packages:
   name: bouquet-mol
   requires_dist:
   - rdkit
-  - networkx
   - torch
   - gpytorch
   - botorch

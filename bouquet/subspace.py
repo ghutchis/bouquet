@@ -48,7 +48,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from bouquet.config import FAILURE_ENERGY_EV
 from bouquet.config import KCAL_TO_EV as _KCAL_TO_EV
+from bouquet.topology import has_symmetric_rotor
 
 
 def _wrap_to_pi(x: np.ndarray, period_rad: np.ndarray | float = 2.0 * np.pi) -> np.ndarray:
@@ -94,7 +96,7 @@ class LowEnergySubspace:
         self._tangent: np.ndarray | None = None  # wrapped Δθ about incumbent (m, d)
         self._period_rad: np.ndarray | float = (
             (2.0 * np.pi) / np.asarray(self.symmetry_orders, dtype=float)
-            if self.symmetry_orders is not None and any(m > 1 for m in self.symmetry_orders)
+            if has_symmetric_rotor(self.symmetry_orders)
             else 2.0 * np.pi
         )
 
@@ -129,7 +131,7 @@ class LowEnergySubspace:
         energies_eV = np.asarray(energies_eV, dtype=float)
         finite = np.isfinite(energies_eV)
         # Guard against the ~1000 eV failure sentinel poisoning the selection.
-        finite &= energies_eV < 100.0
+        finite &= energies_eV < FAILURE_ENERGY_EV
         coords_deg, energies_eV = coords_deg[finite], energies_eV[finite]
         grads = None
         if gradients is not None:

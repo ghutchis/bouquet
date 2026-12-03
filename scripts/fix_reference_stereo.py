@@ -47,34 +47,19 @@ def cip_from_graph(molh):
     from rdkit import Chem
     from rdkit.Chem import rdCIPLabeler
 
+    from bouquet.topology import bond_key
+
     m = Chem.Mol(molh)
     Chem.AssignStereochemistry(m, cleanIt=True, force=True)
     rdCIPLabeler.AssignCIPLabels(m)
-    return {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-        for b in m.GetBonds()
-        if b.HasProp("_CIPCode")
-    }
+    return {bond_key(b): b.GetProp("_CIPCode") for b in m.GetBonds() if b.HasProp("_CIPCode")}
 
 
 def cip_from_3d(molh, atoms):
-    from rdkit import Chem
-    from rdkit.Chem import rdCIPLabeler
-    from rdkit.Geometry import Point3D
+    """E/Z labels of the stereo bonds perceived from ``atoms``' 3D geometry."""
+    from bouquet.topology import stereo_signature
 
-    m = Chem.Mol(molh)
-    conf = Chem.Conformer(m.GetNumAtoms())
-    for i, p in enumerate(atoms.get_positions()):
-        conf.SetAtomPosition(i, Point3D(*map(float, p)))
-    m.RemoveAllConformers()
-    m.AddConformer(conf, assignId=True)
-    Chem.AssignStereochemistryFrom3D(m)
-    rdCIPLabeler.AssignCIPLabels(m)
-    return {
-        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))): b.GetProp("_CIPCode")
-        for b in m.GetBonds()
-        if b.HasProp("_CIPCode")
-    }
+    return stereo_signature(molh, atoms)[1]
 
 
 def frames_with_energy(path: Path):
@@ -110,7 +95,10 @@ def audit_one(mid, smiles, refdir: Path):
         return None
     good = []
     for a, e in frames:
-        got = cip_from_3d(molh, a)
+        try:
+            got = cip_from_3d(molh, a)
+        except ValueError:  # malformed frame (wrong atom count): not a valid minimum
+            continue
         if all(got.get(k) is None or got[k] == v for k, v in want.items()):
             good.append(e)
     good = [e for e in good if e is not None]

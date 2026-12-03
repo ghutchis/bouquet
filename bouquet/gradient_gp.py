@@ -19,7 +19,7 @@ coordinate system and scaling. The caller (the solver) is responsible for the
 
 Period note: for inputs normalized so that a full turn is 1.0 (the solver's
 ``/360`` convention) the correct periodic ``period_length`` is ``1.0``, not the
-``360`` used by the legacy value-only ``_periodic_covar_module`` -- see the
+``360`` used by the value-only ``surrogate.make_covar_module`` -- see the
 module docstring of ``periodic_grad_kernel`` and the project notes.
 """
 
@@ -33,7 +33,7 @@ from botorch.models.model import Model
 from botorch.posteriors.gpytorch import GPyTorchPosterior
 from gpytorch.distributions import MultivariateNormal
 
-from bouquet.config import KERNEL_ARMS as GRAD_KERNEL_ARMS
+from bouquet.config import KERNEL_ARMS
 from bouquet.periodic_grad_kernel import PeriodicKernelGrad
 
 _JITTER = 1e-6
@@ -108,9 +108,9 @@ class GradientEnhancedPeriodicGP(Model):
         )
 
         # Covariance arm: "product" shares one lengthscale across every torsion,
-        # "ard" gives each its own. See surrogate.COVAR_ARMS for what else was tried.
-        if kernel_arm not in GRAD_KERNEL_ARMS:
-            raise ValueError(f"kernel_arm must be one of {GRAD_KERNEL_ARMS}, got {kernel_arm!r}")
+        # "ard" gives each its own. See surrogate.make_covar_module for what else was tried.
+        if kernel_arm not in KERNEL_ARMS:
+            raise ValueError(f"kernel_arm must be one of {KERNEL_ARMS}, got {kernel_arm!r}")
         self.kernel_arm = kernel_arm
         use_ard = kernel_arm == "ard"
         # gpytorch's PeriodicKernel can't take ard_num_dims=None (it sizes the period
@@ -172,7 +172,6 @@ class GradientEnhancedPeriodicGP(Model):
         """Augmented training covariance restricted to the kept entries, with
         per-entry observation noise and jitter added to the diagonal."""
         X, Xg = self._train_X, self._train_X[self._grad_idx]
-        n, d = X.shape
         s = self.outputscale
         # Assemble ONLY the conditioned sub-matrix. Building the full n(d+1) square
         # and slicing it costs 2.76 GB at d=8, n=2138 (plus a 2.18 GB Hessian
@@ -197,8 +196,13 @@ class GradientEnhancedPeriodicGP(Model):
         alpha = torch.cholesky_solve(resid, L)
         return L, resid, alpha
 
+    @torch.no_grad()
     def _condition(self) -> None:
-        """Factorize the (kept) training covariance and cache L and alpha."""
+        """Factorize the (kept) training covariance and cache L and alpha.
+
+        The cache is a constant for prediction: no autograd graph is kept (the
+        marginal-likelihood fit differentiates through :meth:`_factorize` directly).
+        """
         self._L, _, self._alpha = self._factorize()
 
     def fit(self, steps: int = 200, lr: float = 0.05) -> GradientEnhancedPeriodicGP:
@@ -211,8 +215,7 @@ class GradientEnhancedPeriodicGP(Model):
             nll = 0.5 * (resid * alpha).sum() + torch.log(torch.diagonal(L)).sum()
             nll.backward()
             opt.step()
-        with torch.no_grad():
-            self._condition()
+        self._condition()
         return self
 
     # ---- value posterior -----------------------------------------------------

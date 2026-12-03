@@ -31,7 +31,7 @@ import torch
 from ase import Atoms
 from ase.calculators.calculator import Calculator
 
-from bouquet.assess import _reset_calculators, evaluate_energy, relax_structure
+from bouquet.assess import evaluate_energy, is_failed, relax_structure, reset_calculators
 from bouquet.config import (
     DEFAULT_CLASH_RATIO,
     DEFAULT_RING_DEDUP_RMSD,
@@ -40,18 +40,23 @@ from bouquet.config import (
     RELAX_FAILURE_ENERGY_EV,
     ROTAMER_POLISH_OFFSETS_DEG,
 )
-from bouquet.setup import (
+from bouquet.geometry import (
+    greedy_distinct,
+    kabsch_rmsd,
+    periodic_torsion_rms_deg,
+)
+from bouquet.structure import ff_optimize_confs
+from bouquet.surrogate import _select_next_points_botorch
+from bouquet.topology import (
     DihedralInfo,
-    _greedy_distinct,
-    _heavy_atom_indices,
-    _kabsch_rmsd,
-    _periodic_torsion_rms_deg,
     bonds_broken,
     bonds_formed,
-    ff_optimize_confs,
+    dihedral_angles,
+    dihedral_periods,
+    flex_ring_heavy_indices,
     geometry_bond_set,
+    heavy_atom_indices,
 )
-from bouquet.surrogate import _select_next_points_botorch
 
 if TYPE_CHECKING:
     from rdkit import Chem
@@ -76,7 +81,7 @@ def _collective_kick_relax(
     anchor: Atoms,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
 ) -> tuple[float, Atoms]:
     """Shared collective-move evaluation: set the proposed dihedrals and short CONSTRAINED
     relax (clash cleanup), then release the constraint and relax UNCONSTRAINED to a local
@@ -89,19 +94,14 @@ def _collective_kick_relax(
         anchor,
         dihedrals,
         calc,
-        relaxCalc,
+        relax_calc,
         relax=True,
         steps=_LOWMODE_CONSTRAINED_STEPS,
     )
-    if _relax_failed(constrained_energy):
+    if is_failed(constrained_energy):
         return RELAX_FAILURE_ENERGY_EV, atoms
     atoms.set_constraint()
-    return relax_structure(atoms, calc, relaxCalc, _LOWMODE_FREE_STEPS)
-
-
-def _relax_failed(energy: float) -> bool:
-    """True for a calculator failure: the sentinel energy or a non-finite value."""
-    return not np.isfinite(energy) or energy >= RELAX_FAILURE_ENERGY_EV
+    return relax_structure(atoms, calc, relax_calc, _LOWMODE_FREE_STEPS)
 
 
 def _collective_clash_reject(
@@ -123,7 +123,7 @@ def _collective_clash_reject(
     a low-mode kick is a committed geometry change followed by an UNCONSTRAINED
     relaxation, which is precisely where a clashed structure collapses -- and a
     collapsed structure poisons xtb's restart wavefunction for the remainder of the
-    run (see assess._reset_calculators). Low-mode auto-enables at
+    run (see assess.reset_calculators). Low-mode auto-enables at
     HIGH_D_DIHEDRAL_THRESHOLD, so the hole opened exactly at the high d it was
     meant to help: two d=12 molecules in the kernel A/B collapsed mid-run and
     stayed collapsed in every arm, reporting energies near -6000 kcal/mol.
@@ -148,7 +148,7 @@ def _collective_result(
     energy: float,
     dihedrals: list[DihedralInfo],
     calc: Calculator | None = None,
-    relaxCalc: Calculator | None = None,
+    relax_calc: Calculator | None = None,
 ) -> tuple[np.ndarray, Atoms, float] | None:
     """Finish a collective move: reject it (return None) if the relaxation failed or
     the UNCONSTRAINED relax changed connectivity, else return (relaxed dihedrals [deg], atoms, energy).
@@ -160,14 +160,14 @@ def _collective_result(
     on the BO path. A rejected geometry also resets the calculators, since it may
     have left a broken SCF solution that would corrupt every later evaluation.
     """
-    if _relax_failed(energy):
+    if is_failed(energy):
         # Failed relaxation: reset the calculators (the guard does so on the
         # sentinel) and fall back to BO without committing the failed geometry.
-        _species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relaxCalc)
+        _species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relax_calc)
         return None
-    if _species_guard(state, atoms, energy, calc, relaxCalc):
+    if _species_guard(state, atoms, energy, calc, relax_calc):
         return None
-    new_coords = np.array([di.get_angle(atoms) for di in dihedrals])
+    new_coords = dihedral_angles(atoms, dihedrals)
     return new_coords, atoms, energy
 
 
@@ -188,15 +188,15 @@ def _species_guard(
     that path only (the normal path keeps the wavefunction restart and its speedup).
     """
     rejected = False
-    if state.required_bonds is not None and energy < RELAX_FAILURE_ENERGY_EV:
+    if state.required_bonds is not None and not is_failed(energy):
         if state.check_bond_forms and bonds_formed(atoms, state.required_bonds):
             state.n_bond_forms += 1
             rejected = True
         elif state.check_bond_breaks and bonds_broken(atoms, state.required_bonds):
             state.n_bond_breaks += 1
             rejected = True
-    if rejected or energy >= RELAX_FAILURE_ENERGY_EV:
-        _reset_calculators(*(c for c in calcs if c is not None))
+    if rejected or is_failed(energy):
+        reset_calculators(*(c for c in calcs if c is not None))
     return rejected
 
 
@@ -204,7 +204,7 @@ def _low_mode_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, Atoms, float] | None:
     """One low-mode / basin-hopping move: kick the incumbent along a soft (position-PCA)
@@ -225,7 +225,7 @@ def _low_mode_move(
     k = min(state.lowmode_modes, coords.shape[1])
     ss = LowEnergySubspace(
         n_dihedrals=coords.shape[1],
-        symmetry_orders=getattr(state, "symmetry_orders", None),
+        symmetry_orders=state.symmetry_orders,
     )
     ss.update(coords, energies)
     if ss.n_elite < k + 1:
@@ -264,8 +264,8 @@ def _low_mode_move(
 
     if _collective_clash_reject(state, target_deg, anchor, dihedrals):
         return None
-    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relaxCalc)
-    return _collective_result(state, atoms, energy, dihedrals, calc, relaxCalc)
+    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relax_calc)
+    return _collective_result(state, atoms, energy, dihedrals, calc, relax_calc)
 
 
 def _build_category_groups(category_assignments: dict | None, n_dihedrals: int) -> list[list[int]]:
@@ -283,7 +283,7 @@ def _build_category_groups(category_assignments: dict | None, n_dihedrals: int) 
     sorted lists of indices, ordered by first member.
 
     ``category_assignments`` is the ``{dihedral_index: type_id}`` map from
-    :func:`bouquet.priors.assign_categories` (torlib SMARTS ids) -- independent of the
+    :func:`bouquet.torsion_types.assign_categories` (torlib SMARTS ids) -- independent of the
     fitted priors, so categories are available with PiBO steering off.
     """
     key_to_members: dict = {}
@@ -325,7 +325,7 @@ def _category_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, Atoms, float] | None:
     """One category-tied collective move: choose a per-category value vector (from the
@@ -380,8 +380,8 @@ def _category_move(
         state._cat_Y.append(float(RELAX_FAILURE_ENERGY_EV - state.start_energy))
         return None
 
-    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relaxCalc)
-    result = _collective_result(state, atoms, energy, dihedrals, calc, relaxCalc)
+    energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relax_calc)
+    result = _collective_result(state, atoms, energy, dihedrals, calc, relax_calc)
 
     # Record the reduced-space observation (energy relative to the run's start).
     # If the species guard rejected a collapsed geometry, record the failure energy
@@ -463,15 +463,14 @@ def _elite_basins_for_gc(
     if valid.size < 3:
         return np.empty((0, coords_deg.shape[1]), dtype=float)
     order = valid[np.argsort(rel_energies[valid])]
-    elites: list[np.ndarray] = []
-    for i in order:
-        c = coords_deg[i] % periods_deg
-        if all(
-            _periodic_torsion_rms_deg(c, prev, periods_deg) >= _GC_ELITE_SEP_DEG for prev in elites
-        ):
-            elites.append(c)
-            if len(elites) >= _GC_TOP_K:
-                break
+    wrapped = list(coords_deg[order] % periods_deg)
+    keep = greedy_distinct(
+        wrapped,
+        _GC_ELITE_SEP_DEG,
+        lambda a, b: periodic_torsion_rms_deg(a, b, periods_deg),
+        max_keep=_GC_TOP_K,
+    )
+    elites = [wrapped[i] for i in keep]
     return (
         np.asarray(elites, dtype=float)
         if elites
@@ -498,7 +497,7 @@ def _propose_gc_crossover(
     if not cuts or mol_ref is None or rng is None:
         return None
 
-    periods_deg = np.array([di.period_deg for di in dihedrals], dtype=float)
+    periods_deg = dihedral_periods(dihedrals)
     obs_coords = state.observed_coords.cpu().numpy() % periods_deg
     obs_e = state.observed_energies.cpu().numpy()
     elites = _elite_basins_for_gc(obs_coords, obs_e, periods_deg)
@@ -533,7 +532,7 @@ def _propose_gc_crossover(
         return None
 
     # Vectorized novelty filter against every observed point
-    min_rms = _periodic_torsion_rms_deg(
+    min_rms = periodic_torsion_rms_deg(
         cand_arr[:, None, :], obs_coords[None, :, :], periods_deg
     ).min(axis=-1)
     pool = cand_arr[min_rms >= _GC_NOVEL_DEG][:_GC_POOL_SIZE]
@@ -603,16 +602,6 @@ _RING_GRAFT_RING_RMSD = 0.15
 _RING_GRAFT_EXO_SEP_DEG = 25.0
 
 
-def _flex_ring_heavy_indices(mol) -> list[int]:
-    """Heavy-atom indices belonging to non-aromatic (flexible) rings."""
-    ri = mol.GetRingInfo()
-    idx: set[int] = set()
-    for ring in ri.AtomRings():
-        if not all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in ring):
-            idx.update(i for i in ring if mol.GetAtomWithIdx(i).GetAtomicNum() > 1)
-    return sorted(idx)
-
-
 def build_ring_graft_candidates(
     state: OptimizationState,
     mol,
@@ -631,7 +620,7 @@ def build_ring_graft_candidates(
     """
     if max_grafts <= 0 or mol is None or not dihedrals or mol.GetNumConformers() < 2:
         return []
-    ring_idx = _flex_ring_heavy_indices(mol)
+    ring_idx = flex_ring_heavy_indices(mol)
     if not ring_idx:
         return []
 
@@ -643,10 +632,10 @@ def build_ring_graft_candidates(
         key=lambda c: c.GetDoubleProp("ff_energy") if c.HasProp("ff_energy") else math.inf,
     )
     pool_pos = [np.asarray(c.GetPositions(), dtype=float) for c in confs]
-    keep = _greedy_distinct(
+    keep = greedy_distinct(
         [pos[ring_idx] for pos in pool_pos],
         _RING_GRAFT_RING_RMSD,
-        _kabsch_rmsd,
+        kabsch_rmsd,
         max_keep=_RING_GRAFT_MAX_SCAFFOLDS,
         exclude=[state.start_atoms.get_positions()[ring_idx]],
     )
@@ -655,15 +644,15 @@ def build_ring_graft_candidates(
         return []
 
     # 2. BO's top distinct lowest-energy exocyclic torsion states.
-    periods_deg = np.array([di.period_deg for di in dihedrals], dtype=float)
+    periods_deg = dihedral_periods(dihedrals)
     obs_coords = state.observed_coords.cpu().numpy() % periods_deg
     obs_e = state.observed_energies.cpu().numpy()
-    valid = np.nonzero(obs_e < FAILURE_ENERGY_EV)[0]
+    valid = state.valid_indices().cpu().numpy()
     order = valid[np.argsort(obs_e[valid])]
-    keep = _greedy_distinct(
+    keep = greedy_distinct(
         obs_coords[order],
         _RING_GRAFT_EXO_SEP_DEG,
-        lambda a, b: _periodic_torsion_rms_deg(a, b, periods_deg),
+        lambda a, b: periodic_torsion_rms_deg(a, b, periods_deg),
         max_keep=_RING_GRAFT_TOP_EXO,
     )
     if not keep:
@@ -704,11 +693,11 @@ def build_ring_graft_candidates(
     # 4. Keep the lowest-energy, heavy-atom-distinct quenched grafts.
     quenched_pos = [np.asarray(c.GetPositions(), dtype=float) for c in work.GetConformers()]
     ranked = [i for i in np.argsort(energies) if np.isfinite(energies[i])]
-    heavy_idx = _heavy_atom_indices(mol)
-    keep = _greedy_distinct(
+    heavy_idx = heavy_atom_indices(mol)
+    keep = greedy_distinct(
         [quenched_pos[i][heavy_idx] for i in ranked],
         DEFAULT_RING_DEDUP_RMSD,
-        _kabsch_rmsd,
+        kabsch_rmsd,
         max_keep=max_grafts,
     )
     grafts: list[Atoms] = []
@@ -727,7 +716,7 @@ def make_graft_validator(mol, start_atoms: Atoms) -> Callable[[Atoms], str | Non
     pre-relaxation bonds are no reference: connectivity is compared against the
     START structure, and stereochemistry against the start's stereo signature.
     """
-    from bouquet.rings.harvest import stereo_retained, stereo_signature
+    from bouquet.topology import stereo_retained, stereo_signature
 
     start_sig = stereo_signature(mol, start_atoms)
     ref_bonds = geometry_bond_set(start_atoms)
@@ -750,7 +739,7 @@ def _evaluate_ring_grafts(
     mol,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
-    relaxCalc: Calculator,
+    relax_calc: Calculator,
 ) -> tuple[Atoms, float]:
     """Tightly relax post-BO ring grafts (stereo + connectivity guarded) and
     return the lowest-energy valid structure between the BO final and grafts.
@@ -766,23 +755,21 @@ def _evaluate_ring_grafts(
     n_valid = 0
 
     for k, graft in enumerate(grafts):
-        energy, relaxed = relax_structure(graft.copy(), calc, relaxCalc, steps=None)
-        if _relax_failed(energy):
-            _reset_calculators(calc, relaxCalc)
+        energy, relaxed = relax_structure(graft.copy(), calc, relax_calc, steps=None)
+        if is_failed(energy):
+            reset_calculators(calc, relax_calc)
             continue
         reason = validate(relaxed)
         if reason is not None:
             logger.info(f"Ring graft {k + 1}/{len(grafts)}: {reason}; discarding.")
-            _reset_calculators(calc, relaxCalc)
+            reset_calculators(calc, relax_calc)
             continue
         n_valid += 1
         if energy < best_energy - 1e-6:
             best_energy = float(energy)
             best_atoms = relaxed
             best_e_e0 = best_energy - state.start_energy
-            if state.add_entry is not None:
-                coords = np.array([d.get_angle(relaxed) for d in dihedrals])
-                state.add_entry(coords, relaxed, best_energy)
+            state.log_structure(relaxed, best_energy, dihedrals)
 
     if best_energy < initial_best - 1e-6:
         gain_kcal = (initial_best - best_energy) / KCAL_TO_EV
@@ -834,7 +821,7 @@ def rotamer_flip_start(
     trial.set_constraint()
     try:
         # ASE raises ZeroDivisionError measuring a collinear (undefined) torsion.
-        angles = np.array([d.get_angle(trial) for d in dihedrals])
+        angles = dihedral_angles(trial, dihedrals)
         angles[k] += offset
         trial.positions[:] = TorsionGeometry(trial, dihedrals).build(angles)
     except (ZeroDivisionError, DegenerateDihedralError):

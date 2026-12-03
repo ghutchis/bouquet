@@ -48,7 +48,7 @@ def _resolve_priors_arg(value: str | None) -> Path | None:
     if value is None:
         return None
     if value == "__bundled__":
-        from bouquet.priors import default_priors_path
+        from bouquet.torsion_types import default_priors_path
 
         return default_priors_path()
     return Path(value)
@@ -662,7 +662,6 @@ def main(argv=None):
 
     # Defer heavy scientific-stack imports (numpy, rdkit, torch, botorch, ase)
     # until after argument parsing and validation succeed.
-    import numpy as np
     from rdkit import Chem
 
     from bouquet.io import (
@@ -672,11 +671,11 @@ def main(argv=None):
         save_structure,
         setup_logging,
     )
-    from bouquet.setup import (
+    from bouquet.solver import plan_initial_points, run_optimization
+    from bouquet.structure import (
         align_conformers_to_mol,
         apply_charge_spin,
         default_multiplicity,
-        detect_dihedrals,
         get_conformers_from_file,
         get_initial_candidates,
         get_initial_structure_from_file,
@@ -684,7 +683,7 @@ def main(argv=None):
         plan_etkdg_initial_points,
         select_initial_structure,
     )
-    from bouquet.solver import plan_initial_points, run_optimization
+    from bouquet.topology import detect_dihedrals, dihedral_angles
 
     # Gradient labels are only consistent with the energy objective when the
     # geometry is a constrained minimum of the *energy* calculator. With
@@ -796,7 +795,7 @@ def main(argv=None):
         apply_charge_spin(cand, config.charge, config.multiplicity)
 
     # Energy calculator, built early so we can score the initial-structure
-    # candidates with the run's energy method (relaxCalc is built later, just
+    # candidates with the run's energy method (relax_calc is built later, just
     # before the BO loop, since scoring needs single-point energies only).
     calc = CalculatorFactory.from_config(config, for_optimizer=False, mol=mol)
 
@@ -859,7 +858,7 @@ def main(argv=None):
     # equivalent rotors for the category-tied collective move and is independent of the
     # fitted priors above -- so category moves are available even with PiBO steering off
     # (the auto-default fires on large molecules with real repeat structure).
-    from bouquet.priors import assign_categories
+    from bouquet.torsion_types import assign_categories
 
     category_assignments = assign_categories(mol, [d.chain for d in dihedrals])
     logger.info(
@@ -918,7 +917,7 @@ def main(argv=None):
         planning_module = prior_module
         if planning_module is None:
             planning_module = create_prior_module(mol=mol, dihedrals=[d.chain for d in dihedrals])
-        start_coords = np.array([d.get_angle(init_atoms) for d in dihedrals])
+        start_coords = dihedral_angles(init_atoms, dihedrals)
         # The grid is best-first, so the --auto cap keeps the most probable mode
         # combinations.
         max_init = auto_init_cap
@@ -957,7 +956,7 @@ def main(argv=None):
 
     # Optimizer calculator for the BO relaxations (the energy calc was built
     # earlier to score the initial-structure candidates).
-    relaxCalc = CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
+    relax_calc = CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
 
     # Full geometries whose RING PUCKERS should be able to enter the ensemble: the
     # BO loop turns rotatable bonds only, so every evaluated point inherits the start
@@ -974,7 +973,7 @@ def main(argv=None):
         dihedrals,
         num_steps,
         calc,
-        relaxCalc,
+        relax_calc,
         init_steps,
         out_dir,
         relax=config.relax,

@@ -26,18 +26,10 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from bouquet.rings.harvest import (
-    HarvestResult,
-    harvest,
-    quench,
-    stereo_retained,
-    stereo_signature,
-)
-from bouquet.rings.systems import (
-    _kabsch_rmsd,
-    perceive_ring_systems,
-    ring_state_distance,
-)
+from bouquet.geometry import greedy_distinct, kabsch_rmsd
+from bouquet.rings.harvest import HarvestResult, harvest, quench
+from bouquet.rings.systems import perceive_ring_systems, ring_state_distance
+from bouquet.topology import stereo_retained, stereo_signature
 
 
 @dataclass
@@ -106,7 +98,7 @@ def _inflate_h(atoms, h_mass: float) -> None:
 
 
 def _group_rmsds(pos, pos0, systems) -> list[float]:
-    return [_kabsch_rmsd(pos[s.bias_idx], pos0[s.bias_idx]) for s in systems]
+    return [kabsch_rmsd(pos[s.bias_idx], pos0[s.bias_idx]) for s in systems]
 
 
 def calibrate_alpha(atoms, calc, systems, cfg: RingMTDConfig, rng=None) -> np.ndarray:
@@ -170,7 +162,7 @@ def _run_walker(task: dict):
 
     from bouquet.calculator import CalculatorFactory
     from bouquet.rings.bias import KCAL_TO_EV, RMSDBias
-    from bouquet.setup import apply_charge_spin
+    from bouquet.structure import apply_charge_spin
 
     cfg: RingMTDConfig = task["cfg"]
     systems = task["systems"]
@@ -288,7 +280,7 @@ def seed_walkers(molh, systems, cfg: RingMTDConfig, charge: int):
     from rdkit import Chem
     from rdkit.Chem import AllChem
 
-    from bouquet.setup import apply_charge_spin, default_multiplicity, mol_to_ase_atoms
+    from bouquet.structure import apply_charge_spin, default_multiplicity, mol_to_ase_atoms
 
     molh = Chem.Mol(molh)  # copy: we add conformers to it
     params = AllChem.ETKDGv3()
@@ -301,16 +293,15 @@ def seed_walkers(molh, systems, cfg: RingMTDConfig, charge: int):
     energy = {c: (ff[i][1] if ff[i][0] == 0 else float("inf")) for i, c in enumerate(cids)}
     mult = default_multiplicity(mol_to_ase_atoms(molh, cids[0]), charge)
 
-    reps = []
-    for c in sorted(cids, key=lambda c: energy[c]):
-        atoms = mol_to_ase_atoms(molh, c)
-        pos = atoms.get_positions()
-        if all(
-            max(ring_state_distance(s, pos, r.get_positions()) for s in systems) >= cfg.fine_dedup_A
-            for r in reps
-        ):
-            apply_charge_spin(atoms, charge, mult)
-            reps.append(atoms)
+    candidates = [mol_to_ase_atoms(molh, c) for c in sorted(cids, key=lambda c: energy[c])]
+    keep = greedy_distinct(
+        [a.get_positions() for a in candidates],
+        cfg.fine_dedup_A,
+        lambda p, q: max(ring_state_distance(s, p, q) for s in systems),
+    )
+    reps = [candidates[i] for i in keep]
+    for atoms in reps:
+        apply_charge_spin(atoms, charge, mult)
     starts = (reps * cfg.n_walkers)[: cfg.n_walkers]
     return starts, mult
 

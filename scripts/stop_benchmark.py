@@ -69,7 +69,8 @@ def dihedral_count(smiles: str):
     """Bouquet's own rotatable-dihedral count for ``smiles`` (matches the CLI), or
     None if it can't be computed -- callers then fall back to the auto budget."""
     try:
-        from bouquet.setup import detect_dihedrals, get_initial_structure
+        from bouquet.structure import get_initial_structure
+        from bouquet.topology import detect_dihedrals
 
         _, mol = get_initial_structure(smiles)
         return len(detect_dihedrals(mol))

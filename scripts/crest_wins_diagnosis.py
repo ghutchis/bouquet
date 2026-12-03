@@ -81,8 +81,8 @@ from ase import Atoms
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reference as ref  # noqa: E402  (_gfnff_calc, _optimize, _read_refined_xyz, _read_trail, KCAL)
 
-from bouquet.ensemble import _HAVE_IRMSD  # noqa: E402
-from bouquet.ensemble import _rmsd as full_irmsd  # noqa: E402  (iRMSD, Kabsch fallback)
+from bouquet.geometry import HAVE_IRMSD  # noqa: E402
+from bouquet.geometry import rmsd as full_irmsd  # noqa: E402  (iRMSD, Kabsch fallback)
 
 KCAL = ref.KCAL
 
@@ -119,7 +119,7 @@ def ring_rmsd(atoms_a, atoms_b, ring_idx: list[int]) -> float:
     molecule (shared atom indexing). Permutation invariance collapses mirror-image
     embeddings of one pucker to ~0; falls back to Kabsch only without the wheel,
     which CANNOT superpose a pucker onto its mirror-image embedding -- hence the
-    runtime caveat when ``_HAVE_IRMSD`` is False."""
+    runtime caveat when ``HAVE_IRMSD`` is False."""
     return full_irmsd(_subset(atoms_a, ring_idx), _subset(atoms_b, ring_idx))
 
 
@@ -142,7 +142,7 @@ def operational_irmsd(embedding, crest_min, crest_angles, dihedrals, calc, molh,
     large => the ring/attachment is genuinely out of reach. inf on failure / bond change.
     """
     from bouquet.assess import evaluate_energy, relax_structure
-    from bouquet.setup import connectivity_changed
+    from bouquet.topology import connectivity_changed
 
     try:
         _e, a = evaluate_energy(
@@ -164,7 +164,7 @@ def operational_irmsd(embedding, crest_min, crest_angles, dihedrals, calc, molh,
 def _relax_pool(atoms_list, calc, molh, conn_tol):
     """Relax each geometry on GFN2; drop failures and connectivity-changers.
     Returns list of (relaxed_atoms, energy_eV)."""
-    from bouquet.setup import connectivity_changed
+    from bouquet.topology import connectivity_changed
 
     out = []
     for a in atoms_list:
@@ -210,12 +210,8 @@ def _read_reference_min(path: str):
 def diagnose(task: dict) -> dict:
     from rdkit import Chem
 
-    from bouquet.setup import (
-        apply_charge_spin,
-        default_multiplicity,
-        detect_dihedrals,
-        get_initial_candidates,
-    )
+    from bouquet.structure import apply_charge_spin, default_multiplicity, get_initial_candidates
+    from bouquet.topology import detect_dihedrals
 
     mid = task["mol_id"]
     out = {
@@ -686,7 +682,7 @@ def main() -> None:
         print("Nothing to analyse.")
         return
 
-    if not _HAVE_IRMSD:
+    if not HAVE_IRMSD:
         print(
             "WARNING: iRMSD wheel not importable; ring metric falls back to Kabsch, "
             "which over-reports mirror-image puckers. Install the 'irmsd' extra "

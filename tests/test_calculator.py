@@ -6,6 +6,7 @@ import pytest
 
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import Configuration
+from tests.helpers import h2
 
 
 class TestCalculatorFactory:
@@ -88,8 +89,6 @@ class TestCalculatorFactory:
         psi4.set_options; the ASE Psi4 wrapper doesn't forward unknown kwargs
         (like a plain "solvent" kwarg) into any actual psi4 call, so this must
         go through the _SolvatedPsi4 subclass's calculate() override."""
-        from ase import Atoms
-
         from bouquet.calculator import _psi4_calculator
 
         mock_psi4 = MagicMock()
@@ -104,7 +103,7 @@ class TestCalculatorFactory:
                 multiplicity=1,
                 solvent="water",
             )
-            atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
+            atoms = h2(0.74)
             calc.calculate(atoms=atoms, properties=["energy"])
 
         mock_psi4.set_options.assert_any_call({"ddx": True, "ddx_solvent": "water"})

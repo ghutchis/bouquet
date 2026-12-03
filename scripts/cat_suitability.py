@@ -11,7 +11,7 @@ logging.disable(logging.CRITICAL)
 from rdkit import Chem
 
 from bouquet.priors import create_prior_module
-from bouquet.setup import detect_dihedrals
+from bouquet.topology import detect_dihedrals
 
 GENERIC = {"sp3_sp3", "sp3_sp2", "uniform"}
 

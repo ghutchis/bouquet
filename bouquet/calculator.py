@@ -1,16 +1,18 @@
 """Factory for creating ASE calculators with capability detection.
 
-If you want to add a new calculator, see
-for example _ani() or _psi4_calculator().
-And add it to _build_full_registry().
+To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()
+factories) and register it in _build_full_registry().
 """
+
+from __future__ import annotations
 
 import importlib.util
 import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Optional
+from functools import lru_cache
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ase.calculators.calculator import Calculator
@@ -26,7 +28,7 @@ _DEFAULT_NUM_THREADS = 4
 
 @dataclass(frozen=True)
 class MethodSpec:
-    builder: Callable[[Optional["Chem.Mol"], int, int, int, str | None], "Calculator"]
+    builder: Callable[[Chem.Mol | None, int, int, int, str | None], Calculator]
     category: str
     requires: tuple[str, ...] = ()  # importable Python modules
     executables: tuple[str, ...] = ()  # CLI tools that must be on PATH (e.g. gcp)
@@ -75,7 +77,7 @@ def _psi4_calculator(
     charge: int,
     multiplicity: int,
     solvent: str | None = None,
-) -> "Calculator":
+) -> Calculator:
     try:
         import psi4  # noqa: F401 -- the ASE wrapper below imports without psi4
         from ase.calculators.psi4 import Psi4
@@ -94,16 +96,27 @@ def _psi4_calculator(
 
     if solvent is None:
         return Psi4(**kwargs)
+    return _solvated_psi4_class()(solvent=solvent, **kwargs)
 
-    # ASE's Psi4 calculator only forwards a fixed set of parameter names
-    # (method/basis/reference/memory/num_threads/symmetry/charge/multiplicity)
-    # into the actual psi4 calls -- any other kwarg (e.g. a "solvent" kwarg)
-    # is stored but silently never used. So implicit solvation is wired in by
-    # subclassing and setting psi4's DDX continuum-solvation options directly
-    # before each calculate() call.
+
+@lru_cache(maxsize=1)
+def _solvated_psi4_class():
+    """ASE ``Psi4`` with DDX implicit solvation, built once on first use.
+
+    ASE's Psi4 calculator only forwards a fixed set of parameter names
+    (method/basis/reference/memory/num_threads/symmetry/charge/multiplicity) into
+    the actual psi4 calls -- any other kwarg (e.g. a "solvent" kwarg) is stored but
+    silently never used. So solvation is wired in by setting psi4's DDX options
+    directly around each calculate() call.
+    """
     from ase.calculators.calculator import all_changes
+    from ase.calculators.psi4 import Psi4
 
     class _SolvatedPsi4(Psi4):
+        def __init__(self, *, solvent: str, **kwargs):
+            self.solvent = solvent
+            super().__init__(**kwargs)
+
         def calculate(
             self,
             atoms=None,
@@ -111,7 +124,7 @@ def _psi4_calculator(
             system_changes=all_changes,
             symmetry="c1",
         ):
-            self.psi4.set_options({"ddx": True, "ddx_solvent": solvent})
+            self.psi4.set_options({"ddx": True, "ddx_solvent": self.solvent})
             try:
                 super().calculate(
                     atoms=atoms,
@@ -124,7 +137,7 @@ def _psi4_calculator(
                 # calculations in the same process do not inherit solvation.
                 self.psi4.set_options({"ddx": False})
 
-    return _SolvatedPsi4(**kwargs)
+    return _SolvatedPsi4
 
 
 # ---- Builders ---------------------------------------------------------------
@@ -147,7 +160,7 @@ def _aimnet2(mol, num_threads, charge, multiplicity, solvent):
     # AIMNet2's ASE calculator takes the total charge in its constructor (it is a
     # charge-aware potential). Spin/multiplicity is not part of the documented
     # AIMNet2ASE API, so only charge is passed; the charge stamped on the Atoms by
-    # setup.apply_charge_spin is redundant here but harmless.
+    # structure.apply_charge_spin is redundant here but harmless.
     from aimnet.calculators import AIMNet2ASE
 
     return AIMNet2ASE("aimnet2", charge=charge)
@@ -157,7 +170,7 @@ def _xtb(method: str, supports_solvent: bool = True):
     # xtb's ASE calculator takes neither charge nor spin in its constructor -- it
     # reads them from each Atoms it evaluates (sum of initial charges / magnetic
     # moments). So the builder ignores the charge/multiplicity args; those are
-    # stamped on the Atoms instead (see setup.apply_charge_spin).
+    # stamped on the Atoms instead (see structure.apply_charge_spin).
     #
     # GFN0-xTB has no fitted GBSA/ALPB solvation parameters -- passing a solvent
     # reaches xtb's Fortran layer and fails there with an opaque
@@ -176,22 +189,35 @@ def _xtb(method: str, supports_solvent: bool = True):
     return builder
 
 
-def _rdkit_mmff(mol, num_threads, charge, multiplicity, solvent):
-    _no_solvent("MMFF", solvent)
-    if mol is None:
-        raise ValueError("MMFF requires RDKit molecule")
-    from bouquet.calc_rdkit import RDKitMMFFCalculator
+def _psi4(method: str, basis: str | None = None):
+    """Registry builder for a psi4 method (charge, multiplicity and solvent are
+    passed to the calculator)."""
 
-    return RDKitMMFFCalculator(mol)
+    def builder(mol, num_threads, charge, multiplicity, solvent):
+        return _psi4_calculator(
+            method,
+            basis=basis,
+            num_threads=num_threads,
+            charge=charge,
+            multiplicity=multiplicity,
+            solvent=solvent,
+        )
+
+    return builder
 
 
-def _rdkit_uff(mol, num_threads, charge, multiplicity, solvent):
-    _no_solvent("UFF", solvent)
-    if mol is None:
-        raise ValueError("UFF requires RDKit molecule")
-    from bouquet.calc_rdkit import RDKitUFFCalculator
+def _rdkit(class_name: str, label: str):
+    """Registry builder for an RDKit force field (needs the RDKit molecule)."""
 
-    return RDKitUFFCalculator(mol)
+    def builder(mol, num_threads, charge, multiplicity, solvent):
+        _no_solvent(label, solvent)
+        if mol is None:
+            raise ValueError(f"{label} requires RDKit molecule")
+        import bouquet.calc_rdkit
+
+        return getattr(bouquet.calc_rdkit, class_name)(mol)
+
+    return builder
 
 
 # ---- Full registry ----------------------------------------------------------
@@ -233,28 +259,14 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         ),
         # ---- DFT -------------------------------------------------------------
         "b3lyp": MethodSpec(
-            builder=lambda m, nt, q, mult, solv: _psi4_calculator(
-                "b3lyp-d4",
-                basis="def2-svp",
-                num_threads=nt,
-                charge=q,
-                multiplicity=mult,
-                solvent=solv,
-            ),
+            builder=_psi4("b3lyp-d4", basis="def2-svp"),
             category="dft",
             requires=_PSI4_REQUIRES,
             executables=("dftd4",),
             description="B3LYP with D4 dispersion",
         ),
         "wb97x": MethodSpec(
-            builder=lambda m, nt, q, mult, solv: _psi4_calculator(
-                "wb97x-d3bj",
-                basis="def2-svp",
-                num_threads=nt,
-                charge=q,
-                multiplicity=mult,
-                solvent=solv,
-            ),
+            builder=_psi4("wb97x-d3bj", basis="def2-svp"),
             category="dft",
             requires=_PSI4_REQUIRES,
             executables=("s-dftd3",),
@@ -262,14 +274,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         ),
         # ---- Wavefunction ----------------------------------------------------
         "mp2": MethodSpec(
-            builder=lambda m, nt, q, mult, solv: _psi4_calculator(
-                "df-mp2",
-                basis="def2-tzvp",
-                num_threads=nt,
-                charge=q,
-                multiplicity=mult,
-                solvent=solv,
-            ),
+            builder=_psi4("df-mp2", basis="def2-tzvp"),
             category="wavefunction",
             requires=_PSI4_REQUIRES,
             description="Density-fitted MP2",
@@ -280,27 +285,21 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         # `dftd4`). These are command-line programs, not importable modules, so
         # they are checked via `executables` (shutil.which), not `requires`.
         "hf3c": MethodSpec(
-            builder=lambda m, nt, q, mult, solv: _psi4_calculator(
-                "hf3c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
-            ),
+            builder=_psi4("hf3c"),
             category="qm-fast",
             requires=_PSI4_REQUIRES,
             executables=("gcp", "s-dftd3"),
             description="HF-3c composite method",
         ),
         "b973c": MethodSpec(
-            builder=lambda m, nt, q, mult, solv: _psi4_calculator(
-                "b973c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
-            ),
+            builder=_psi4("b973c"),
             category="qm-fast",
             requires=_PSI4_REQUIRES,
             executables=("gcp", "s-dftd3"),
             description="B97-3c composite DFT",
         ),
         "r2scan3c": MethodSpec(
-            builder=lambda m, nt, q, mult, solv: _psi4_calculator(
-                "r2scan3c", basis=None, num_threads=nt, charge=q, multiplicity=mult, solvent=solv
-            ),
+            builder=_psi4("r2scan3c"),
             category="qm-fast",
             requires=_PSI4_REQUIRES,
             executables=("gcp", "dftd4"),
@@ -308,13 +307,13 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         ),
         # ---- RDKit ----------------------------------------------------------
         "mmff": MethodSpec(
-            builder=_rdkit_mmff,
+            builder=_rdkit("RDKitMMFFCalculator", "MMFF"),
             category="forcefield",
             requires=("rdkit",),
             description="MMFF94 force field",
         ),
         "uff": MethodSpec(
-            builder=_rdkit_uff,
+            builder=_rdkit("RDKitUFFCalculator", "UFF"),
             category="forcefield",
             requires=("rdkit",),
             description="Universal force field",
@@ -348,12 +347,12 @@ class CalculatorFactory:
     @staticmethod
     def create(
         method: str,
-        mol: Optional["Chem.Mol"] = None,
+        mol: Chem.Mol | None = None,
         num_threads: int = _DEFAULT_NUM_THREADS,
         charge: int = 0,
         multiplicity: int = 1,
         solvent: str | None = None,
-    ) -> "Calculator":
+    ) -> Calculator:
         registry = _build_available_registry()
         try:
             spec = registry[method]
@@ -389,10 +388,10 @@ class CalculatorFactory:
     @classmethod
     def from_config(
         cls,
-        config: "Configuration",
+        config: Configuration,
         for_optimizer: bool = False,
-        mol: Optional["Chem.Mol"] = None,
-    ) -> "Calculator":
+        mol: Chem.Mol | None = None,
+    ) -> Calculator:
         method = config.optimizer_method if for_optimizer else config.energy_method
         return cls.create(
             method=method,

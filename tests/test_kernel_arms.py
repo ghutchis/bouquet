@@ -2,7 +2,7 @@
 
 Only two arms survive. A first-order additive component and two pairwise
 ("trellis") variants were built, measured and removed -- see
-``bouquet.surrogate.COVAR_ARMS`` for why, in short: the additive term won held-out
+``bouquet.surrogate.make_covar_module`` for why, in short: the additive term won held-out
 prediction decisively and then made the end-to-end SEARCH worse, so predictive
 accuracy and search utility are anti-correlated for this surrogate.
 """
@@ -12,8 +12,9 @@ import math
 import pytest
 import torch
 
-from bouquet.gradient_gp import GRAD_KERNEL_ARMS, GradientEnhancedPeriodicGP
-from bouquet.surrogate import COVAR_ARMS, _fit_value_gp, make_covar_module
+from bouquet.config import KERNEL_ARMS
+from bouquet.gradient_gp import GradientEnhancedPeriodicGP
+from bouquet.surrogate import _fit_value_gp, make_covar_module
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +32,7 @@ def X():
 
 class TestValueKernelArms:
     def test_every_arm_builds_a_valid_covariance(self, X):
-        for arm in COVAR_ARMS:
+        for arm in KERNEL_ARMS:
             K = make_covar_module(X.shape[1], arm=arm)(X, X).to_dense()
             assert K.shape == (len(X), len(X)), arm
             assert torch.linalg.eigvalsh(K).min() > -1e-8, arm
@@ -67,7 +68,7 @@ class TestValueKernelArms:
         d = X.shape[1]
         torch.manual_seed(0)
         y = torch.sin(2 * math.pi * X[:, 0])[:, None].double()
-        for arm in COVAR_ARMS:
+        for arm in KERNEL_ARMS:
             gp = _fit_value_gp(X, y, covar_module=make_covar_module(d, arm=arm))
             gp.eval()
             with torch.no_grad():
@@ -80,7 +81,7 @@ class TestGradientKernelArms:
         torch.manual_seed(0)
         n, d = 18, 4
         X, Y, G = torch.rand(n, d), torch.randn(n, 1), torch.randn(n, d)
-        for arm in GRAD_KERNEL_ARMS:
+        for arm in KERNEL_ARMS:
             gp = GradientEnhancedPeriodicGP(X, Y, G, period=1.0, kernel_arm=arm)
             gp.fit(steps=10)
             assert torch.isfinite(gp.posterior(torch.rand(4, 1, d)).mean).all(), arm

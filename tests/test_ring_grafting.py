@@ -7,22 +7,15 @@ import pytest
 import bouquet.solver as solver_mod
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.config import DEFAULT_RING_GRAFTS, RunOptions
-from bouquet.setup import (
-    _kabsch_rmsd,
-    detect_dihedrals,
-    get_initial_candidates,
-    get_initial_structure,
-)
+from bouquet.geometry import kabsch_rmsd
 from bouquet.solver import (
     _evaluate_initial_guesses,
     _setup_initial_state,
     run_optimization,
 )
-from bouquet.solver_moves import (
-    _flex_ring_heavy_indices,
-    build_ring_graft_candidates,
-    make_graft_validator,
-)
+from bouquet.solver_moves import build_ring_graft_candidates, make_graft_validator
+from bouquet.structure import get_initial_candidates, get_initial_structure
+from bouquet.topology import detect_dihedrals, flex_ring_heavy_indices
 
 # Substituted cyclohexane (two stereocentres) + exocyclic amide chain: several ring
 # puckers in the ETKDG pool and rotatable exocyclic torsions to graft.
@@ -75,12 +68,12 @@ def test_build_ring_graft_candidates_produces_distinct_alternate_rings():
 
     grafts = build_ring_graft_candidates(state, mol, dihs, max_grafts=4)
     assert 1 <= len(grafts) <= 4
-    ring_idx = _flex_ring_heavy_indices(mol)
+    ring_idx = flex_ring_heavy_indices(mol)
     start_ring = state.start_atoms.get_positions()[ring_idx]
     for g in grafts:
         assert len(g) == len(state.start_atoms)
         # Graft geometry was built on a genuinely alternate ring scaffold
-        assert _kabsch_rmsd(g.get_positions()[ring_idx], start_ring) >= 0.05
+        assert kabsch_rmsd(g.get_positions()[ring_idx], start_ring) >= 0.05
 
 
 def test_graft_validator_rejects_connectivity_and_stereo_changes():
@@ -113,7 +106,7 @@ def test_end_to_end_run_optimization_with_ring_grafts_is_monotonic():
         dihs,
         n_steps=4,
         calc=calc,
-        relaxCalc=calc,
+        relax_calc=calc,
         init_steps=3,
         out_dir=None,
         relax=True,
@@ -126,7 +119,7 @@ def test_end_to_end_run_optimization_with_ring_grafts_is_monotonic():
         dihs,
         n_steps=4,
         calc=calc,
-        relaxCalc=calc,
+        relax_calc=calc,
         init_steps=3,
         out_dir=None,
         relax=True,
@@ -160,7 +153,7 @@ def test_ensemble_path_builds_grafts_only_when_enabled(monkeypatch):
             dihs,
             n_steps=4,
             calc=calc,
-            relaxCalc=calc,
+            relax_calc=calc,
             init_steps=3,
             out_dir=None,
             relax=True,
@@ -228,7 +221,7 @@ def test_ensemble_relaxation_routes_only_grafts_to_validator(monkeypatch):
         state,
         [],
         calc=None,
-        relaxCalc=None,
+        relax_calc=None,
         extra_candidates=extras,
         graft_candidates=grafts,
         graft_validator=validator,
