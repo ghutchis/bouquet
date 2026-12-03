@@ -529,7 +529,7 @@ def get_conformers_from_file(
         # matching the other branches.
         #
         # CAUTION: conformers loaded here do NOT carry their ring pucker into the search.
-        # `solver._evaluate_point` reads each conformer's DIHEDRAL ANGLES and applies them to
+        # `solver.evaluate_point` reads each conformer's DIHEDRAL ANGLES and applies them to
         # the single `state.start_atoms` geometry, so only torsions transfer; the geometries
         # themselves reach `ensemble_seed_geometries`, which feeds the returned ensemble and
         # only under --ensemble. To actually start a search FROM a ring state, make it the

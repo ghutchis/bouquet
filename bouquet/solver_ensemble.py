@@ -5,10 +5,10 @@ The stateful orchestration around the state-free primitives in
 
 * passive harvest -- select observed conformers by GP posterior inclusion
   probability, tightly optimize, dedup, and Boltzmann-weight
-  (:func:`_perform_ensemble_relaxation`);
+  (:func:`perform_ensemble_relaxation`);
 * active exploration -- drive a level-set / boundary acquisition to push the
   low-energy manifold outward and discover new basins before the harvest reads the
-  enriched ``state`` (:func:`_perform_ensemble_exploration`).
+  enriched ``state`` (:func:`perform_ensemble_exploration`).
 
 Runs after the main loop; enriches an :class:`bouquet.solver.OptimizationState`.
 """
@@ -63,6 +63,7 @@ from bouquet.ensemble import (
     periodic_min_dist,
     resolve_ensemble_budget,
 )
+from bouquet.evaluation import evaluate_point
 from bouquet.geometry import boltzmann_weights, dedup_conformers
 from bouquet.surrogate import (
     cert_sobol_pool,
@@ -184,7 +185,7 @@ def _select_ensemble_candidates(
     return [(coords[i].cpu().numpy(), state.observed_atoms[i]) for i in sel_global.tolist()]
 
 
-def _perform_ensemble_relaxation(
+def perform_ensemble_relaxation(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -370,7 +371,7 @@ def _merge_new_minima(
     return _window_and_weight(kept)
 
 
-def _expand_ensemble_with_rotamers(
+def expand_ensemble_with_rotamers(
     ensemble: list[tuple[Atoms, float, float]],
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
@@ -610,7 +611,7 @@ def _select_exploration_point(
     return coords_deg, gp
 
 
-def _perform_ensemble_exploration(
+def perform_ensemble_exploration(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -629,11 +630,6 @@ def _perform_ensemble_exploration(
     annealed target marches through every energy shell. New observations are
     appended exactly like the main loop, so the passive harvest picks them up.
     """
-    # _evaluate_point lives in bouquet.solver (the run layer); import it here to
-    # avoid a solver <-> solver_ensemble import cycle (bouquet already uses
-    # function-level deferred imports for the same reason -- see _low_mode_move).
-    from bouquet.solver import _evaluate_point
-
     n_dihedrals = state.observed_coords.shape[1]
     budget = resolve_ensemble_budget(opts.ensemble_steps, n_dihedrals)
     if budget <= 0:
@@ -688,7 +684,7 @@ def _perform_ensemble_exploration(
             )
             break
 
-        energy, atoms, gradient = _evaluate_point(
+        energy, atoms, gradient = evaluate_point(
             state, coords_deg, dihedrals, calc, relax_calc, relax
         )
         rel = energy - state.start_energy

@@ -190,7 +190,7 @@ GRADIENT_KEEP_MODES = ("recent", "best", "both")
 # Value-only-GP lengthscale prior: "auto" resolves to "dim_scaled" at high d (see
 # RunOptions.resolve_lengthscale_prior), "none" is a free fit.
 LENGTHSCALE_PRIORS = ("auto", "none", "dim_scaled")
-# Low-mode kick-direction source (see solver_moves._low_mode_move).
+# Low-mode kick-direction source (see solver_moves.low_mode_move).
 LOWMODE_KICK_DIRS = ("pca", "enm")
 
 # Initial guess sampling

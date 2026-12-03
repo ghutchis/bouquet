@@ -4,9 +4,9 @@ Two alternatives to a standard axis-wise BO step, both a committed geometry chan
 followed by an UNCONSTRAINED relaxation so the dihedrals can slide along the curved
 fold valley a dihedral-pinned step cannot cross:
 
-* Phase 2.5 low-mode / basin-hopping (:func:`_low_mode_move`) -- a kick along a
+* Phase 2.5 low-mode / basin-hopping (:func:`low_mode_move`) -- a kick along a
   data-derived (position-PCA) soft mode;
-* Phase 3 category-tied move (:func:`_category_move`) -- a low-dimensional move over
+* Phase 3 category-tied move (:func:`category_move`) -- a low-dimensional move over
   per-SMARTS-category dihedral values (a chemistry-defined REMBO embedding).
 
 Both reach back into :mod:`bouquet.surrogate` for the reduced-space selector but only
@@ -40,6 +40,7 @@ from bouquet.config import (
     RELAX_FAILURE_ENERGY_EV,
     ROTAMER_POLISH_OFFSETS_DEG,
 )
+from bouquet.evaluation import species_guard
 from bouquet.geometry import (
     greedy_distinct,
     kabsch_rmsd,
@@ -49,8 +50,6 @@ from bouquet.structure import ff_optimize_confs
 from bouquet.surrogate import SurrogateSettings, select_next_point
 from bouquet.topology import (
     DihedralInfo,
-    bonds_broken,
-    bonds_formed,
     dihedral_angles,
     dihedral_periods,
     flex_ring_heavy_indices,
@@ -153,7 +152,7 @@ def _collective_result(
     """Finish a collective move: reject it (return None) if the relaxation failed or
     the UNCONSTRAINED relax changed connectivity, else return (relaxed dihedrals [deg], atoms, energy).
 
-    The same species guard ``_evaluate_point`` applies to ordinary BO steps, and for
+    The same species guard ``evaluate_point`` applies to ordinary BO steps, and for
     the same reason -- but it matters MORE here, because a collective move relaxes
     without dihedral constraints and so has far more freedom to collapse. Bond
     FORMATION is checked by default; bond BREAKING stays behind --retain-bonds, as
@@ -163,44 +162,15 @@ def _collective_result(
     if is_failed(energy):
         # Failed relaxation: reset the calculators (the guard does so on the
         # sentinel) and fall back to BO without committing the failed geometry.
-        _species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relax_calc)
+        species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relax_calc)
         return None
-    if _species_guard(state, atoms, energy, calc, relax_calc):
+    if species_guard(state, atoms, energy, calc, relax_calc):
         return None
     new_coords = dihedral_angles(atoms, dihedrals)
     return new_coords, atoms, energy
 
 
-def _species_guard(
-    state: OptimizationState,
-    atoms: Atoms,
-    energy: float,
-    *calcs: Calculator | None,
-) -> bool:
-    """Apply the species guard to one evaluated geometry; return True if rejected.
-
-    A relaxed geometry that changed connectivity is a different species, not a
-    conformer. Bond FORMATION is checked by default; bond BREAKING only under
-    --retain-bonds. Rejections bump ``state.n_bond_forms`` / ``n_bond_breaks``.
-
-    A rejected or failed evaluation may have left the calculator holding a broken
-    SCF solution that would corrupt every later point, so ``calcs`` are reset on
-    that path only (the normal path keeps the wavefunction restart and its speedup).
-    """
-    rejected = False
-    if state.required_bonds is not None and not is_failed(energy):
-        if state.check_bond_forms and bonds_formed(atoms, state.required_bonds):
-            state.n_bond_forms += 1
-            rejected = True
-        elif state.check_bond_breaks and bonds_broken(atoms, state.required_bonds):
-            state.n_bond_breaks += 1
-            rejected = True
-    if rejected or is_failed(energy):
-        reset_calculators(*(c for c in calcs if c is not None))
-    return rejected
-
-
-def _low_mode_move(
+def low_mode_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -268,7 +238,7 @@ def _low_mode_move(
     return _collective_result(state, atoms, energy, dihedrals, calc, relax_calc)
 
 
-def _build_category_groups(category_assignments: dict | None, n_dihedrals: int) -> list[list[int]]:
+def build_category_groups(category_assignments: dict | None, n_dihedrals: int) -> list[list[int]]:
     """Partition dihedral indices into tied categories for the category move.
 
     Two dihedrals share a group iff the SMARTS matcher assigned them the same
@@ -321,7 +291,7 @@ def _sample_category_z_from_prior(state: OptimizationState, rng: np.random.Gener
     return z
 
 
-def _category_move(
+def category_move(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
     calc: Calculator,
@@ -334,7 +304,7 @@ def _category_move(
     constrained + UNCONSTRAINED relax -- returning (relaxed dihedrals [deg], relaxed
     atoms, energy [eV]).
 
-    This is the chemistry-defined counterpart of :func:`_low_mode_move`: instead of
+    This is the chemistry-defined counterpart of :func:`low_mode_move`: instead of
     kicking along a data-derived PCA direction, it moves along the fixed block-constant
     embedding implied by the SMARTS categories, so a correlated fold is one reduced-space
     point and is reachable from the very first move. The reduced point is recorded in
@@ -483,7 +453,7 @@ def _elite_basins_for_gc(
     )
 
 
-def _propose_gc_crossover(
+def propose_gc_crossover(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
 ) -> np.ndarray | None:
@@ -736,7 +706,7 @@ def make_graft_validator(mol, start_atoms: Atoms) -> Callable[[Atoms], str | Non
     return validate
 
 
-def _evaluate_ring_grafts(
+def evaluate_ring_grafts(
     grafts: list[Atoms],
     best_atoms: Atoms,
     best_e_e0: float,
@@ -750,7 +720,7 @@ def _evaluate_ring_grafts(
     return the lowest-energy valid structure between the BO final and grafts.
 
     A failed or rejected relaxation resets the calculators so a broken SCF
-    solution cannot carry over into the next graft (cf. :func:`_species_guard`).
+    solution cannot carry over into the next graft (cf. :func:`species_guard`).
     """
     if not grafts:
         return best_atoms, best_e_e0

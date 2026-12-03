@@ -6,7 +6,7 @@ necessary, not sufficient. This measures the thing that actually matters: the en
 reaches, against the CREST global minimum.
 
 **Why `--file` and not `--conformer-file`.** The conformer-file path cannot answer this
-question. `solver._evaluate_point` applies each supplied conformer's DIHEDRAL ANGLES to the
+question. `solver.evaluate_point` applies each supplied conformer's DIHEDRAL ANGLES to the
 single `state.start_atoms` geometry, so a seed's ring pucker is discarded; the seeds reach
 only `ensemble_seed_geometries`, which feeds the returned ensemble (and only under
 `--ensemble`), never the search. RING_MTD_v2 SS9's actual design -- one torsional BO per ring

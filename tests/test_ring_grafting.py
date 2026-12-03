@@ -217,7 +217,7 @@ def test_ensemble_relaxation_routes_only_grafts_to_validator(monkeypatch):
         return "stereochemistry inverted" if relaxed.info["tag"] == "graft1" else None
 
     state = SimpleNamespace(start_energy=0.0, add_entry=None)
-    ensemble = ens_mod._perform_ensemble_relaxation(
+    ensemble = ens_mod.perform_ensemble_relaxation(
         state,
         [],
         calc=None,

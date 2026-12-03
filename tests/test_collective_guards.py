@@ -2,7 +2,7 @@
 
 This is a regression suite for a real gap: the clash feasibility region, the
 bond-formation species guard and the calculator reset were wired into
-``solver._evaluate_point`` (BO steps and initial guesses) but NOT into the
+``evaluation.evaluate_point`` (BO steps and initial guesses) but NOT into the
 low-mode / category moves. Those moves are a committed geometry change followed
 by an UNCONSTRAINED relaxation -- the step with the most freedom to collapse --
 and low-mode auto-enables at high d, so the hole opened exactly where it did the
@@ -179,7 +179,7 @@ class TestEveryCollectiveMoveIsGuarded:
 
         from bouquet import solver_moves
 
-        for name in ("_low_mode_move", "_category_move"):
+        for name in ("low_mode_move", "category_move"):
             src = inspect.getsource(getattr(solver_moves, name))
             assert "_collective_kick_relax" in src, f"{name} changed shape"
             assert "_collective_clash_reject" in src, f"{name} skips the clash screen"
@@ -212,7 +212,7 @@ class TestEveryCollectiveMoveIsGuarded:
         monkeypatch.setattr(
             solver_moves, "_collective_kick_relax", lambda *a, **kw: (-5000.0, collapsed)
         )
-        out = solver_moves._category_move(
+        out = solver_moves.category_move(
             state, dihedrals, _SpyCalc(), _SpyCalc(), np.random.default_rng(0)
         )
         assert out is None
@@ -226,15 +226,17 @@ def test_evaluate_point_stores_nonfinite_energy_as_failure(monkeypatch, bad, use
     """A non-finite energy (e.g. a NaN guard energy that skips relaxation) must come
     back as the finite failure sentinel with no gradient, and reset the calculators,
     so it can never reach observed_energies or the GP."""
-    import bouquet.solver as solver
+    import bouquet.evaluation as evaluation
 
     atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
     grad = np.array([float("nan")])
-    monkeypatch.setattr(solver, "evaluate_energy", lambda *a, **k: (bad, atoms))
-    monkeypatch.setattr(solver, "evaluate_energy_with_gradient", lambda *a, **k: (bad, atoms, grad))
+    monkeypatch.setattr(evaluation, "evaluate_energy", lambda *a, **k: (bad, atoms))
+    monkeypatch.setattr(
+        evaluation, "evaluate_energy_with_gradient", lambda *a, **k: (bad, atoms, grad)
+    )
     state = _State(start_atoms=atoms, use_gradients=use_gradients)
     calc, relax_calc = _SpyCalc(), _SpyCalc()
-    energy, _, gradient = solver._evaluate_point(
+    energy, _, gradient = evaluation.evaluate_point(
         state, np.zeros(1), [], calc, relax_calc, relax=True
     )
     assert energy == RELAX_FAILURE_ENERGY_EV

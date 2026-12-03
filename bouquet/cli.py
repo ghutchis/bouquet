@@ -746,7 +746,7 @@ def main(argv=None):
     # structure's ring geometry -- ring conformations can only come from these
     # initial full structures. Feed the scored ETKDG embeddings (all of them, not
     # just the lowest-energy start we keep) plus any --conformer-file set into the
-    # harvest's tight-opt (see _perform_ensemble_relaxation). Only used in --ensemble.
+    # harvest's tight-opt (see perform_ensemble_relaxation). Only used in --ensemble.
     ensemble_seed_geometries = list(candidates)
     if initial_conformers is not None:
         ensemble_seed_geometries += initial_conformers

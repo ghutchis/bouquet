@@ -15,7 +15,7 @@ from bouquet.solver import (
     _setup_initial_state,
     run_optimization,
 )
-from bouquet.solver_moves import _propose_gc_crossover, build_graph_cuts
+from bouquet.solver_moves import build_graph_cuts, propose_gc_crossover
 from bouquet.structure import get_initial_structure
 from bouquet.topology import detect_dihedrals, dihedral_periods
 
@@ -74,15 +74,15 @@ def test_propose_gc_crossover_novel_clash_free_and_deterministic():
 
     # Too few distinct basins (< 3) returns None cleanly
     state.gc_rng = np.random.default_rng(123)
-    assert _propose_gc_crossover(state, dihs) is None
+    assert propose_gc_crossover(state, dihs) is None
 
     # Populate with diverse random observations
     _evaluate_initial_guesses(state, dihs, calc, calc, False, 10, seed=5, initial_conformers=None)
 
     state.gc_rng = np.random.default_rng(42)
-    cand1 = _propose_gc_crossover(state, dihs)
+    cand1 = propose_gc_crossover(state, dihs)
     state.gc_rng = np.random.default_rng(42)
-    cand2 = _propose_gc_crossover(state, dihs)
+    cand2 = propose_gc_crossover(state, dihs)
 
     assert cand1 is not None
     assert np.allclose(cand1, cand2)

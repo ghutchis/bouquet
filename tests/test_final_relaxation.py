@@ -221,14 +221,14 @@ def test_run_options_rotamer_polish_default_on():
 def test_ensemble_rotamer_expansion_adds_anti_butane(populated_state):
     """Ensemble mode: from a gauche-only ensemble the flips must add the anti rotamer,
     which becomes the lowest member, and the ensemble must grow."""
-    from bouquet.solver_ensemble import _expand_ensemble_with_rotamers
+    from bouquet.solver_ensemble import expand_ensemble_with_rotamers
 
     state, dihedrals, calc = populated_state
     central, gauche, e_gauche = _gauche_butane(state, dihedrals, calc)
     ensemble = [(gauche, e_gauche - state.start_energy, 1.0)]
 
-    out = solver._expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
-    assert _expand_ensemble_with_rotamers is solver._expand_ensemble_with_rotamers
+    out = solver.expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
+    assert expand_ensemble_with_rotamers is solver.expand_ensemble_with_rotamers
     assert len(out) > len(ensemble)
     best, e0, _w = out[0]
     assert e0 < ensemble[0][1] - 1e-3
@@ -255,7 +255,7 @@ def test_ensemble_rotamer_expansion_rejects_connectivity_change(populated_state,
     monkeypatch.setattr(solver_ensemble, "relax_structure", transmuting_relax)
     member = state.start_atoms.copy()
     ensemble = [(member, 0.0, 1.0)]
-    out = solver._expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
+    out = solver.expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
     assert len(out) == 1 and out[0][0] is member
 
 
@@ -268,7 +268,7 @@ def test_ensemble_rotamer_expansion_never_drops_existing_members(populated_state
     twin = gauche.copy()  # identical geometry + energy: a duplicate by any criterion
     ensemble = [(gauche, rel, 0.5), (twin, rel, 0.5)]
 
-    out = solver._expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
+    out = solver.expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
     kept = [a for a, _e, _w in out]
     assert any(a is gauche for a in kept) and any(a is twin for a in kept)
     assert len(out) >= 3  # both originals + at least the anti rotamer
@@ -332,5 +332,5 @@ def test_ensemble_rotamer_expansion_resets_after_each_rejected_flip(populated_st
 
     monkeypatch.setattr(solver_ensemble, "relax_structure", failing_relax)
     ensemble = [(state.start_atoms.copy(), 0.0, 1.0)]
-    solver._expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
+    solver.expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
     assert tried and len(resets) == len(tried)
