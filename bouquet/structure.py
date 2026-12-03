@@ -433,8 +433,7 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
         try:
             rdDetermineBonds.DetermineBonds(mol)
         except Exception as e:
-            logger.warning(f"Bond determination failed: {e}. Trying with charge=0")
-            rdDetermineBonds.DetermineBonds(mol, charge=0)
+            raise ValueError(f"Could not determine bonds for {filepath}: {e}") from e
 
     elif ext in _MOL_READERS:
         reader, resanitize = _MOL_READERS[ext]

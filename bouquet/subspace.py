@@ -26,7 +26,7 @@ copy of the data. Feed it the run's observations (degrees, eV, eV/rad -- the
      (energy-weighted) gradient covariance ``C = Σ wᵢ gᵢgᵢᵀ`` (Constantine's active
      subspace): travelling along a soft mode barely changes the energy = the valley.
 
-   ⚠ Soft vs stiff: the fold is a *soft* mode. ``pca_basis`` takes the TOP position
+   Soft vs stiff: the fold is a *soft* mode. ``pca_basis`` takes the TOP position
    eigenvectors but ``gradient_modes(soft=True)`` takes the BOTTOM gradient
    eigenvectors. Taking the top gradient modes would search the stiff walls -- the
    opposite of the fold. :meth:`overlap` cross-checks that the two agree.

@@ -23,6 +23,18 @@ HEAVY = ("torch", "botorch", "gpytorch", "networkx")
         "bouquet.rings.select",
         "bouquet.rings.mtd",
         "bouquet.rings.cli",
+        "bouquet.rings.bias",
+        "bouquet.rings.harvest",
+        "bouquet.rings.seeds",
+        "bouquet.rings.systems",
+        "bouquet.assess",
+        "bouquet.calc_rdkit",
+        "bouquet.calculator",
+        "bouquet.clash",
+        "bouquet.evaluation",
+        "bouquet.gradients",
+        "bouquet.io",
+        "bouquet.pipeline",
     ],
 )
 def test_module_imports_without_bo_stack(module):

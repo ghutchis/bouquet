@@ -139,7 +139,7 @@ def save_structure(out_dir: Path, atoms: Atoms, filename: str, comment: str = ""
         filename: Name of the file (e.g., "initial.xyz")
         comment: Optional comment for the XYZ file
     """
-    with (out_dir / filename).open("w") as fp:
+    with (out_dir / filename).open("w", encoding="utf-8") as fp:
         simple_write_xyz(fp, [atoms], comment=comment)
 
 
@@ -147,7 +147,7 @@ def start_xyz_trail(path: str | Path) -> Path:
     """Create (or truncate) an empty multi-frame XYZ file for :func:`append_xyz_frame`."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.open("w").close()
+    path.open("w", encoding="utf-8").close()
     return path
 
 
@@ -159,7 +159,7 @@ def append_xyz_frame(path: Path, atoms: Atoms, comment: str = "") -> None:
     timed-out/censored run still keeps the improvements it found before the kill.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as fp:
+    with path.open("a", encoding="utf-8") as fp:
         simple_write_xyz(fp, [atoms], comment=comment)
 
 
@@ -205,7 +205,7 @@ def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tup
         log_path = out_dir / "structures.csv"
         ens_path = out_dir / "ensemble.xyz"
 
-    with log_path.open("w", newline="") as fp:
+    with log_path.open("w", newline="", encoding="utf-8") as fp:
         writer = DictWriter(fp, STRUCTURE_LOG_FIELDNAMES)
         writer.writeheader()
     # The structure logger appends each evaluated geometry to ens_path; start it
@@ -230,18 +230,18 @@ def create_structure_logger(
     """
 
     def add_entry(coords, atoms: Atoms, energy: float) -> None:
-        with log_path.open("a", newline="") as fp:
+        with log_path.open("a", newline="", encoding="utf-8") as fp:
             writer = DictWriter(fp, STRUCTURE_LOG_FIELDNAMES)
             writer.writerow(
                 {
                     "time": datetime.now().timestamp(),
-                    "coords": coords.tolist(),
+                    "coords": [float(c) for c in coords],
                     "xyz": atoms_to_xyz_string(atoms),
                     "energy": energy,
                     "ediff": energy - start_energy,
                 }
             )
-        with ens_path.open("a") as fp:
+        with ens_path.open("a", encoding="utf-8") as fp:
             simple_write_xyz(fp, [atoms], comment=f"\t{energy}")
 
     return add_entry
@@ -307,7 +307,7 @@ def create_certificate_logger(log_path: Path, betas: tuple[float, ...]) -> Calla
     lb_cols = [certificate_lb_column(b) for b in betas]
     fieldnames = CERTIFICATE_BASE_FIELDNAMES + lb_cols + CERTIFICATE_DIAG_FIELDNAMES
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("w", newline="") as fp:
+    with log_path.open("w", newline="", encoding="utf-8") as fp:
         DictWriter(fp, fieldnames).writeheader()
 
     def add_cert(
@@ -331,7 +331,7 @@ def create_certificate_logger(log_path: Path, betas: tuple[float, ...]) -> Calla
             for col in CERTIFICATE_BASE_FIELDNAMES + CERTIFICATE_DIAG_FIELDNAMES
         }
         row.update(zip(lb_cols, cert.get("lb", [])))
-        with log_path.open("a", newline="") as fp:
+        with log_path.open("a", newline="", encoding="utf-8") as fp:
             DictWriter(fp, fieldnames).writerow(row)
 
     return add_cert
@@ -360,13 +360,13 @@ def save_ensemble(out_dir: Path, ensemble: list[tuple[Atoms, float, float]]) -> 
     e_min = min(e for _, e, _ in ensemble)
     rows = [(atoms, (energy - e_min) / KCAL_TO_EV, weight) for atoms, energy, weight in ensemble]
 
-    with (out_dir / "ensemble_final.xyz").open("w") as fp:
+    with (out_dir / "ensemble_final.xyz").open("w", encoding="utf-8") as fp:
         for atoms, rel_kcal, weight in rows:
             simple_write_xyz(
                 fp, [atoms], comment=f"E_rel={rel_kcal:.3f} kcal/mol  pop={weight:.3f}"
             )
 
-    with (out_dir / "ensemble.csv").open("w", newline="") as fp:
+    with (out_dir / "ensemble.csv").open("w", newline="", encoding="utf-8") as fp:
         writer = DictWriter(fp, ["index", "rel_energy_kcal", "weight"])
         writer.writeheader()
         for i, (_atoms, rel_kcal, weight) in enumerate(rows):

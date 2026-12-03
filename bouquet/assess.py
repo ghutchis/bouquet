@@ -74,7 +74,7 @@ def evaluate_energy(
         calc (Calculator): Calculator used to evaluate the potential energy of the (constrained) structure.
         relax_calc (Calculator): Calculator assigned to the Atoms for geometry optimization when relaxation is enabled.
         relax (bool): If True, relax non-dihedral degrees of freedom after fixing dihedrals; if False, return the energy of the constrained structure as-is.
-        steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight L-BFGS relaxation (`TIGHT_FMAX`, no step limit).
+        steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight L-BFGS relaxation (`TIGHT_FMAX`, capped at `TIGHT_MAX_STEPS`).
 
     Returns:
         Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying dihedral constraints and optional relaxation. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.

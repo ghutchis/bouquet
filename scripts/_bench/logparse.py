@@ -114,8 +114,11 @@ def parse_run_output(log_text: str) -> dict:
 # step" is a Bayesian-optimization step; the others are initial guesses. The
 # post-search "Performed final relaxation ..." lines are deliberately NOT matched,
 # so broken final-relaxation geometries never enter the trajectory.
+# "Evaluated energy in step i/n" is a BO step; every other "Evaluated <label> i/n"
+# line is an initial guess, whatever its label ("planned initial guess", "random
+# initial guess", "provided conformer", or older labels such as "prior-peak guess").
 _EVAL_RE = re.compile(
-    r"Evaluated (initial guess|peak guess|conformer|energy in step)"
+    r"Evaluated (energy in step|[^\d\n]+?)"
     r"\s+\d+\s*/\s*\d+\.\s+Energy-E0:\s+(-?\d+\.\d+)"
 )
 

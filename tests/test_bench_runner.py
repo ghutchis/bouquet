@@ -71,3 +71,25 @@ def test_budget_prediction_matches_the_cli_filtering():
     assert manifest.dihedral_count("CCCC") == 1
     assert manifest.dihedral_count("CCCC", drop_h_c3=False) == 3
     assert isinstance(manifest.predict_bo_budget("CCCC"), int)
+
+
+def test_trajectory_parser_reads_every_initial_guess_label():
+    from _bench.logparse import parse_trajectory
+
+    log = "\n".join(
+        [
+            "x - INFO - Evaluated planned initial guess   1/3. Energy-E0:    -0.100000",
+            "x - INFO - Evaluated prior-peak guess   2/3. Energy-E0:    -0.200000",
+            "x - INFO - Evaluated random initial guess   3/3. Energy-E0:     0.300000",
+            "x - INFO - Evaluated provided conformer   1/1. Energy-E0:    -0.400000",
+            "x - INFO - Evaluated energy in step   1/2. Energy-E0:    -0.500000",
+            "x - INFO - Performed final relaxation with dihedral constraints. E: 1. E-E0: -9.0",
+        ]
+    )
+    assert parse_trajectory(log) == [
+        ("init", -0.1),
+        ("init", -0.2),
+        ("init", 0.3),
+        ("init", -0.4),
+        ("bo", -0.5),
+    ]

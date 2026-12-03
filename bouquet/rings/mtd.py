@@ -162,7 +162,8 @@ def _run_walker(task: dict):
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
-    from bouquet.rings.bias import KCAL_TO_EV, RMSDBias
+    from bouquet.config import KCAL_TO_EV
+    from bouquet.rings.bias import RMSDBias
     from bouquet.structure import apply_charge_spin
 
     cfg: RingMTDConfig = task["cfg"]

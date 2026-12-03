@@ -168,7 +168,7 @@ class DihedralPriorModule(nn.Module):
         self,
         dim: int,
         univariate_assignments: dict[int, PriorTypeId],
-        bivariate_assignments: dict[tuple[int, int], PriorTypeId],
+        bivariate_assignments: dict[tuple[int, int], PriorTypeId | BivariateAssignment],
         univariate_priors: dict[PriorTypeId, dict],
         bivariate_priors: dict[PriorTypeId, dict],
         fallback_type: PriorTypeId = "sp3_sp3",

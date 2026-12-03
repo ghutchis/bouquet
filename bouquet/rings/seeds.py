@@ -109,7 +109,7 @@ def write_seeds(path, mol, systems, result, config, wall_seconds: float | None =
     d = seeds_to_dict(mol, systems, result, config, wall_seconds=wall_seconds)
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(d, indent=2))
+    out.write_text(json.dumps(d, indent=2), encoding="utf-8")
 
 
 @dataclass
@@ -171,7 +171,7 @@ def read_seeds(path) -> RingSeeds:
     """Load a ring-seed JSON; warns on a schema-version mismatch but still parses."""
     import logging
 
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     got = data.get("schema_version")
     if got != SCHEMA_VERSION:
         logging.getLogger(__name__).warning(

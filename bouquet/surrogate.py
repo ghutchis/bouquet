@@ -272,7 +272,7 @@ def resolve_gradient_window(
     understands -- whenever the budget is already wide enough to cover all n points, so
     low-d runs are untouched. When ``n >= matrix_cap`` the budget goes negative and
     ``window_min`` takes over; that is not a failure but the regime where the step
-    budget simply exceeds the cap (e.g. C(12) = 5215 > 4000), and no window can honour
+    budget simply exceeds the cap (e.g. 5215 calls > 4000 at d=12), and no window can honour
     it.
     """
     if window > 0:
@@ -462,7 +462,7 @@ def fit_gradient_gp(
     else:
         # Condition-only: load the frozen hypers and re-condition (no Adam).
         gp.load_state_dict(frozen_hypers, strict=True)
-        gp._condition()
+        gp.condition()
     return gp
 
 
@@ -750,7 +750,7 @@ def _compute_certificate(
         # 1e-12 variance clamp, same helpers); base_acqf supplies best_f/maximize and
         # must stay the UNWRAPPED log-EI (no PiBO term) so the rule sees unbiased EI.
         sigma = var_std.clamp_min(1e-12).sqrt()
-        log_ei = _plain_log_ei(mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize)
+        log_ei = _log_ei_over_sigma(mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize)
         # exp() recovers plain EI; scale standardized -> energy units by y_std.
         ei_energy = torch.exp(log_ei + sigma.log()) * y_std_s
 
@@ -836,9 +836,11 @@ def feasible_pool_seed(seed: int, stream: int) -> int:
     return seed + stream * _FEASIBLE_MAX_CHUNKS
 
 
-def _plain_log_ei(mean: torch.Tensor, sigma: torch.Tensor, best_f, maximize: bool) -> torch.Tensor:
-    """log EI from a posterior mean and standard deviation, exactly as BoTorch's
-    ``LogExpectedImprovement.forward`` computes it (without the ``log(sigma)`` term).
+def _log_ei_over_sigma(
+    mean: torch.Tensor, sigma: torch.Tensor, best_f, maximize: bool
+) -> torch.Tensor:
+    """``log(EI / sigma)`` from a posterior mean and standard deviation, exactly as
+    BoTorch's ``LogExpectedImprovement.forward`` computes it before adding ``log(sigma)``.
 
     BoTorch's private helpers (stable through 0.18) are used rather than the textbook
     ``u * Phi(u) + phi(u)``: that form cancels catastrophically for ``u << 0``, which is
@@ -853,8 +855,9 @@ def standardize_targets(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Turn relative energies (eV, lower is better) into GP targets.
 
-    Energies above 1 eV are compressed onto ``ENERGY_CLIP_OFFSET + log10(E)`` so a
-    few very high (clashed or failed) points cannot dominate the fit; the targets are
+    Each energy is capped at ``ENERGY_CLIP_OFFSET + log10(max(E, 1))`` -- with the
+    offset of 2 this only bites above E ~ 2.38 eV -- so a few very high (clashed or
+    failed) points cannot dominate the fit; the targets are
     then negated (BoTorch maximizes) and standardized like ``botorch.standardize``.
 
     Returns ``(targets, energy_cap, y_std, neg_mean)``: ``energy_cap`` marks where the

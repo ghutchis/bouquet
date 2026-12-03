@@ -87,7 +87,7 @@ class GradientEnhancedPeriodicGP(Model):
             grad_mask = torch.ones(n, dtype=torch.bool, device=train_X.device)
         self._grad_mask = grad_mask
         # Zero out excluded (possibly NaN) gradient rows so they can't poison the
-        # stack even though _keep drops them anyway.
+        # stack, even though the mask already drops them from the conditioning set.
         train_grad = torch.where(grad_mask.unsqueeze(-1), train_grad, 0.0)
         # Conditioning set, ordered [values of ALL points; gradients of the kept
         # points]. The old layout interleaved [y_i, g_i] per point and then indexed
@@ -139,7 +139,7 @@ class GradientEnhancedPeriodicGP(Model):
         self._L: torch.Tensor | None = None
         self._alpha: torch.Tensor | None = None
         if condition:
-            self._condition()
+            self.condition()
 
     # ---- hyperparameter accessors -------------------------------------------
     @property
@@ -196,7 +196,7 @@ class GradientEnhancedPeriodicGP(Model):
         return L, resid, alpha
 
     @torch.no_grad()
-    def _condition(self) -> None:
+    def condition(self) -> None:
         """Factorize the (kept) training covariance and cache L and alpha.
 
         The cache is a constant for prediction: no autograd graph is kept (the
@@ -214,7 +214,7 @@ class GradientEnhancedPeriodicGP(Model):
             nll = 0.5 * (resid * alpha).sum() + torch.log(torch.diagonal(L)).sum()
             nll.backward()
             opt.step()
-        self._condition()
+        self.condition()
         return self
 
     # ---- value posterior -----------------------------------------------------
@@ -238,7 +238,7 @@ class GradientEnhancedPeriodicGP(Model):
         if output_indices is not None:
             raise NotImplementedError("GradientEnhancedPeriodicGP has a single output.")
         if self._L is None or self._alpha is None:
-            self._condition()
+            self.condition()
         d = self._d
         # Acquisition optimizers may hand us inputs in a different dtype (e.g.
         # float32 bounds); compute in the training dtype to avoid mismatches.

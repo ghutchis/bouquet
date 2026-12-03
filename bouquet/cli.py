@@ -1,3 +1,8 @@
+"""The ``bouquet`` command line: parse the flags into a :class:`~bouquet.config.Configuration`,
+set up the output directory and logging, and hand off to :func:`bouquet.pipeline.run`."""
+
+from __future__ import annotations
+
 import secrets
 from argparse import SUPPRESS, ArgumentParser, BooleanOptionalAction
 from dataclasses import fields
@@ -84,7 +89,7 @@ def build_parser() -> ArgumentParser:
     )
     groups["input"].add_argument("--smiles", type=str, help="SMILES string of molecule to optimize")
     groups["input"].add_argument(
-        "--file", type=Path, help="File containing the structure to optimize"
+        "--file", type=_optional_path, help="File containing the structure to optimize"
     )
     groups["input"].add_argument(
         "--name", type=str, help="Output name (defaults to SMILES or input file name)"
@@ -99,7 +104,7 @@ def build_parser() -> ArgumentParser:
         "--conformer-file",
         type=_optional_path,
         help="File containing multiple conformers to use as initial guesses "
-        "(instead of random sampling). Overrides --init-steps.",
+        "(instead of the planned initial design). Overrides --init-steps.",
     )
     groups["input"].add_argument(
         "--max-conformers",
@@ -286,7 +291,7 @@ def build_parser() -> ArgumentParser:
     )
     groups["priors"].add_argument(
         "--bivariate-priors",
-        type=Path,
+        type=_optional_path,
         default=None,
         help="Path to a JSON file of correlated (2D) dihedral priors. Each entry "
         "carries a SMARTS pattern, a topology, and a bivariate von Mises mixture; "
@@ -353,15 +358,15 @@ def build_parser() -> ArgumentParser:
         choices=ENSEMBLE_EXPLORE_MODES,
         hidden=True,
     )
-    run_option("--certificate-log", dest="cert_log_path", type=Path, hidden=True)
+    run_option("--certificate-log", dest="cert_log_path", type=_optional_path, hidden=True)
     run_option(
         "--certificate-betas",
         dest="cert_betas",
         type=parse_certificate_betas,
         hidden=True,
     )
-    run_option("--geometry-log", dest="geom_log_path", type=Path, hidden=True)
-    run_option("--structure-log", dest="structure_log_path", type=Path, hidden=True)
+    run_option("--geometry-log", dest="geom_log_path", type=_optional_path, hidden=True)
+    run_option("--structure-log", dest="structure_log_path", type=_optional_path, hidden=True)
     run_option("--acq-num-restarts", dest="acq_num_restarts", type=int, hidden=True)
     run_option("--acq-raw-samples", dest="acq_raw_samples", type=int, hidden=True)
     run_option(

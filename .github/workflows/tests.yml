@@ -37,5 +37,10 @@ jobs:
           # Only main writes the cache; PRs restore it read-only.
           cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
+      - name: Lint
+        run: |
+          pixi exec --spec ruff ruff check .
+          pixi exec --spec ruff ruff format --check .
+
       - name: Run tests
         run: pixi run pytest -ra

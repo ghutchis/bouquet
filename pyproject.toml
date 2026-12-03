@@ -49,7 +49,7 @@ all = ["torchani","aimnet[ase]","irmsd>=0.1.1"]
 test = ["pytest>=9.0", "pytest-cov>=7.0"]
 # Rotation/permutation-invariant RMSD for ensemble dedup. Optional because it
 # only ships wheels for some platforms (macOS 15+ arm64, manylinux x86_64; no
-# Windows). solver.py falls back to a Kabsch RMSD when it is not installed.
+# Windows). bouquet.geometry falls back to a Kabsch RMSD when it is not installed.
 irmsd = ["irmsd>=0.1.1"]
 
 [project.urls]
@@ -148,9 +148,9 @@ ignore = [
     "B905",  # zip(strict=...): adding strict=True changes runtime behaviour
     "E741",  # ambiguous names (l, I, O) are conventional in the numerics here
 ]
-# Never auto-delete "unused" imports: several modules re-export names (e.g.
-# bouquet.solver after the solver_ensemble/solver_moves/surrogate split) that other
-# modules import or tests patch. Mark intentional re-exports with `name as name`.
+# Never auto-delete "unused" imports: some modules re-export names (e.g. the
+# deprecated bouquet.setup shim, bouquet.priors) that other code imports or tests
+# patch. Mark intentional re-exports with `name as name`.
 unfixable = ["F401"]
 
 [tool.ruff.lint.per-file-ignores]

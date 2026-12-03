@@ -226,12 +226,8 @@ def _collective_result(
     and it matters more here: a collective move relaxes without dihedral constraints,
     so it has far more freedom to collapse.
     """
-    if is_failed(energy):
-        # Failed relaxation: reset the calculators (the guard does so on the
-        # sentinel) and fall back to BO without committing the failed geometry.
-        species_guard(state, atoms, RELAX_FAILURE_ENERGY_EV, calc, relax_calc)
-        return None
-    if species_guard(state, atoms, energy, calc, relax_calc):
+    # The guard also resets the calculators after a failed relaxation.
+    if species_guard(state, atoms, energy, calc, relax_calc) or is_failed(energy):
         return None
     new_coords = dihedral_angles(atoms, dihedrals)
     return new_coords, atoms, energy
@@ -378,10 +374,9 @@ def category_move(
     rejected move informs the reduced GP. Returns ``None`` to fall back to a standard step
     (no groups, or a move that broke bonds under --retain-bonds).
 
-    NOTE (prototype): the reduced coordinates use period 360 for every category. Aromatic
-    categories are physically 180-periodic (theta == theta+180), so their search domain is
-    2x larger than necessary -- correct, just not maximally efficient. Per-category period
-    is the obvious next refinement.
+    The reduced coordinates use period 360 for every category. Aromatic categories are
+    physically 180-periodic (theta == theta+180), so their search domain is twice as
+    large as necessary: correct, though not maximally efficient.
     """
     groups = state.category.groups
     if not groups:

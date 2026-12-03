@@ -106,7 +106,8 @@ HIGH_D_DIHEDRAL_THRESHOLD = 12
 # bins gain ~0.6 eV while the 14-20 bin is ~0.09 (near the 0.11 eV seed noise floor). The
 # CONTROL (d>=20 & max_spec<=4, large-but-irregular) has median gain -0.11: cat mildly
 # HURTS with no repeat to exploit. So max_spec>4 is the necessary gate; d>14 is inclusive
-# (bump toward 20 for wins clearly above noise). Needs a prior_module for the categories.
+# (bump toward 20 for wins clearly above noise). The categories come from the torsion
+# library's SMARTS, not from the fitted priors.
 CAT_D_THRESHOLD = 14  # auto-enable only when n_dihedrals > this
 CAT_MAXSPEC_THRESHOLD = 4  # ...AND the largest tied category > this (real repeat)
 
@@ -179,7 +180,8 @@ ACQ_RAW_SAMPLES = 24
 #
 # W_min is a floor for the regime where the cap cannot be honoured at all: once
 # n >= N_max the budget goes negative, which happens whenever the step budget exceeds
-# N_max (e.g. C(12)=5215). The d=12 run found w50 indistinguishable from w500, so a
+# N_max (the stop-rule benchmark ran 5215 calls at d=12). There a window of 50 was
+# indistinguishable from 500, so a
 # floor of 50 is not a compromise there -- but it IS extrapolation above d=12.
 GRADIENT_MATRIX_CAP = 4000
 GRADIENT_WINDOW_MIN = 50
@@ -517,8 +519,8 @@ class RunOptions:
         _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")
         self.cert_betas = tuple(self.cert_betas)
         # Validated here so a bad value fails at configuration time rather than deep
-        # in the search (e.g. a gradient window <= 0 would silently keep everything,
-        # and an unknown kick direction would silently fall back to PCA).
+        # in the search (e.g. a negative gradient window would silently keep every
+        # gradient, and an unknown kick direction would silently fall back to PCA).
         check_choice("gradient_keep", self.gradient_keep, GRADIENT_KEEP_MODES)
         check_choice("lowmode_kick_dir", self.lowmode_kick_dir, LOWMODE_KICK_DIRS)
         check_choice("ensemble_explore_mode", self.ensemble_explore_mode, ENSEMBLE_EXPLORE_MODES)
@@ -545,6 +547,19 @@ class RunOptions:
         _check_min("gc_every", self.gc_every, 0, note="0 = off, None = auto", allow_none=True)
         _check_min("gc_warmup", self.gc_warmup, 0)
         _check_min("ring_grafts", self.ring_grafts, 0, note="0 = off")
+        _check_min("lowmode_modes", self.lowmode_modes, 1)
+        _check_min("lowmode_warmup", self.lowmode_warmup, 0)
+        _check_min("category_warmup", self.category_warmup, 0)
+        _check_min("category_min_moves", self.category_min_moves, 1)
+        _check_min(
+            "grad_refit_dense_until", self.grad_refit_dense_until, 0, note="0 = refit every step"
+        )
+        _check_min("initial_prior_exponent", self.initial_prior_exponent, 0, note="0 = no prior")
+        _check_min("prior_exponent_decay", self.prior_exponent_decay, 0)
+        if self.ensemble_diversity > 1:
+            raise ValueError(f"ensemble_diversity must be <= 1, got {self.ensemble_diversity!r}.")
+        if self.lowmode_kick_deg <= 0:
+            raise ValueError(f"lowmode_kick_deg must be positive, got {self.lowmode_kick_deg!r}.")
         if self.clash_threshold <= 0:
             raise ValueError(f"clash_threshold must be positive, got {self.clash_threshold!r}.")
 
@@ -691,6 +706,15 @@ class Configuration:
         check_choice("max_conformer_rule", self.max_conformer_rule, RING_SEED_SELECT_RULES)
         _check_min("num_steps", self.num_steps, 0)
         _check_min("multiplicity", self.multiplicity, 1, note="None = auto", allow_none=True)
+        _check_min("init_steps", self.init_steps, 0, note="None = auto", allow_none=True)
+        _check_min("init_grid_budget", self.init_grid_budget, 1)
+        _check_min("init_conformer_cap", self.init_conformer_cap, 1)
+        _check_min("max_conformers", self.max_conformers, 0, note="0 = all")
+        _check_min("num_threads", self.num_threads, 1)
+        if not 0.0 <= self.prior_background_weight < 1.0:
+            raise ValueError(
+                f"prior_background_weight must be in [0, 1), got {self.prior_background_weight!r}."
+            )
         _coerce_paths(
             self, "input_file", "conformer_file", "out_dir", "priors_file", "bivariate_priors_file"
         )

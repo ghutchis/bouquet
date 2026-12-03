@@ -55,10 +55,10 @@ def count_flexible_ring_atoms(mol: Chem.Mol) -> int:
 class DihedralInfo:
     """Describes a dihedral angle within a molecule."""
 
-    chain: tuple[int, int, int, int] = None
+    chain: tuple[int, int, int, int] | None = None
     """Atoms that form the dihedral. ASE rotates the last atom when setting a dihedral angle"""
-    group: set[int] = None
-    """List of atoms that should rotate along with this dihedral"""
+    group: set[int] | None = None
+    """Atoms that rotate along with this dihedral"""
     symmetry_order: int = 1
     """Exact local rotational symmetry order m (period = 360 / m degrees).
 

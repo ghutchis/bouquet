@@ -462,9 +462,12 @@ def plan_initial_points(
             systematic grid this truncates to the ``max_points`` highest-weight
             mode combinations (leaving budget for later refinement); for sampling
             it caps the number of draws.
+        symmetry_orders: Per-dihedral rotational symmetry orders; guesses are
+            wrapped to each dihedral's period ``360 / m``.
 
     Returns:
-        Array of shape ``(n_points, n_dihedrals)`` in degrees [0, 360).
+        Array of shape ``(n_points, n_dihedrals)`` in degrees, each in
+        ``[0, 360 / m)``.
     """
     axes, uniform_dims = prior_module.peak_modes()
     start_coords = np.asarray(start_coords, dtype=float)
@@ -633,8 +636,8 @@ def _evaluate_initial_guesses(
 ) -> None:
     """Evaluate initial guesses and update state in-place.
 
-    Precedence: provided conformers, then prior-peak guesses
-    (``initial_dihedrals``), then random Gaussian guesses around the start.
+    Precedence: provided conformers, then planned guesses (ETKDG clusters or prior peaks,
+    ``initial_dihedrals``), then random Gaussian guesses around the start.
 
     Args:
         state: Optimization state to update
@@ -655,10 +658,11 @@ def _evaluate_initial_guesses(
     periods_deg = dihedral_periods(dihedrals)
     if initial_conformers is not None:
         guesses = [dihedral_angles(conformer, dihedrals) for conformer in initial_conformers]
-        label = "provided conformer"
+        label, plural = "provided conformer", "provided conformers"
     elif initial_dihedrals is not None:
         guesses = [np.asarray(g, dtype=float) % periods_deg for g in initial_dihedrals]
-        label = "prior-peak guess"
+        # Planned by ETKDG clustering or from the prior peaks (see pipeline).
+        label, plural = "planned initial guess", "planned initial guesses"
     else:
         rng = np.random.default_rng(seed)
         guess_std = np.minimum(INITIAL_GUESS_STD, periods_deg / 2.0)
@@ -666,7 +670,7 @@ def _evaluate_initial_guesses(
             rng.normal(state.start_coords, guess_std, size=(init_steps, len(dihedrals)))
             % periods_deg
         )
-        label = "random initial guess"
+        label, plural = "random initial guess", "random initial guesses"
 
     # Screen the initial guesses through the same feasibility region as the BO
     # candidates. This is not a nicety: the random init design is drawn blind, so
@@ -691,7 +695,7 @@ def _evaluate_initial_guesses(
 
     state.init_steps = len(guesses)
     state.reserve(len(guesses))  # size the buffers once for this phase's appends
-    logger.info(f"Evaluating {state.init_steps} initial guesses ({label}s)")
+    logger.info(f"Evaluating {state.init_steps} initial guesses ({plural})")
     for i, guess in enumerate(guesses):
         energy, cur_atoms, gradient = evaluate_point(
             state, guess, dihedrals, calc, relax_calc, relax
@@ -811,8 +815,9 @@ def _run_optimization_loop(
 
         # Collective moves: with some probability (past a warmup) this step is replaced
         # by a committed move + UNCONSTRAINED relax that combines selection and
-        # evaluation, so it short-circuits the standard step. Two flavors, checked in
-        # order and mutually exclusive per step:
+        # evaluation, so it short-circuits the standard step. Two flavors, tried in
+        # order; at most one is committed per step (a rejected category move still lets
+        # the low-mode move roll):
         #   category move -- tie same-SMARTS-category dihedrals (a chemistry-defined
         #                    embedding, available from step 0); takes precedence.
         #   low-mode move -- kick along a data-derived PCA soft mode.
@@ -1322,8 +1327,8 @@ def run_optimization(
         out_dir: Output path for logging information
         relax: Whether to relax non-dihedral degrees of freedom each step
         seed: Random seed to use for initial sampling
-        initial_conformers: Optional list of conformer structures to use as initial guesses
-                           instead of random sampling
+        initial_conformers: Optional list of conformer structures whose torsions are
+                           used as the initial guesses (overriding initial_dihedrals)
         initial_dihedrals: Optional array of dihedral guesses (degrees) to use as
                            initial points (e.g. from plan_initial_points). Used
                            when no conformers are provided; falls back to random.
@@ -1339,6 +1344,10 @@ def run_optimization(
         return_ensemble: If True, also select and tightly optimize a Boltzmann
             ensemble of low-energy conformers and return it alongside the best
             structure.
+        ensemble_seed_geometries: Full structures (e.g. every scored ETKDG embedding)
+            whose ring puckers may enter the ensemble; used with ``return_ensemble``.
+        mol: RDKit molecule matching ``atoms``; enables the clash constraint, graph
+            crossover and ring grafting (each is skipped without it).
         opts: Search/surrogate/benchmark tuning knobs (see :class:`RunOptions`).
             ``None`` uses the defaults. The gradient-enhanced surrogate
             (``opts.use_gradients``) needs ``calc`` and ``relax_calc`` to be the
@@ -1444,6 +1453,9 @@ def _run_zero_dihedral_optimization(
         try:
             energy = calc.get_potential_energy(best_atoms)
         except Exception:
+            # A thrown evaluation can leave xtb's restart wavefunction broken, and
+            # the ensemble seeds below reuse this calculator (see reset_calculators).
+            reset_calculators(calc)
             energy = RELAX_FAILURE_ENERGY_EV
     logger.info(f"Energy (no rotatable dihedrals): {energy}")
     start_energy = energy
@@ -1480,7 +1492,7 @@ def _run_zero_dihedral_optimization(
         if relax:
             save_structure(out_dir, best_atoms, "relaxed.xyz")
         save_structure(out_dir, best_atoms, "current_best.xyz")
-    # Benchmark geometry trail (no-op unless --geom-log is set): one 'final'
+    # Benchmark geometry trail (no-op unless --geometry-log is set): one 'final'
     # frame, matching _log_improvement_geometry(state, best_atoms, "final").
     if opts.geom_log_path is not None:
         append_xyz_frame(
