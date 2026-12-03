@@ -27,11 +27,10 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
-from stop_benchmark import ceiling, dihedral_count  # noqa: E402
+from _bench import cli, runner
+from _bench.units import EV_TO_KCAL as KCAL
+from stop_benchmark import ceiling, dihedral_count
 
-KCAL = 23.060541945
 BASELINE = "base"
 
 # Arms: the 64/64 full-gradient baseline, the acquisition-effort diagonal, and the
@@ -109,7 +108,7 @@ CONFIGS = {
 
 
 def run(args):
-    sc.require_single_surface(args.energy, args.optimizer)
+    runner.require_single_surface(args.energy, args.optimizer)
     args.certificate = True  # need the per-step t_acq/t_eval timers
     args.geometry = True
     d_cache: dict = {}
@@ -147,7 +146,7 @@ def run(args):
         raise SystemExit(f"Unknown arm(s) {unknown}; choose from {list(CONFIGS)}.")
     configs = {k: CONFIGS[k] for k in requested}
     print(f"acq_sweep arms: {list(configs)}")
-    sc.run_sweep(args, configs, num_steps_fn=num_steps_fn, mol_skip_fn=mol_skip_fn)
+    runner.run_sweep(args, configs, num_steps_fn=num_steps_fn, mol_skip_fn=mol_skip_fn)
 
 
 def _per_trial(args):
@@ -309,7 +308,7 @@ def main():
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the acquisition arm sweep")
-    sc.add_run_args(r, list(CONFIGS))  # provides --input (the manifest .smi), --output, etc.
+    cli.add_run_args(r, list(CONFIGS))  # provides --input (the manifest .smi), --output, etc.
     r.add_argument(
         "--arms", default=None, help=f"comma-subset of arms (default all: {','.join(CONFIGS)})"
     )

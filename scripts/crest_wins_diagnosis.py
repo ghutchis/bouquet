@@ -68,23 +68,20 @@ from __future__ import annotations
 
 import argparse
 import glob
-import json
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+
+# Reuse reference.py's GFN2 relaxation, CREST-cell and trail readers verbatim.
+import reference as ref  # _gfnff_calc, _optimize, _read_refined_xyz, _read_trail
+from _bench.refset import ReferenceSet
+from _bench.units import EV_TO_KCAL as KCAL
 from ase import Atoms
 
-# scripts/ is importable as a flat dir when run from the repo root (reference.py sits
-# beside this file); reuse its GFN2 relaxation + CREST-cell + trail readers verbatim.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import reference as ref  # noqa: E402  (_gfnff_calc, _optimize, _read_refined_xyz, _read_trail, KCAL)
-
-from bouquet.geometry import HAVE_IRMSD  # noqa: E402
-from bouquet.geometry import rmsd as full_irmsd  # noqa: E402  (iRMSD, Kabsch fallback)
-
-KCAL = ref.KCAL
+from bouquet.geometry import HAVE_IRMSD
+from bouquet.geometry import rmsd as full_irmsd  # iRMSD, Kabsch fallback
 
 
 # --------------------------------------------------------------------------- #
@@ -611,10 +608,9 @@ def main() -> None:
     # Select CREST-wins molecules from the reference JSONs.
     tasks = []
     skipped_no_crest = skipped_bo_wins = skipped_incomplete = 0
-    for jf in sorted(glob.glob(str(args.reference_dir / "*.json"))):
-        o = json.loads(Path(jf).read_text())
+    for o in ReferenceSet.load(args.reference_dir).records:
         mid = o.get("mol_id")
-        if not o.get("ok") or mid is None:
+        if mid is None:
             continue
         if want and mid not in want:
             continue

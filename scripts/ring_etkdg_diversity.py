@@ -43,11 +43,9 @@ os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 import argparse  # noqa: E402
 import csv  # noqa: E402
 import itertools  # noqa: E402
-import sys  # noqa: E402
 from concurrent.futures import ProcessPoolExecutor  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crest_wins_diagnosis as C  # noqa: E402
 
 

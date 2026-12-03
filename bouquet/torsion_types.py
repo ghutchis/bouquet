@@ -50,9 +50,8 @@ class BivariateTopology(Enum):
 
 
 # Mapping from topology to (min_atoms, dihedral1_indices, dihedral2_indices).
-# These mirror the PAIRS table in the torsion-library generator
-# (~/torsions/rdtorsion2d-parallel.py) that the fitted priors are measured with,
-# so the atom ordering here must not be "tidied".
+# These mirror the PAIRS table of the torsion-library generator that the fitted
+# priors are measured with, so the atom ordering here must not be "tidied".
 TOPOLOGY_DEFINITIONS: dict[BivariateTopology, tuple[int, tuple[int, ...], tuple[int, ...]]] = {
     BivariateTopology.ADJACENT: (5, (0, 1, 2, 3), (1, 2, 3, 4)),
     BivariateTopology.SKIP_ONE: (6, (0, 1, 2, 3), (2, 3, 4, 5)),
@@ -114,6 +113,7 @@ class BivariateSMARTS:
     - ADJACENT (default): 5 atoms, dihedrals 0-1-2-3 and 1-2-3-4
     - SKIP_ONE: 6 atoms, dihedrals 0-1-2-3 and 2-3-4-5
     - W_SHAPE: 6 atoms, dihedrals 0-1-2-3 and 3-2-4-5 (branched)
+    - Y_SHAPE: 6 atoms, dihedrals 0-1-2-3 and 4-3-2-5 (adjacent bonds off a branch point)
     """
 
     smarts: str
@@ -301,7 +301,7 @@ class DihedralPriorMatcher:
         self,
         mol: Chem.Mol,
         dihedrals: list[tuple[int, int, int, int]],
-    ) -> tuple[dict[int, PriorTypeId], dict[tuple[int, int], PriorTypeId]]:
+    ) -> tuple[dict[int, PriorTypeId], dict[tuple[int, int], BivariateAssignment]]:
         """
         Assign both univariate and bivariate types.
 

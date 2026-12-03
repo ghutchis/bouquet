@@ -40,6 +40,25 @@ class GuardStats:
     bond_breaks: int = 0  # --retain-bonds: relaxation broke a bond
     collective_clash_rejects: int = 0  # collective moves screened out before evaluation
 
+    def summary(self) -> list[str]:
+        """One log line per guard that rejected anything."""
+        lines = []
+        if self.bond_forms:
+            lines.append(
+                f"Species guard: rejected {self.bond_forms} evaluation(s) whose "
+                f"relaxation formed a new bond (collapsed geometry)."
+            )
+        if self.bond_breaks:
+            lines.append(
+                f"--retain-bonds: rejected {self.bond_breaks} evaluation(s) that broke a bond."
+            )
+        if self.collective_clash_rejects:
+            lines.append(
+                f"Clash constraint: rejected {self.collective_clash_rejects} collective "
+                f"move(s) before evaluation."
+            )
+        return lines
+
 
 def species_guard(
     state: OptimizationState,

@@ -47,7 +47,7 @@ for hours and hits the per-trial --timeout, wasting compute. Two defenses:
     arms whose gradient-GP phase would exceed the threshold; gradhybrid's capped
     phase stays in). Both avoid grinding large molecules to a timeout.
 
-Three phases (shared machinery lives in sweep_common.py):
+Three phases (shared machinery lives in scripts/_bench):
 
   # 1. Run the sweep (writes a summary CSV + a per-evaluation trajectory CSV).
   #    --skip-grad-above-steps keeps the full-grad arm from timing out on big mols:
@@ -62,12 +62,8 @@ Three phases (shared machinery lives in sweep_common.py):
 """
 
 import argparse
-import sys
-from pathlib import Path
 
-# Shared sweep machinery (same directory).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import cli, runner
 
 CONFIG_NAMES = ["nograd", "grad", "gradhybrid", "gradfreeze", "gradcadence"]
 BASELINE_LABEL = "nograd"
@@ -105,14 +101,9 @@ def build_configurations(switch_step: int, dense_until: int, cadence_stride: int
 
 
 def run(args: argparse.Namespace) -> None:
-    """Default and validate the single-surface requirement, then sweep.
-
-    The gradient arms need energy == optimizer under ``--relax`` (sweep_common always
-    relaxes); both default to ``gfnff`` (see add_run_args), so refuse a mismatched
-    pair rather than letting every gradient trial crash.
-    """
-    sc.require_single_surface(args.energy, args.optimizer)
-    sc.run_sweep(
+    """Sweep the gradient arms. They need energy == optimizer under ``--relax`` (the
+    sweep runner always relaxes), which run_sweep_cli checks first (single_surface)."""
+    runner.run_sweep(
         args,
         build_configurations(
             args.grad_switch_step,
@@ -122,14 +113,7 @@ def run(args: argparse.Namespace) -> None:
     )
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run the sweep")
-    sc.add_run_args(r, CONFIG_NAMES)
+def _configure_run(r) -> None:
     r.add_argument(
         "--grad-switch-step",
         type=int,
@@ -154,19 +138,14 @@ def main() -> None:
         "hyperparameters every N post-dense steps (default 10). "
         "'gradfreeze' never refreshes.",
     )
-    r.set_defaults(func=run)
-
-    a = sub.add_parser("analyze", help="Summarize a sweep CSV")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
-
-    t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
-
-    args = p.parse_args()
-    args.func(args)
 
 
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        CONFIG_NAMES,
+        BASELINE_LABEL,
+        description=__doc__,
+        configure_run=_configure_run,
+        run=run,
+        single_surface=True,
+    )

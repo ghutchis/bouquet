@@ -74,7 +74,7 @@ def evaluate_energy(
         calc (Calculator): Calculator used to evaluate the potential energy of the (constrained) structure.
         relax_calc (Calculator): Calculator assigned to the Atoms for geometry optimization when relaxation is enabled.
         relax (bool): If True, relax non-dihedral degrees of freedom after fixing dihedrals; if False, return the energy of the constrained structure as-is.
-        steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight L-BFGS relaxation (`TIGHT_FMAX`, no step limit).
+        steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight L-BFGS relaxation (`TIGHT_FMAX`, capped at `TIGHT_MAX_STEPS`).
 
     Returns:
         Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying dihedral constraints and optional relaxation. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
@@ -82,11 +82,10 @@ def evaluate_energy(
     # Make a copy of the input
     atoms = atoms.copy()
 
-    # Set the dihedral angles to desired settings. TorsionGeometry applies exactly
-    # the sequential set_dihedral loop this used to run inline (verified against
-    # ASE to ~1e-13 A in tests/test_clash.py) but vectorized, and it is the same
-    # code the acquisition optimizer screens candidates with -- so the geometry a
-    # candidate is accepted on is the geometry that gets evaluated, by
+    # Set the dihedral angles. TorsionGeometry is a vectorized equivalent of a
+    # sequential ASE set_dihedral loop (agreeing to ~1e-13 A, see tests/test_clash.py),
+    # and it is the same code the acquisition optimizer screens candidates with -- so
+    # the geometry a candidate is accepted on is the geometry that gets evaluated, by
     # construction rather than by coincidence.
     dihedral_constraints = [(a, di.chain) for a, di in zip(angles, dihedrals)]
     try:
@@ -263,8 +262,8 @@ def reset_calculators(*calcs: Calculator) -> None:
     it back as the SCF restart guess. That is a speed win on a smooth trajectory
     and a catastrophe after a collapsed geometry: the SCF settles into a spurious
     solution and every *subsequent* evaluation inherits it, returning energies
-    ~100 eV below the start for geometries that are perfectly intact. Measured on
-    m216_d09, one clashed initial guess made the next four guesses report -102.8,
+    ~100 eV below the start for geometries that are perfectly intact. On one d=9
+    molecule, a single clashed initial guess made the next four guesses report -102.8,
     -102.2, -72.7 and -105.8 eV; after a reset the same four give -0.5, +0.2,
     +3.4 and +2.0 eV.
 

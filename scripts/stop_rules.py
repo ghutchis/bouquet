@@ -33,17 +33,20 @@ Usage:
 import argparse
 import json
 import math
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+# Import this checkout's bouquet, not whichever one the environment installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from bouquet.config import auto_total_budget  # noqa: E402
+from _bench.refset import ReferenceSet
+from _bench.runner import trial_path
+from _bench.units import EV_TO_KCAL as KCAL
 
-KCAL = 23.060541945  # eV -> kcal/mol
+from bouquet.config import auto_total_budget
+
 RHOS = (0.90, 0.95, 0.99)
 
 
@@ -64,82 +67,6 @@ def load_cert(path: Path) -> pd.DataFrame:
     if "censored" not in df.columns:
         df["censored"] = 0
     return df.sort_values(["name", "seed", "n_calls"]).reset_index(drop=True)
-
-
-def load_reference(path: Path) -> dict:
-    """Map mol_id -> E* (kcal/mol) from reference.py output (a reference_summary.csv
-    or a directory of <mol_id>.json). E_star is stored relative-eV; convert to the
-    kcal/mol scale used here. This is the non-circular reference -- prefer it over
-    the within-data pool min, which makes reliability trivially 1.0."""
-    path = Path(path)
-    out = {}
-    if path.is_dir():
-        import json
-
-        for f in path.glob("*.json"):
-            o = json.loads(f.read_text())
-            if o.get("ok") and o.get("E_star") is not None:
-                out[o["mol_id"]] = o["E_star"] * KCAL
-    else:
-        ref = pd.read_csv(path)
-        for _, r in ref.iterrows():
-            if pd.notna(r.get("E_star")):
-                out[r["mol_id"]] = float(r["E_star"]) * KCAL
-    return out
-
-
-def crest_coverage(path: Path) -> tuple[int, int]:
-    """(# molecules whose reference E* is CREST-backed, # total references) from
-    reference.py output. Surfaces partial-CREST coverage -- with the CREST fill still
-    running on the high-d tail (d18-20), the reference E* there falls back to the
-    orthogonal/BO pool, which is weaker; this makes that gap visible at a glance.
-    Returns (0, n) for a pre-CREST reference (no E_star_crest column/field)."""
-    path = Path(path)
-    n_total = n_crest = 0
-    if path.is_dir():
-        import json
-
-        for f in path.glob("*.json"):
-            o = json.loads(f.read_text())
-            if o.get("ok") and o.get("E_star") is not None:
-                n_total += 1
-                n_crest += int(o.get("E_star_crest") is not None)
-    else:
-        ref = pd.read_csv(path)
-        has_col = "E_star_crest" in ref.columns
-        for _, r in ref.iterrows():
-            if pd.notna(r.get("E_star")):
-                n_total += 1
-                n_crest += int(has_col and pd.notna(r.get("E_star_crest")))
-    return n_crest, n_total
-
-
-def load_reference_abs(path: Path) -> dict:
-    """Map mol_id -> E* in ABSOLUTE eV (E_star + E_start_eV) from reference.py output.
-
-    The energy criterion compares bouquet's found minima to E*. Both the reference E*
-    and (with --reopt) the re-optimized trajectory geometries are UNCONSTRAINED minima,
-    but the cert's ``e_best`` is the CONSTRAINED search energy -- ~1 kcal/mol higher --
-    so the naive ``e_best - E* <= eps`` undercounts basin hits ~2x. --reopt re-optimizes
-    the trajectory geometries and compares on the absolute scale, where the per-molecule
-    e_e0 anchor cancels; this returns that absolute E* (E_star is stored relative-eV,
-    E_start_eV is the anchor, so their sum is the absolute minimum energy in eV)."""
-    path = Path(path)
-    out = {}
-    if path.is_dir():
-        import json
-
-        for f in path.glob("*.json"):
-            o = json.loads(f.read_text())
-            if o.get("ok") and o.get("E_star") is not None and o.get("E_start_eV") is not None:
-                out[o["mol_id"]] = float(o["E_star"]) + float(o["E_start_eV"])
-    else:
-        ref = pd.read_csv(path)
-        if "E_start_eV" in ref.columns:
-            for _, r in ref.iterrows():
-                if pd.notna(r.get("E_star")) and pd.notna(r.get("E_start_eV")):
-                    out[r["mol_id"]] = float(r["E_star"]) + float(r["E_start_eV"])
-    return out
 
 
 def _reopt_curve_worker(task: dict):
@@ -191,7 +118,7 @@ def _reopt_curves_for(df: pd.DataFrame, args) -> pd.DataFrame:
     from concurrent.futures import ProcessPoolExecutor
 
     man = pd.read_csv(args.manifest).set_index("mol_id")
-    ref_abs = load_reference_abs(args.reference)
+    ref_abs = ReferenceSet.load(args.reference).e_star_abs_ev()
     tasks = []
     for (name, seed), _g in df.groupby(["name", "seed"]):
         if name not in man.index or name not in ref_abs:
@@ -255,8 +182,8 @@ def build_events_reopt(df: pd.DataFrame, args) -> pd.DataFrame:
     the cache and DROPS any trial missing from it (fast, for a frozen cache)."""
 
     # All three inputs are consumed below (reference even on the cache path, via
-    # load_reference_abs), so validate up front for a clear message rather than a
-    # raw crash inside load_reference_abs / _trail_full.
+    # ReferenceSet.e_star_abs_ev), so validate up front for a clear message rather than a
+    # raw crash inside ReferenceSet / _trail_full.
     missing_opts = [
         opt
         for opt, val in (
@@ -311,7 +238,7 @@ def build_events_reopt(df: pd.DataFrame, args) -> pd.DataFrame:
             curves.to_csv(out_cache, index=False)
             print(f"wrote reopt curves -> {out_cache}")
 
-    ref_abs = load_reference_abs(args.reference)
+    ref_abs = ReferenceSet.load(args.reference).e_star_abs_ev()
     eps_eV = args.eps / KCAL
     # censoring horizon per trial = last logged cert call
     horizon = df.groupby(["name", "seed"])["n_calls"].last()
@@ -810,43 +737,10 @@ def cmd_calibrate(df, args, out: Path):
 # ---------------------------------------------------------------------------
 
 
-def _load_ref_min(ref_dir: Path, mol_id: str):
-    """The reference global-minimum geometry (frame 0 of <mol_id>.xyz, written by
-    reference.py sorted by energy ascending), or None if absent."""
-    from ase.io import read
-
-    f = ref_dir / f"{mol_id}.xyz"
-    if not f.exists():
-        return None
-    try:
-        return read(f, index="0")
-    except Exception:
-        return None
-
-
-def _safe_filename(name: str) -> str:
-    """Sanitize a molecule name to a filename component -- must match the form
-    sweep_common._safe_filename uses at write time, else the trail file isn't found."""
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("_") or "mol"
-
-
 def _trail_frames(geom_dir: Path, config: str, mol_id: str, seed):
     """Geometry-trail frames for one trial as (n_calls, atoms), in n_calls order.
     Frames are the best-so-far improvements + final relaxed best (init_best too)."""
-    from ase.io import read
-
-    f = geom_dir / f"{config}_{_safe_filename(mol_id)}_seed{seed}.xyz"
-    if not f.exists():
-        return []
-    frames = read(f, index=":")
-    ncalls = []
-    for ln in open(f):
-        if "kind=" in ln:
-            kv = dict(t.split("=", 1) for t in ln.split() if "=" in t)
-            ncalls.append(int(kv.get("n_calls", "0")))
-    out = list(zip(ncalls, frames))
-    out.sort(key=lambda x: x[0])
-    return out
+    return [(n, a) for n, _e, a in _trail_full(geom_dir, config, mol_id, seed)]
 
 
 def cmd_rmsd(df, args, out: Path):
@@ -862,11 +756,12 @@ def cmd_rmsd(df, args, out: Path):
     ref_dir = Path(args.reference)
     if not ref_dir.is_dir():
         sys.exit("--reference must be the reference DIR (with <mol_id>.xyz) for rmsd")
+    refs = ReferenceSet.load(ref_dir)
     df = add_estar(df, getattr(args, "ref_map", None))
     thr = args.rmsd_identity
     rows = []
     for (name, seed), g in df.groupby(["name", "seed"]):
-        gmin = _load_ref_min(ref_dir, name)
+        gmin = refs.min_geometry(name)
         frames = _trail_frames(Path(args.geom_dir), g["config"].iloc[0], name, seed)
         if gmin is None or not frames:
             continue
@@ -982,7 +877,7 @@ def _trail_full(geom_dir: Path, config: str, mol_id: str, seed):
     """Trail frames as (n_calls, e_e0_eV, atoms) in n_calls order."""
     from ase.io import read
 
-    f = geom_dir / f"{config}_{_safe_filename(mol_id)}_seed{seed}.xyz"
+    f = trial_path(geom_dir, config, mol_id, seed, ".xyz")
     if not f.exists():
         return []
     frames = read(f, index=":")
@@ -1420,9 +1315,10 @@ def main():
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if getattr(args, "reopt", False) and args.reopt_cache is None:
         args.reopt_cache = args.out_dir / "reopt_curves.csv"
-    args.ref_map = load_reference(args.reference) if args.reference else None
+    refs = ReferenceSet.load(args.reference) if args.reference else None
+    args.ref_map = refs.e_star_kcal() if refs else None
     if args.ref_map:
-        n_crest, n_total = crest_coverage(args.reference)
+        n_crest, n_total = refs.crest_coverage()
         print(
             f"Loaded reference E* for {len(args.ref_map)} molecules "
             f"(non-circular success criterion); {n_crest}/{n_total} CREST-backed."

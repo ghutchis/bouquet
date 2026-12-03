@@ -26,7 +26,7 @@ copy of the data. Feed it the run's observations (degrees, eV, eV/rad -- the
      (energy-weighted) gradient covariance ``C = Σ wᵢ gᵢgᵢᵀ`` (Constantine's active
      subspace): travelling along a soft mode barely changes the energy = the valley.
 
-   ⚠ Soft vs stiff: the fold is a *soft* mode. ``pca_basis`` takes the TOP position
+   Soft vs stiff: the fold is a *soft* mode. ``pca_basis`` takes the TOP position
    eigenvectors but ``gradient_modes(soft=True)`` takes the BOTTOM gradient
    eigenvectors. Taking the top gradient modes would search the stiff walls -- the
    opposite of the fold. :meth:`overlap` cross-checks that the two agree.
@@ -38,7 +38,7 @@ Boltzmann weight ``exp(-ΔE/kT)`` lets the whole set fill out the rank while the
 floor dominates the leading components. One temperature knob instead of a brittle
 window.
 
-The class also serves Phase 3 (the informed-embedding Σ is :meth:`weighted_covariance`)
+The class also provides an informed-embedding covariance (:meth:`weighted_covariance`)
 and level-set ensembles (:meth:`level_set`).
 """
 
@@ -54,7 +54,7 @@ from bouquet.topology import has_symmetric_rotor
 
 
 def _wrap_to_pi(x: np.ndarray, period_rad: np.ndarray | float = 2.0 * np.pi) -> np.ndarray:
-    """Wrap radians to (-period/2, period/2] (default (-π, π])."""
+    """Wrap radians to [-period/2, period/2) (default [-π, π))."""
     half = 0.5 * period_rad
     return (x + half) % period_rad - half
 
@@ -193,8 +193,8 @@ class LowEnergySubspace:
         """Points along the incumbent-anchored line ``incumbent + α·direction`` in the
         tangent space, returned as torsion degrees ``(len(alphas), d)``, wrapped to
         [0, 360). ``direction`` is a tangent (radian) vector, e.g. a column of
-        :meth:`pca_basis` or :meth:`gradient_modes`. The line-restricted acquisition
-        search of Phase 2c scans LogEI over these points."""
+        :meth:`pca_basis` or :meth:`gradient_modes`. A line-restricted acquisition
+        search scans LogEI over these points."""
         self._require_elite(1)
         theta = (
             self._incumbent[None, :] + np.asarray(alphas)[:, None] * np.asarray(direction)[None, :]

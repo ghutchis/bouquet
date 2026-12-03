@@ -55,10 +55,10 @@ def count_flexible_ring_atoms(mol: Chem.Mol) -> int:
 class DihedralInfo:
     """Describes a dihedral angle within a molecule."""
 
-    chain: tuple[int, int, int, int] = None
+    chain: tuple[int, int, int, int] | None = None
     """Atoms that form the dihedral. ASE rotates the last atom when setting a dihedral angle"""
-    group: set[int] = None
-    """List of atoms that should rotate along with this dihedral"""
+    group: set[int] | None = None
+    """Atoms that rotate along with this dihedral"""
     symmetry_order: int = 1
     """Exact local rotational symmetry order m (period = 360 / m degrees).
 
@@ -198,7 +198,7 @@ def bonds_formed(
     a contact inside genuine covalent-bond range (``tol`` 1.0) counts. That
     asymmetry is what makes this safe to apply to every evaluation.
 
-    The failure it catches is not subtle. In the d=8-12 stopbench runs the
+    The failure it catches is not subtle. In d=8-12 benchmark runs the
     collapsed geometries formed 4-42 bonds at once with *zero* broken, at
     contacts of 0.9-1.2 A between heavy atoms -- one relaxation had driven atoms
     straight through each other. :func:`bonds_broken` is blind to that by

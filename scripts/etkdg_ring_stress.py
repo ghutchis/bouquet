@@ -35,11 +35,9 @@ from __future__ import annotations
 
 import argparse
 import csv
-import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crest_wins_diagnosis as C  # noqa: E402  (ring_rmsd, flexible_ring_atoms, _read_reference_min)
 import reference as ref  # noqa: E402  (_gfnff_calc, _optimize)
 

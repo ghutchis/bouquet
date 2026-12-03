@@ -349,7 +349,7 @@ def _build_prior_module(
 def run(config: Configuration) -> RunResult:
     """Prepare and run a search, writing its outputs to ``config.out_dir``.
 
-    ``config.out_dir`` must be set (the CLI creates it). Writes ``initial.xyz``,
+    ``config.out_dir`` must be set; it is created if missing. Writes ``initial.xyz``,
     ``final.xyz`` and, under ``config.ensemble``, the ensemble files, alongside the
     search's own outputs.
     """
@@ -357,6 +357,9 @@ def run(config: Configuration) -> RunResult:
     from bouquet.solver import run_optimization
 
     out_dir = config.out_dir
+    if out_dir is None:  # checked before the (expensive) preparation
+        raise ValueError("pipeline.run needs config.out_dir")
+    out_dir.mkdir(parents=True, exist_ok=True)
     prepared = prepare(config)
     save_structure(out_dir, prepared.init_atoms, "initial.xyz")
 

@@ -36,7 +36,7 @@ KERNEL_ARMS = ("product", "ard")
 
 # Auto-scaling of the --auto evaluation budget with dihedral count d. Calibrated as
 # n*_95 -- the budget at which 95% of BO-reachable (acyclic/aromatic) molecules reach
-# their CREST global minimum -- on the merged stopbench+autosteps benchmark, fit over the
+# their CREST global minimum -- on the merged stop-rule and auto-steps benchmarks, fit over the
 # well-sampled d2-7 range and extrapolated with a floor and a cap:
 #
 #     auto_total_budget(d) = min(AUTO_STEPS_CAP, max(AUTO_STEPS_FLOOR,
@@ -45,8 +45,7 @@ KERNEL_ARMS = ("product", "ard")
 # d=1 carries a fixed init/search overhead (the floor) a through-origin power law can't
 # capture; the cap reflects the high-d regime where collective/low-mode moves and
 # flexible-ring sampling take over from torsion-space BO. Ring-conformer blind spots are
-# excluded from the fit -- they are a sampling problem, not a budget one. See
-# scripts/nstar_merged.sh and the nstar_strip_clean_floor analysis for the derivation.
+# excluded from the fit -- they are a sampling problem, not a budget one.
 AUTO_STEPS_FLOOR = 7  # d<=1 budget (fixed overhead)
 AUTO_STEPS_COEF = 1.95  # n* ~ coef * d**power
 AUTO_STEPS_POWER = 3.0
@@ -92,26 +91,27 @@ DEFAULT_MIN_AUTO_BO_STEPS = 10
 # Dihedral count at/above which "auto" defaults switch on the high-d machinery
 # (dimensionality-scaled lengthscale prior + low-mode search). Below it those default
 # off. See solver.run_optimization.
-# Set from the crossover benchmark (scripts/threshold_bench.py on stopbench d=6-20): the
+# Set from the crossover benchmark (scripts/threshold_bench.py, d=6-20): the
 # gated combo (dim_scaled prior + low-mode) significantly HURTS at d<=11 (the prior over-
 # smooths the GP -> trapping), then WINS from d=12 up with the gain growing monotonically
 # with d (paired median gain +0.027 @ 12-14 -> +0.094 @ >=18; Spearman rho +0.39, p<1e-4).
 # Low-mode also slashes step-1 trapping (26.8%/43.2% -> 6.2%). 12 is exactly the crossover.
 HIGH_D_DIHEDRAL_THRESHOLD = 12
 
-# Category-tied move (Phase 3) auto-enable thresholds. Unlike low-mode, the category
+# Category-tied move auto-enable thresholds. Unlike low-mode, the category
 # move helps only when there is a repeat the tie can exploit, so it is gated on BOTH the
 # dihedral count AND max_spec (the largest tied fitted-library category = repeat units).
-# From the high_d_lowmode benchmark (scripts/cat_stratified.py on the 103-mol set): cat
+# From the high-d low-mode benchmark (scripts/cat_stratified.py on a 103-molecule set): cat
 # gain by max_spec is ~0 at <=4 (0.009 eV, coin-flip win) and rises with it; the d>=20
 # bins gain ~0.6 eV while the 14-20 bin is ~0.09 (near the 0.11 eV seed noise floor). The
 # CONTROL (d>=20 & max_spec<=4, large-but-irregular) has median gain -0.11: cat mildly
 # HURTS with no repeat to exploit. So max_spec>4 is the necessary gate; d>14 is inclusive
-# (bump toward 20 for wins clearly above noise). Needs a prior_module for the categories.
+# (bump toward 20 for wins clearly above noise). The categories come from the torsion
+# library's SMARTS, not from the fitted priors.
 CAT_D_THRESHOLD = 14  # auto-enable only when n_dihedrals > this
 CAT_MAXSPEC_THRESHOLD = 4  # ...AND the largest tied category > this (real repeat)
 
-# Graph-aware genetic subtree crossover (Phase 3) defaults. Auto-enables at
+# Graph-aware genetic subtree crossover defaults. Auto-enables at
 # d >= GC_D_THRESHOLD when an RDKit mol is available (validated on d=6..9:
 # 20/22/6 FINAL p=0.017, 13/17/2 acyclic p=0.0020, -7% wall time). A broader
 # d=3..12 sweep can tune GC_D_THRESHOLD; --gc-every N overrides at any d>=2.
@@ -130,8 +130,8 @@ DEFAULT_RING_GRAFTS = 6
 # Post-relaxation rotamer polish: after the final relaxation, try +120/+180/+240 deg on
 # one rotor at a time and keep any lower tight minimum (connectivity-guarded). Fixes the
 # constrained-vs-unconstrained rotamer ranking flip on polar groups, where every seed
-# ends in the same wrong rotamer (ms_stop_bench 2026-11-29: a003_d01 CHO 0.61 and
-# m066_d03 OH 0.90 kcal/mol above the CREST minimum on all 5 seeds).
+# ends in the same wrong rotamer (in the stop-rule benchmark, an aldehyde CHO and an
+# alcohol OH rotor ended 0.61 and 0.90 kcal/mol above the CREST minimum on all 5 seeds).
 DEFAULT_ROTAMER_POLISH = True
 ROTAMER_POLISH_OFFSETS_DEG = (120.0, 180.0, 240.0)  # discrete alternates tried per rotor
 ROTAMER_POLISH_MIN_GAIN_KCAL = 0.05  # smallest accepted drop (don't churn on noise)
@@ -180,7 +180,8 @@ ACQ_RAW_SAMPLES = 24
 #
 # W_min is a floor for the regime where the cap cannot be honoured at all: once
 # n >= N_max the budget goes negative, which happens whenever the step budget exceeds
-# N_max (e.g. C(12)=5215). The d=12 run found w50 indistinguishable from w500, so a
+# N_max (the stop-rule benchmark ran 5215 calls at d=12). There a window of 50 was
+# indistinguishable from 500, so a
 # floor of 50 is not a compromise there -- but it IS extrapolation above d=12.
 GRADIENT_MATRIX_CAP = 4000
 GRADIENT_WINDOW_MIN = 50
@@ -250,28 +251,26 @@ DEFAULT_INIT_CONFORMER_CAP = 16
 # Minimum cheap RDKit ETKDGv3 + MMFF94 conformer pool size for molecules with
 # flexible rings before RMSD-deduplicating down to <= DEFAULT_INIT_CONFORMER_CAP
 # distinct low-MMFF structures for energy-calculator scoring. Benchmarked on 36
-# hard flexible-ring stopbench molecules: 64 -> dedup beats 16 by -0.76 kcal/mol
+# hard flexible-ring benchmark molecules: 64 -> dedup beats 16 by -0.76 kcal/mol
 # GFN2 (17/13/6, p=0.017) with zero extra QM evaluations, and the same pool is
 # reused directly by --init-method etkdg without re-embedding.
 DEFAULT_RING_EMBED_POOL = 64
 DEFAULT_RING_DEDUP_RMSD = 0.20
 
 # Prior (PiBO) defaults. The exponent weights the prior against logEI in the
-# additive PiBO objective. Since priors.DihedralPriorModule.forward now *averages*
-# the per-dihedral log-prior (was a sum), its magnitude is O(1) in dihedral count,
-# so the exponent means the same thing across molecule sizes. The prior sweep
-# selected exponent 0.5 with a per-step decay of 0.5: strong early guidance that
-# fades quickly so the data-driven acquisition takes over within a few steps.
-# (Was 2.0, calibrated for the old summed prior, which froze the search after the
-# mean change.)
+# additive PiBO objective. priors.DihedralPriorModule.forward *averages* the
+# per-dihedral log-prior, so its magnitude is O(1) in dihedral count and the exponent
+# means the same thing across molecule sizes. The prior sweep selected exponent 0.5
+# with a per-step decay of 0.5: strong early guidance that fades quickly so the
+# data-driven acquisition takes over within a few steps.
 DEFAULT_PRIOR_EXPONENT = 0.5
 DEFAULT_PRIOR_DECAY = 0.5
 # Below this exponent the PiBO wrapper is dropped from the acquisition entirely. With
 # the default 0.5 * 0.5**step decay the exponent passes 1e-4 at step ~13, after which
 # exponent * log_prior moves logEI by < ~2e-3 nats -- numerically nothing -- while the
 # prior's von Mises mixture (+ its backward) was still evaluated on every L-BFGS call,
-# ~40% of t_acq in a d=12 profile. 0 restores the old always-on behaviour (the paired
-# control arm). The prior MODULE is unaffected: category warmup and peak init still use it.
+# ~40% of t_acq in a d=12 profile. 0 keeps the wrapper for any positive exponent.
+# The prior MODULE is unaffected: category warmup and peak init still use it.
 DEFAULT_PRIOR_EXPONENT_FLOOR = 1e-4
 # Cap on von Mises concentration when fitted priors are used for search
 # (kappa = 50 is a ~8 deg basin); the library default too (bouquet.priors).
@@ -392,14 +391,10 @@ def _coerce_paths(obj, *names: str) -> None:
 class RunOptions:
     """Tuning knobs for :func:`bouquet.solver.run_optimization`.
 
-    Groups the ~two-dozen scalar search/surrogate/benchmark knobs that used to be
-    threaded through ``run_optimization`` as individual keyword arguments, so the
-    solver's public entry point takes the runtime objects (atoms, calculators,
-    ...) plus one ``opts`` object. :class:`Configuration` embeds one as its
-    ``run`` field (so these defaults are declared in exactly one place); the CLI
-    populates it from argparse and the solver reads it back as ``opts``.
-    Direct/library callers construct it directly (all fields default, so
-    ``RunOptions()`` reproduces the historical defaults).
+    The search, surrogate and benchmark settings, declared once:
+    :class:`Configuration` embeds one as ``run``, the CLI flags that set them share
+    the field names, and the solver reads them as ``opts``. Every field has a
+    default, so ``RunOptions()`` is the default run.
     """
 
     # Prior (PiBO) weighting: the acquisition is multiplied by prior**exponent, the
@@ -499,7 +494,7 @@ class RunOptions:
 
     # Reject evaluations whose relaxation FORMED a bond -- a collapsed geometry
     # driven through itself. On by default; unlike retain_bonds this has no
-    # measured false positives (0 of 872 legitimate stopbench final geometries)
+    # measured false positives (0 of 872 legitimate benchmark final geometries)
     # and the failure it prevents is an absorbing state that wastes a whole run.
     species_guard: bool = True
 
@@ -524,8 +519,8 @@ class RunOptions:
         _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")
         self.cert_betas = tuple(self.cert_betas)
         # Validated here so a bad value fails at configuration time rather than deep
-        # in the search (e.g. a gradient window <= 0 would silently keep everything,
-        # and an unknown kick direction would silently fall back to PCA).
+        # in the search (e.g. a negative gradient window would silently keep every
+        # gradient, and an unknown kick direction would silently fall back to PCA).
         check_choice("gradient_keep", self.gradient_keep, GRADIENT_KEEP_MODES)
         check_choice("lowmode_kick_dir", self.lowmode_kick_dir, LOWMODE_KICK_DIRS)
         check_choice("ensemble_explore_mode", self.ensemble_explore_mode, ENSEMBLE_EXPLORE_MODES)
@@ -552,6 +547,19 @@ class RunOptions:
         _check_min("gc_every", self.gc_every, 0, note="0 = off, None = auto", allow_none=True)
         _check_min("gc_warmup", self.gc_warmup, 0)
         _check_min("ring_grafts", self.ring_grafts, 0, note="0 = off")
+        _check_min("lowmode_modes", self.lowmode_modes, 1)
+        _check_min("lowmode_warmup", self.lowmode_warmup, 0)
+        _check_min("category_warmup", self.category_warmup, 0)
+        _check_min("category_min_moves", self.category_min_moves, 1)
+        _check_min(
+            "grad_refit_dense_until", self.grad_refit_dense_until, 0, note="0 = refit every step"
+        )
+        _check_min("initial_prior_exponent", self.initial_prior_exponent, 0, note="0 = no prior")
+        _check_min("prior_exponent_decay", self.prior_exponent_decay, 0)
+        if self.ensemble_diversity > 1:
+            raise ValueError(f"ensemble_diversity must be <= 1, got {self.ensemble_diversity!r}.")
+        if self.lowmode_kick_deg <= 0:
+            raise ValueError(f"lowmode_kick_deg must be positive, got {self.lowmode_kick_deg!r}.")
         if self.clash_threshold <= 0:
             raise ValueError(f"clash_threshold must be positive, got {self.clash_threshold!r}.")
 
@@ -627,9 +635,9 @@ class Configuration:
     smiles: str | None = None
     input_file: Path | None = None
     conformer_file: Path | None = None
-    # One BO runs per conformer taken from conformer_file, so this cap IS the search budget
-    # (0 = take them all). A ring-seed .json is cut with max_conformer_rule; other formats,
-    # having no ranking to select on, are truncated.
+    # Each conformer taken from conformer_file is one initial-design evaluation; this caps
+    # how many are taken (0 = all). A ring-seed .json is cut with max_conformer_rule; other
+    # formats, having no ranking to select on, are truncated.
     max_conformers: int = 0
     max_conformer_rule: str = "energy"
 
@@ -698,6 +706,15 @@ class Configuration:
         check_choice("max_conformer_rule", self.max_conformer_rule, RING_SEED_SELECT_RULES)
         _check_min("num_steps", self.num_steps, 0)
         _check_min("multiplicity", self.multiplicity, 1, note="None = auto", allow_none=True)
+        _check_min("init_steps", self.init_steps, 0, note="None = auto", allow_none=True)
+        _check_min("init_grid_budget", self.init_grid_budget, 1)
+        _check_min("init_conformer_cap", self.init_conformer_cap, 1)
+        _check_min("max_conformers", self.max_conformers, 0, note="0 = all")
+        _check_min("num_threads", self.num_threads, 1)
+        if not 0.0 <= self.prior_background_weight < 1.0:
+            raise ValueError(
+                f"prior_background_weight must be in [0, 1), got {self.prior_background_weight!r}."
+            )
         _coerce_paths(
             self, "input_file", "conformer_file", "out_dir", "priors_file", "bivariate_priors_file"
         )

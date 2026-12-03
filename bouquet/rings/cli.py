@@ -3,7 +3,7 @@
     bouquet-ring-mtd --smiles "C1CC2(C1)NCC[C@@H]2N[C@@H]1CCC2(C1)OCCO2" --out seeds.json
 
 Runs RMSD-biased ring metadynamics (:func:`bouquet.rings.run_ring_mtd`) and writes the
-``ring_seeds/1.0`` JSON that bouquet consumes as ``initial_conformers``. An acyclic or
+``ring_seeds/1.0`` JSON that bouquet reads with ``--conformer-file``. An acyclic or
 purely-aromatic molecule writes an empty seed set (the gate declined to run).
 """
 

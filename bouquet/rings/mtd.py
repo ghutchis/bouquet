@@ -11,7 +11,7 @@ ring fluctuation, and one RMSD bias per ring system so spiro systems explore the
 their ring states.
 
 The hill HEIGHT is adapted per molecule (``_verdict`` / ``_adapt_k_hill``). A single global
-``k_hill`` provably cannot serve the whole ring population: on the Stage-0 benchmark it
+``k_hill`` provably cannot serve the whole ring population: on a 17-molecule benchmark it
 destroyed stereochemistry on 6 of 17 molecules (two of them to zero seeds) while leaving 3
 others stuck in their starting pucker. The controller bisects the hill height between those
 two failures, and a molecule that never yields a usable seed raises :class:`RingMTDError`
@@ -34,7 +34,7 @@ from bouquet.topology import stereo_retained, stereo_signature
 
 @dataclass
 class RingMTDConfig:
-    """Knobs for :func:`run_ring_mtd` (defaults follow RING_MTD_v2 §6.4)."""
+    """Knobs for :func:`run_ring_mtd`."""
 
     engine: str = "gfnff"
     temperature_K: float = 500.0
@@ -54,13 +54,13 @@ class RingMTDConfig:
     # MUST stay below fine_dedup_A: the coarse metric (ring heavy atoms, proper-Kabsch) is
     # strictly weaker than the fine one (ring + first shell, iRMSD), so a wider coarse
     # tolerance discards ring states before they are classified -- which is what made the
-    # 5-ring molecules harvest a single state (RING_MTD_BENCH §9.7).
+    # 5-ring molecules harvest a single state.
     coarse_dedup_A: float = 0.10
     fine_dedup_A: float = 0.20
     # Quench budget, farthest-point sampled: cost, not fidelity. 60 was measurably too tight --
     # a paired ablation (same trajectory, both budgets) on four state-rich molecules x 3 draws
     # found 60 -> 180 helped 9 of 12 and hurt 0, mean -0.10 A ring-iRMSD, for ~24 s on a ~190 s
-    # run. Saturation above 180 was not probed. RING_MTD_BENCH §9.11.
+    # run. Saturation above 180 was not probed.
     max_coarse_frames: int = 180
     energy_window_kcal: float = 12.0
     harvest_temperature_K: float = 298.15
@@ -152,7 +152,8 @@ def _run_walker(task: dict):
     """One independent biased-MD walker; returns its list of snapshot coordinate arrays.
 
     Module-level and self-contained so it is picklable for the process pool: it rebuilds
-    the molecule/engine from the SMILES and starts from the supplied geometry.
+    the molecule (from an RDKit binary, which keeps the atom order) and the engine, and
+    starts from the supplied geometry.
     """
     from ase import Atoms, units
     from ase.calculators.mixing import SumCalculator
@@ -161,7 +162,8 @@ def _run_walker(task: dict):
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
-    from bouquet.rings.bias import KCAL_TO_EV, RMSDBias
+    from bouquet.config import KCAL_TO_EV
+    from bouquet.rings.bias import RMSDBias
     from bouquet.structure import apply_charge_spin
 
     cfg: RingMTDConfig = task["cfg"]
@@ -226,7 +228,7 @@ class RingMTDError(RuntimeError):
 def _verdict(diag: dict, cfg: RingMTDConfig) -> str:
     """Classify a round's harvest: ``'ok'``, ``'too_strong'``, or ``'too_weak'``.
 
-    Two failures, one knob. Measured on the Stage-0 benchmark (RING_MTD_BENCH §9.2): with a
+    Two failures, one knob. Measured on a 17-molecule benchmark: with a
     single global ``k_hill``, 6 of 17 molecules destroyed stereochemistry (up to 100% of
     frames rejected, two harvesting to zero seeds) while 3 others never left the starting
     pucker (404 frames -> 1 ring state). ``k_hill = 0.5`` is tuned to the cyclohexane chair
@@ -273,9 +275,8 @@ def seed_walkers(molh, systems, cfg: RingMTDConfig, charge: int):
     order. Rebuilding via ``MolFromSmiles(MolToSmiles(mol, canonical=False))`` does NOT
     preserve it: the SMILES writer emits a DFS traversal, and reparsing yields traversal
     order, which diverges from input order whenever ring-closure bonds reorder the walk
-    (measured: m077/m095/m109/m120 all permute, m047 happens not to). Every index-based read
-    then lands on the wrong atom -- which is what produced their k-independent stereo
-    rejections (RING_MTD_BENCH §9.4).
+    (four of five measured molecules permuted). Every index-based read then lands on the
+    wrong atom -- which is what produced their k-independent stereo rejections.
     """
     from rdkit import Chem
     from rdkit.Chem import AllChem
@@ -346,7 +347,7 @@ def run_ring_mtd(mol_or_smiles, cfg: RingMTDConfig | None = None) -> HarvestResu
     # stereochemistry relative to where we started", and every structure it judges has been
     # engine-quenched, so measuring the reference on the same surface removes a whole class of
     # cross-surface disagreement by construction. (GFN-FF was NOT in fact found to move these
-    # assignments -- a plain quench retains them on all of m047/m077/m095/m109/m120 once the
+    # assignments -- a plain quench retains them on all five molecules tested once the
     # atom order is right; the apparent flips were the seed_walkers ordering bug.) Starting the
     # MD from an engine minimum is also better dynamics -- no initial relaxation transient
     # dumping energy into the ring.
@@ -408,7 +409,7 @@ def run_ring_mtd(mol_or_smiles, cfg: RingMTDConfig | None = None) -> HarvestResu
     # Rounds REPLACE rather than accumulate: a too-strong round's frames are mostly invalid
     # and a too-weak round's are all the starting basin, so neither is worth the second
     # quench pass that merging them would cost. A healthy molecule accepts on round 1 and
-    # pays nothing (8 of 17 in Stage-0 did).
+    # pays nothing (8 of 17 benchmark molecules did).
     # lo=0.0 means "not yet bracketed from below" (so _adapt_k_hill uses k * 0.4 backoff
     # until a too_weak round establishes a lower bound, matching hi=inf above).
     k = cfg.k_hill_kcal
