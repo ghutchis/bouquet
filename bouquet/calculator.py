@@ -393,11 +393,12 @@ class CalculatorFactory:
         mol: Chem.Mol | None = None,
     ) -> Calculator:
         method = config.optimizer_method if for_optimizer else config.energy_method
+        # An unresolved charge/multiplicity (see Configuration) means a neutral singlet.
         return cls.create(
             method=method,
             mol=mol,
             num_threads=config.num_threads,
-            charge=config.charge,
-            multiplicity=config.multiplicity,
+            charge=0 if config.charge is None else config.charge,
+            multiplicity=1 if config.multiplicity is None else config.multiplicity,
             solvent=config.solvent,
         )

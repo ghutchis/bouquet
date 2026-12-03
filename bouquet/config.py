@@ -668,10 +668,13 @@ class Configuration:
     # Output
     out_dir: Path | None = None
 
-    # Psi4 settings (for DFT methods)
+    # Psi4 thread count (for DFT methods)
     num_threads: int = NUM_THREADS
-    charge: int = 0
-    multiplicity: int = 1
+    # Total charge and spin multiplicity (2S+1); None means "from the molecule":
+    # its formal charge, and the lowest spin consistent with its electron count.
+    # pipeline.prepare resolves them before any calculator is built.
+    charge: int | None = None
+    multiplicity: int | None = None
 
     # Implicit solvent model. gfn2/gfnff pass this straight through as xtb's
     # native GBSA/ALPB "solvent" keyword; psi4 methods use it to turn on DDX

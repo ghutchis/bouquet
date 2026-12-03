@@ -519,7 +519,8 @@ def get_conformers_from_file(filename: str, max_conformers: int = 0) -> list[Ato
 
     elif ext == ".json":
         raise ValueError(
-            f"{filepath} is a ring-seed file; read it with bouquet.pipeline.load_initial_conformers"
+            f"{filepath} is a ring-seed file; read it with bouquet.rings.seeds.read_seeds "
+            "(bouquet.pipeline.load_initial_conformers applies --max-conformers)"
         )
 
     else:

@@ -207,8 +207,8 @@ class TestCalculatorFactory:
                 method="gfn2",
                 mol=None,
                 num_threads=config.num_threads,
-                charge=config.charge,
-                multiplicity=config.multiplicity,
+                charge=0,  # unresolved charge/multiplicity: a neutral singlet
+                multiplicity=1,
                 solvent=config.solvent,
             )
 
@@ -230,8 +230,8 @@ class TestCalculatorFactory:
                 method="gfnff",
                 mol=None,
                 num_threads=config.num_threads,
-                charge=config.charge,
-                multiplicity=config.multiplicity,
+                charge=0,  # unresolved charge/multiplicity: a neutral singlet
+                multiplicity=1,
                 solvent=config.solvent,
             )
 

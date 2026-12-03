@@ -228,15 +228,16 @@ def build_parser() -> ArgumentParser:
     # run_options_from_args forwards exactly the dests registered here.
     parser.run_option_dests = []
 
-    def run_option(group, *flags: str, dest: str, hidden: bool = False, **kwargs) -> None:
+    def run_option(
+        *flags: str, dest: str, group: str = "advanced", hidden: bool = False, **kwargs
+    ) -> None:
         kwargs.setdefault("default", _RUN_DEFAULTS[dest])
         if hidden:
             kwargs["help"] = SUPPRESS
-        group.add_argument(*flags, dest=dest, **kwargs)
+        groups[group].add_argument(*flags, dest=dest, **kwargs)
         parser.run_option_dests.append(dest)
 
     run_option(
-        groups["advanced"],
         "--use-gradients",
         dest="use_gradients",
         action="store_true",
@@ -245,38 +246,29 @@ def build_parser() -> ArgumentParser:
         "GP, so each energy evaluation also contributes a gradient observation.",
     )
     run_option(
-        groups["advanced"],
         "--grad-refit-dense-until",
         dest="grad_refit_dense_until",
         type=int,
         hidden=True,
     )
     run_option(
-        groups["advanced"],
         "--lengthscale-prior",
         dest="lengthscale_prior",
         choices=LENGTHSCALE_PRIORS,
         hidden=True,
     )
-    run_option(groups["advanced"], "--lowmode-prob", dest="lowmode_prob", type=float, hidden=True)
-    run_option(groups["advanced"], "--lowmode-warmup", dest="lowmode_warmup", type=int, hidden=True)
+    run_option("--lowmode-prob", dest="lowmode_prob", type=float, hidden=True)
+    run_option("--lowmode-warmup", dest="lowmode_warmup", type=int, hidden=True)
+    run_option("--lowmode-kick-deg", dest="lowmode_kick_deg", type=float, hidden=True)
     run_option(
-        groups["advanced"], "--lowmode-kick-deg", dest="lowmode_kick_deg", type=float, hidden=True
-    )
-    run_option(
-        groups["advanced"],
         "--lowmode-kick-dir",
         dest="lowmode_kick_dir",
         choices=LOWMODE_KICK_DIRS,
         hidden=True,
     )
-    run_option(groups["advanced"], "--category-prob", dest="category_prob", type=float, hidden=True)
-    run_option(
-        groups["advanced"], "--category-warmup", dest="category_warmup", type=int, hidden=True
-    )
-    run_option(
-        groups["advanced"], "--category-min-moves", dest="category_min_moves", type=int, hidden=True
-    )
+    run_option("--category-prob", dest="category_prob", type=float, hidden=True)
+    run_option("--category-warmup", dest="category_warmup", type=int, hidden=True)
+    run_option("--category-min-moves", dest="category_min_moves", type=int, hidden=True)
     groups["priors"].add_argument(
         "--priors",
         type=str,
@@ -296,14 +288,14 @@ def build_parser() -> ArgumentParser:
         "May be given with or without --priors.",
     )
     run_option(
-        groups["priors"], "--prior-exponent", dest="initial_prior_exponent", type=float, hidden=True
+        "--prior-exponent", group="priors", dest="initial_prior_exponent", type=float, hidden=True
     )
     run_option(
-        groups["priors"], "--prior-decay", dest="prior_exponent_decay", type=float, hidden=True
+        "--prior-decay", group="priors", dest="prior_exponent_decay", type=float, hidden=True
     )
     run_option(
-        groups["priors"],
         "--prior-exponent-floor",
+        group="priors",
         dest="prior_exponent_floor",
         type=float,
         hidden=True,
@@ -333,8 +325,8 @@ def build_parser() -> ArgumentParser:
         "optimize them all, and write ensemble_final.xyz + ensemble.csv",
     )
     run_option(
-        groups["ensemble"],
         "--ensemble-steps",
+        group="ensemble",
         dest="ensemble_steps",
         type=int,
         help="With --ensemble: budget of active level-set exploration steps run "
@@ -342,41 +334,31 @@ def build_parser() -> ArgumentParser:
         "(scale with rotor count), 0 = passive harvest only, >0 = fixed cap.",
     )
     run_option(
-        groups["ensemble"],
         "--ensemble-diversity",
+        group="ensemble",
         dest="ensemble_diversity",
         type=float,
         hidden=True,
     )
     run_option(
-        groups["ensemble"],
         "--ensemble-explore-mode",
+        group="ensemble",
         dest="ensemble_explore_mode",
         choices=ENSEMBLE_EXPLORE_MODES,
         hidden=True,
     )
+    run_option("--certificate-log", dest="cert_log_path", type=Path, hidden=True)
     run_option(
-        groups["advanced"], "--certificate-log", dest="cert_log_path", type=Path, hidden=True
-    )
-    run_option(
-        groups["advanced"],
         "--certificate-betas",
         dest="cert_betas",
         type=parse_certificate_betas,
         hidden=True,
     )
-    run_option(groups["advanced"], "--geometry-log", dest="geom_log_path", type=Path, hidden=True)
+    run_option("--geometry-log", dest="geom_log_path", type=Path, hidden=True)
+    run_option("--structure-log", dest="structure_log_path", type=Path, hidden=True)
+    run_option("--acq-num-restarts", dest="acq_num_restarts", type=int, hidden=True)
+    run_option("--acq-raw-samples", dest="acq_raw_samples", type=int, hidden=True)
     run_option(
-        groups["advanced"], "--structure-log", dest="structure_log_path", type=Path, hidden=True
-    )
-    run_option(
-        groups["advanced"], "--acq-num-restarts", dest="acq_num_restarts", type=int, hidden=True
-    )
-    run_option(
-        groups["advanced"], "--acq-raw-samples", dest="acq_raw_samples", type=int, hidden=True
-    )
-    run_option(
-        groups["advanced"],
         "--gradient-window",
         dest="gradient_window",
         type=int,
@@ -386,7 +368,6 @@ def build_parser() -> ArgumentParser:
         "n + window*d -- a high-d speedup that keeps gradients in the active region.",
     )
     run_option(
-        groups["advanced"],
         "--gradient-matrix-cap",
         dest="gradient_matrix_cap",
         type=int,
@@ -396,21 +377,18 @@ def build_parser() -> ArgumentParser:
         "since per-step acquisition time grows with N.",
     )
     run_option(
-        groups["advanced"],
         "--gradient-window-min",
         dest="gradient_window_min",
         type=int,
         hidden=True,
     )
     run_option(
-        groups["advanced"],
         "--gradient-keep",
         dest="gradient_keep",
         choices=GRADIENT_KEEP_MODES,
         hidden=True,
     )
     run_option(
-        groups["advanced"],
         "--kernel",
         dest="kernel_arm",
         choices=KERNEL_ARMS,
@@ -418,7 +396,6 @@ def build_parser() -> ArgumentParser:
         "periodic kernels sharing one lengthscale; 'ard' gives each torsion its own.",
     )
     run_option(
-        groups["advanced"],
         "--gc-every",
         dest="gc_every",
         type=int,
@@ -428,7 +405,6 @@ def build_parser() -> ArgumentParser:
         "disable or a positive integer to force at any d >= 2).",
     )
     run_option(
-        groups["advanced"],
         "--ring-grafts",
         dest="ring_grafts",
         type=int,
@@ -437,8 +413,8 @@ def build_parser() -> ArgumentParser:
         "Reuses alternate ring puckers already embedded in the initial ETKDG pool.",
     )
     run_option(
-        groups["guards"],
         "--retain-bonds",
+        group="guards",
         dest="retain_bonds",
         action="store_true",
         help="Also reject any evaluated geometry that BROKE a bond relative to the "
@@ -449,7 +425,6 @@ def build_parser() -> ArgumentParser:
         "--no-species-guard.",
     )
     run_option(
-        groups["advanced"],
         "--no-rotamer-polish",
         dest="rotamer_polish",
         action="store_false",
@@ -459,8 +434,8 @@ def build_parser() -> ArgumentParser:
         "the ensemble.",
     )
     run_option(
-        groups["guards"],
         "--no-species-guard",
+        group="guards",
         dest="species_guard",
         action="store_false",
         help="Disable the default rejection of geometries whose relaxation formed a "
@@ -468,16 +443,16 @@ def build_parser() -> ArgumentParser:
         "the incumbent, and traps the search there for the rest of the budget.",
     )
     run_option(
-        groups["guards"],
         "--no-clash-constraint",
+        group="guards",
         dest="clash_constraint",
         action="store_false",
         help="Search the full torsion box instead of restricting the acquisition "
         "optimizer to sterically feasible geometries.",
     )
     run_option(
-        groups["guards"],
         "--clash-threshold",
+        group="guards",
         dest="clash_threshold",
         type=float,
         metavar="RATIO",
@@ -488,8 +463,8 @@ def build_parser() -> ArgumentParser:
         "discards most of the good conformers).",
     )
     run_option(
-        groups["guards"],
         "--clash-include-hbonds",
+        group="guards",
         dest="clash_exclude_hbonds",
         action="store_false",
         help="Include polar-H...(N,O,F,S) pairs in the clash test. Off by default "
@@ -507,8 +482,18 @@ def run_options_from_args(parser: ArgumentParser, args) -> RunOptions:
 
 def config_from_args(parser: ArgumentParser, args) -> Configuration:
     """The run :class:`Configuration` for parsed ``args``; raises ``ValueError`` for
-    invalid settings. ``args.seed`` and the methods must already be resolved (see
-    :func:`main`)."""
+    invalid settings.
+
+    Fills in ``args.seed`` (cryptographically random) and the methods when they are
+    omitted, so ``args`` (saved as run_params.json) records what actually ran.
+    ``--method`` sets both roles; an explicit ``--energy`` / ``--optimizer`` wins.
+    """
+    if args.seed is None:
+        args.seed = secrets.randbelow(2**31)
+    if args.energy is None:
+        args.energy = args.method if args.method is not None else DEFAULT_ENERGY_METHOD
+    if args.optimizer is None:
+        args.optimizer = args.method if args.method is not None else DEFAULT_OPTIMIZER_METHOD
     return Configuration(
         smiles=args.smiles,
         input_file=args.file,
@@ -529,6 +514,8 @@ def config_from_args(parser: ArgumentParser, args) -> Configuration:
         drop_h_c3=args.drop_h_c3,
         solvent=args.solvent,
         seed=args.seed,
+        charge=args.charge,
+        multiplicity=args.spin,
         priors_file=_resolve_priors_arg(args.priors),
         bivariate_priors_file=args.bivariate_priors,
         prior_max_concentration=args.prior_max_concentration,
@@ -546,23 +533,6 @@ def main(argv=None):
         for name, desc in sorted(CalculatorFactory.describe_methods().items()):
             print(f"{name:10s} {desc}")
         return
-
-    if args.seed is None:
-        args.seed = secrets.randbelow(2**31)
-
-    # --method is shorthand for setting both roles at once. An explicit
-    # --energy/--optimizer wins for its role; otherwise fall back to --method,
-    # then to the per-role default.
-    if args.energy is None:
-        args.energy = args.method if args.method is not None else DEFAULT_ENERGY_METHOD
-    if args.optimizer is None:
-        args.optimizer = args.method if args.method is not None else DEFAULT_OPTIMIZER_METHOD
-
-    # Multiplicity (2S+1) must be a positive integer; anything <= 0 yields an
-    # invalid unpaired-electron count (uhf = multiplicity - 1) when stamped onto
-    # the atoms in apply_charge_spin. Reject it before touching any structure.
-    if args.spin is not None and args.spin < 1:
-        parser.error(f"--spin/--multiplicity must be a positive integer, got {args.spin}")
 
     try:
         config = config_from_args(parser, args)
@@ -592,7 +562,7 @@ def main(argv=None):
             "; ".join(blockers),
         )
 
-    pipeline.run(config, charge=args.charge, multiplicity=args.spin)
+    pipeline.run(config)
 
 
 if __name__ == "__main__":

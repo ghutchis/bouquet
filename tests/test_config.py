@@ -52,8 +52,8 @@ class TestConfiguration:
         assert config.auto_steps is False
         assert config.relax is True
         assert config.num_threads == 4
-        assert config.charge == 0
-        assert config.multiplicity == 1
+        assert config.charge is None  # resolved from the molecule
+        assert config.multiplicity is None
         # Gradient GP defaults to the "gradfreeze" schedule (cold-fit 20 steps,
         # then freeze); full refitting every step is the opt-out (dense=0). The
         # tuning knobs live on the nested RunOptions (config.run).

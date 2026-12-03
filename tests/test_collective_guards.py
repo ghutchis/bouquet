@@ -15,8 +15,8 @@ import pytest
 from ase import Atoms
 
 from bouquet.config import RELAX_FAILURE_ENERGY_EV, RunOptions
-from bouquet.solver import CategoryState, GuardStats
-from bouquet.solver_moves import _collective_clash_reject, _collective_result
+from bouquet.evaluation import GuardStats
+from bouquet.solver_moves import CategoryState, _collective_clash_reject, _collective_result
 from bouquet.topology import DihedralInfo
 
 
@@ -185,7 +185,7 @@ class TestEveryCollectiveMoveIsGuarded:
             assert "_collective_result" in src, f"{name} skips the species guard"
 
     def test_category_move_does_not_record_collapsed_energy_in_reduced_gp(self, chain, monkeypatch):
-        """A species-guard-rejected collapse must record the failure sentinel in _cat_Y,
+        """A species-guard-rejected collapse must record the failure sentinel in category.Y,
         not its bogus huge negative energy."""
         import torch
 

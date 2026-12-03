@@ -46,7 +46,7 @@ from bouquet.config import (
     RUN_RESULT_SCHEMA,
     RunOptions,
 )
-from bouquet.evaluation import evaluate_point
+from bouquet.evaluation import GuardStats, evaluate_point
 from bouquet.io import (
     append_xyz_frame,
     create_certificate_logger,
@@ -77,6 +77,9 @@ from bouquet.solver_ensemble import (
     tight_optimize_and_weight,
 )
 from bouquet.solver_moves import (
+    CategoryState,
+    CrossoverState,
+    LowModeState,
     build_category_groups,
     build_graph_cuts,
     build_ring_graft_candidates,
@@ -103,85 +106,6 @@ def _get_device() -> torch.device:
     """Get the appropriate torch device (CUDA if available, else CPU)."""
     # sadly Apple's MPS doesn't support float64
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-@dataclass(slots=True)
-class LowModeState:
-    """Low-mode / basin-hopping move (see :func:`low_mode_move` and the RunOptions
-    ``lowmode_*`` fields): the resolved move probability, the RNG for the move coin
-    and kick direction, and a tally for the end-of-run log."""
-
-    prob: float = 0.0
-    rng: np.random.Generator | None = None
-    count: int = 0
-
-    def summary(self, n_steps: int) -> str | None:
-        if self.prob <= 0:
-            return None
-        return (
-            f"Phase 2.5: {self.count} low-mode (kick + unconstrained-relax) "
-            f"move(s) of {n_steps} BO steps."
-        )
-
-
-@dataclass(slots=True)
-class CategoryState:
-    """Category-tied collective move (chemistry-defined REMBO; see
-    :func:`category_move` and the RunOptions ``category_*`` fields).
-
-    ``groups`` is the tied-index partition (each dihedral in exactly one group: a
-    real SMARTS category or its own singleton). ``Z`` / ``Y`` are the reduced-space
-    BO buffer: per-category values in degrees and relative energies in eV, one row
-    per move.
-    """
-
-    prob: float = 0.0
-    groups: list | None = None
-    rng: np.random.Generator | None = None
-    count: int = 0
-    Z: list = field(default_factory=list)
-    Y: list = field(default_factory=list)
-
-    def summary(self, n_steps: int, n_dihedrals: int) -> str | None:
-        if self.prob <= 0:
-            return None
-        n_groups = len(self.groups) if self.groups else 0
-        return (
-            f"Phase 3: {self.count} category-tied move(s) of {n_steps} BO "
-            f"steps over {n_groups} categor(y/ies) for {n_dihedrals} dihedrals."
-        )
-
-
-@dataclass(slots=True)
-class CrossoverState:
-    """Graph-aware subtree crossover (see :func:`propose_gc_crossover`): every
-    ``every`` BO steps (from ``opts.gc_warmup`` on) it proposes an MMFF-screened,
-    clash-free cross of the top distinct basins along graph ``cuts``."""
-
-    every: int = 0
-    cuts: list | None = None
-    mol: object | None = None
-    geom: object | None = None
-    rng: np.random.Generator | None = None
-    count: int = 0
-    best_count: int = 0
-
-    def summary(self, n_steps: int) -> str | None:
-        if self.every <= 0:
-            return None
-        return (
-            f"Graph-subtree crossover: {self.count} move(s) of {n_steps} BO "
-            f"steps ({self.best_count} set new best)."
-        )
-
-
-@dataclass(slots=True)
-class GuardStats:
-    """Counts of evaluations rejected by the run's guards."""
-
-    bond_forms: int = 0  # species guard: relaxation formed a bond
-    bond_breaks: int = 0  # --retain-bonds: relaxation broke a bond
-    collective_clash_rejects: int = 0  # collective moves screened out before evaluation
 
 
 @dataclass(slots=True)
@@ -240,10 +164,6 @@ class OptimizationState:
     # logs mu_min/lb/alpha_max alongside e_eval/e_best/n_calls/wall_s, one lower
     # bound per beta in opts.cert_betas.
     cert_log: Callable | None = None
-    # When True, evaluations also record dE/dtheta and the acquisition GP uses the
-    # gradient-enhanced surrogate (see GradientEnhancedPeriodicGP). Fixed when the
-    # state is built, since it decides whether a gradient buffer exists.
-    use_gradients: bool = False
     # The run's search/surrogate/move settings. The fields below hold only what is
     # resolved from them at run time (the "auto" choices) and mutable run state.
     opts: RunOptions = field(default_factory=RunOptions)
@@ -301,6 +221,11 @@ class OptimizationState:
     def observed_gradients(self) -> torch.Tensor | None:
         """Observed dE/dtheta (n_observations, n_dihedrals), or None if unrecorded."""
         return None if self._grads_buf is None else self._grads_buf[: self._n]
+
+    @property
+    def use_gradients(self) -> bool:
+        """Whether evaluations record dE/dtheta for the gradient-enhanced GP."""
+        return self.opts.use_gradients
 
     @property
     def best_index(self) -> int:
@@ -483,15 +408,14 @@ def _setup_initial_state(
         initial_gradients=torch.tensor(
             np.asarray([start_gradient]), dtype=torch.float64, device=device
         ),
-        use_gradients=use_gradients,
         opts=opts,
         device=device,
         add_entry=add_entry,
         symmetry_orders=symmetry_orders,
-        # The unresolved ("none") lengthscale prior; run_optimization replaces these
-        # with the run's resolved settings.
         surrogate=SurrogateSettings.from_run_options(
-            opts, lengthscale_prior="none", symmetry_orders=symmetry_orders
+            opts,
+            lengthscale_prior=opts.resolve_lengthscale_prior(len(dihedrals)),
+            symmetry_orders=symmetry_orders,
         ),
     )
     # Keep observed_atoms aligned with the initial [0.0] observation.
@@ -900,9 +824,8 @@ def _run_optimization_loop(
         ):
             if (
                 collective_result is None
-                and move_state.prob > 0
+                and move_state.prob > 0  # the move's rng is set whenever prob > 0
                 and len(state.observed_energies) >= warmup
-                and move_state.rng is not None
                 and move_state.rng.random() < move_state.prob
             ):
                 _t0 = time.perf_counter()
@@ -1605,7 +1528,6 @@ def _initialize_run_state(
     # reused for both its auto-enable decision and the move itself. Categories come
     # from torlib SMARTS (category_assignments), independent of the fitted priors;
     # legacy callers that pass only a prior_module still work via its assignments.
-    lengthscale_prior = opts.resolve_lengthscale_prior(n_dihedrals)
     lowmode_prob = opts.resolve_lowmode_prob(n_dihedrals, relax=relax)
     if category_assignments is None and prior_module is not None:
         category_assignments = getattr(prior_module, "univariate_assignments", None)
@@ -1652,9 +1574,6 @@ def _initialize_run_state(
     # collective move's RNG is a fixed offset from the run seed: reproducible, and
     # independent of the torch/numpy streams, so arms stay paired at a fixed seed.
     state = _setup_initial_state(atoms, dihedrals, calc, relax_calc, relax, out_dir, opts)
-    state.surrogate = SurrogateSettings.from_run_options(
-        opts, lengthscale_prior=lengthscale_prior, symmetry_orders=state.symmetry_orders
-    )
     state.lowmode.prob = lowmode_prob
     if lowmode_prob > 0:
         state.lowmode.rng = np.random.default_rng(seed + 99991)

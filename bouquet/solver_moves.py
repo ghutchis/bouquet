@@ -4,9 +4,9 @@ Two alternatives to a standard axis-wise BO step, both a committed geometry chan
 followed by an UNCONSTRAINED relaxation so the dihedrals can slide along the curved
 fold valley a dihedral-pinned step cannot cross:
 
-* Phase 2.5 low-mode / basin-hopping (:func:`low_mode_move`) -- a kick along a
+* the low-mode / basin-hopping move (:func:`low_mode_move`) -- a kick along a
   data-derived (position-PCA) soft mode;
-* Phase 3 category-tied move (:func:`category_move`) -- a low-dimensional move over
+* the category-tied move (:func:`category_move`) -- a low-dimensional move over
   per-SMARTS-category dihedral values (a chemistry-defined REMBO embedding).
 
 Both reach back into :mod:`bouquet.surrogate` for the reduced-space selector but only
@@ -24,6 +24,7 @@ __lazy_modules__ = ["numpy", "torch"]
 import logging
 import math
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -63,6 +64,76 @@ if TYPE_CHECKING:
     from bouquet.solver import OptimizationState
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class LowModeState:
+    """Low-mode / basin-hopping move (see :func:`low_mode_move` and the RunOptions
+    ``lowmode_*`` fields): the resolved move probability, the RNG for the move coin
+    and kick direction, and a tally for the end-of-run log."""
+
+    prob: float = 0.0
+    rng: np.random.Generator | None = None
+    count: int = 0
+
+    def summary(self, n_steps: int) -> str | None:
+        if self.prob <= 0:
+            return None
+        return (
+            f"Phase 2.5: {self.count} low-mode (kick + unconstrained-relax) "
+            f"move(s) of {n_steps} BO steps."
+        )
+
+
+@dataclass(slots=True)
+class CategoryState:
+    """Category-tied collective move (chemistry-defined REMBO; see
+    :func:`category_move` and the RunOptions ``category_*`` fields).
+
+    ``groups`` is the tied-index partition (each dihedral in exactly one group: a
+    real SMARTS category or its own singleton). ``Z`` / ``Y`` are the reduced-space
+    BO buffer: per-category values in degrees and relative energies in eV, one row
+    per move.
+    """
+
+    prob: float = 0.0
+    groups: list | None = None
+    rng: np.random.Generator | None = None
+    count: int = 0
+    Z: list = field(default_factory=list)
+    Y: list = field(default_factory=list)
+
+    def summary(self, n_steps: int, n_dihedrals: int) -> str | None:
+        if self.prob <= 0:
+            return None
+        n_groups = len(self.groups) if self.groups else 0
+        return (
+            f"Phase 3: {self.count} category-tied move(s) of {n_steps} BO "
+            f"steps over {n_groups} categor(y/ies) for {n_dihedrals} dihedrals."
+        )
+
+
+@dataclass(slots=True)
+class CrossoverState:
+    """Graph-aware subtree crossover (see :func:`propose_gc_crossover`): every
+    ``every`` BO steps (from ``opts.gc_warmup`` on) it proposes an MMFF-screened,
+    clash-free cross of the top distinct basins along graph ``cuts``."""
+
+    every: int = 0
+    cuts: list | None = None
+    mol: object | None = None
+    geom: object | None = None
+    rng: np.random.Generator | None = None
+    count: int = 0
+    best_count: int = 0
+
+    def summary(self, n_steps: int) -> str | None:
+        if self.every <= 0:
+            return None
+        return (
+            f"Graph-subtree crossover: {self.count} move(s) of {n_steps} BO "
+            f"steps ({self.best_count} set new best)."
+        )
 
 
 # Phase 2.5 low-mode move relaxation budgets. The constrained pre-relax removes the
@@ -152,12 +223,9 @@ def _collective_result(
     """Finish a collective move: reject it (return None) if the relaxation failed or
     the UNCONSTRAINED relax changed connectivity, else return (relaxed dihedrals [deg], atoms, energy).
 
-    The same species guard ``evaluate_point`` applies to ordinary BO steps, and for
-    the same reason -- but it matters MORE here, because a collective move relaxes
-    without dihedral constraints and so has far more freedom to collapse. Bond
-    FORMATION is checked by default; bond BREAKING stays behind --retain-bonds, as
-    on the BO path. A rejected geometry also resets the calculators, since it may
-    have left a broken SCF solution that would corrupt every later evaluation.
+    This is the :func:`~bouquet.evaluation.species_guard` that ordinary BO steps get,
+    and it matters more here: a collective move relaxes without dihedral constraints,
+    so it has far more freedom to collapse.
     """
     if is_failed(energy):
         # Failed relaxation: reset the calculators (the guard does so on the

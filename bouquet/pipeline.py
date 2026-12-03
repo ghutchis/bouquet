@@ -86,22 +86,17 @@ def load_initial_conformers(
     if not conformers:
         raise ValueError(f"No conformers found in file: {path}")
     stamp_neutral(conformers)
-    logger.info(f"Read {len(conformers)} conformers from {path}")
     return conformers
 
 
-def prepare(
-    config: Configuration, charge: int | None = None, multiplicity: int | None = None
-) -> PreparedRun:
+def prepare(config: Configuration) -> PreparedRun:
     """Build the start structure, calculators, priors and initial design for a run.
 
-    ``charge`` / ``multiplicity`` override the molecule's formal charge and the
-    lowest spin consistent with its electron count; the resolved values are stored
-    on ``config`` (psi4 reads them from there, xtb from the stamped Atoms).
+    Resolves ``config.charge`` / ``config.multiplicity`` when they are None (the
+    molecule's formal charge; the lowest spin consistent with its electron count).
     """
     from rdkit import Chem
 
-    from bouquet.solver import plan_initial_points
     from bouquet.structure import (
         align_conformers_to_mol,
         apply_charge_spin,
@@ -109,10 +104,9 @@ def prepare(
         get_initial_candidates,
         get_initial_structure_from_file,
         initial_pool_size,
-        plan_etkdg_initial_points,
         select_initial_structure,
     )
-    from bouquet.topology import detect_dihedrals, dihedral_angles
+    from bouquet.topology import detect_dihedrals
 
     if config.input_file is None:
         # Embed one ETKDGv3 + MMFF94 pool shared by the start-structure choice
@@ -146,12 +140,10 @@ def prepare(
     # Charge + spin. psi4 reads them from its constructor (via config); xtb reads
     # them off the Atoms (sum of initial charges / magnetic moments), so stamp every
     # candidate too -- they propagate through atoms.copy() into every evaluation.
-    config.charge = charge if charge is not None else Chem.GetFormalCharge(mol)
-    config.multiplicity = (
-        multiplicity
-        if multiplicity is not None
-        else default_multiplicity(candidates[0], config.charge)
-    )
+    if config.charge is None:
+        config.charge = Chem.GetFormalCharge(mol)
+    if config.multiplicity is None:
+        config.multiplicity = default_multiplicity(candidates[0], config.charge)
     for cand in candidates:
         apply_charge_spin(cand, config.charge, config.multiplicity)
 
@@ -195,79 +187,13 @@ def prepare(
         f"Assigned torlib categories to {len(category_assignments)} of {len(dihedrals)} dihedrals"
     )
 
-    # Initial design: ETKDG+MMFF94 distinct clusters (default) or prior peaks
-    # (--init-method peaks). Conformers take precedence; --init-method random leaves
-    # initial_dihedrals=None for Gaussian draws around the start.
+    # Initial design: ETKDG + MMFF94 distinct clusters (default) or prior peaks;
+    # conformers take precedence.
     init_steps = config.resolve_init_steps(len(dihedrals))
     initial_dihedrals = None
-    # Under --auto, cap the number of seeded points so the initial design can't
-    # consume the whole budget and leave zero BO refinement (worst on small
-    # molecules, where a peak grid can be >= the auto total).
-    auto_init_cap = (
-        max(1, auto_total_budget(len(dihedrals)) - DEFAULT_MIN_AUTO_BO_STEPS)
-        if config.auto_steps
-        else None
-    )
-    if dihedrals and config.init_method == "etkdg" and initial_conformers is None:
-        from bouquet.clash import build_feasibility
-
-        feasible = (
-            build_feasibility(
-                init_atoms,
-                mol,
-                dihedrals,
-                threshold=config.run.clash_threshold,
-                exclude_hbonds=config.run.clash_exclude_hbonds,
-            )
-            if config.run.clash_constraint
-            else None
-        )
-        max_init = init_steps if auto_init_cap is None else min(init_steps, auto_init_cap)
-        planned = plan_etkdg_initial_points(
-            mol,
-            init_atoms,
-            dihedrals,
-            max_points=max_init,
-            seed=config.seed,
-            feasible=feasible,
-        )
-        if len(planned) > 0:
-            initial_dihedrals = planned
-        else:
-            # Carry the --auto cap into the random fallback (max_init == init_steps
-            # outside --auto), so it is also the count the BO budget is reduced by.
-            init_steps = max_init
-            logger.info(
-                "ETKDG cluster seeding found no distinct clash-free clusters; "
-                "falling back to random initial guesses."
-            )
-    elif dihedrals and config.init_method == "peaks" and initial_conformers is None:
-        from bouquet.priors import create_prior_module
-
-        planning_module = prior_module
-        if planning_module is None:
-            planning_module = create_prior_module(mol=mol, dihedrals=[d.chain for d in dihedrals])
-        # The grid is best-first, so the --auto cap keeps the most probable mode
-        # combinations.
-        initial_dihedrals = plan_initial_points(
-            planning_module,
-            len(dihedrals),
-            dihedral_angles(init_atoms, dihedrals),
-            init_steps,
-            config.init_grid_budget,
-            config.seed,
-            max_points=auto_init_cap,
-            symmetry_orders=[d.symmetry_order for d in dihedrals],
-        )
-        logger.info(
-            f"Planned {len(initial_dihedrals)} prior-peak initial guesses "
-            f"(grid budget {config.init_grid_budget}"
-            + (
-                f", capped at {auto_init_cap} to keep >= {DEFAULT_MIN_AUTO_BO_STEPS} BO steps"
-                if auto_init_cap is not None
-                else ""
-            )
-            + ")"
+    if dihedrals and initial_conformers is None:
+        initial_dihedrals, init_steps = _plan_initial_design(
+            config, mol, init_atoms, dihedrals, prior_module, init_steps
         )
 
     if initial_conformers is not None:
@@ -304,6 +230,97 @@ def prepare(
     )
 
 
+def _plan_initial_design(
+    config: Configuration,
+    mol: Chem.Mol,
+    init_atoms: Atoms,
+    dihedrals: list[DihedralInfo],
+    prior_module: DihedralPriorModule | None,
+    init_steps: int,
+) -> tuple[np.ndarray | None, int]:
+    """Initial torsion guesses for ``--init-method`` etkdg or peaks.
+
+    Returns ``(initial_dihedrals, init_steps)``: ``initial_dihedrals`` is None for
+    ``random`` (Gaussian draws around the start) or when ETKDG finds no distinct
+    clash-free cluster, in which case ``init_steps`` may be capped under ``--auto``.
+    """
+    from bouquet.solver import plan_initial_points
+    from bouquet.structure import plan_etkdg_initial_points
+    from bouquet.topology import dihedral_angles
+
+    initial_dihedrals = None
+    # Under --auto, cap the number of seeded points so the initial design can't
+    # consume the whole budget and leave zero BO refinement (worst on small
+    # molecules, where a peak grid can be >= the auto total).
+    auto_init_cap = (
+        max(1, auto_total_budget(len(dihedrals)) - DEFAULT_MIN_AUTO_BO_STEPS)
+        if config.auto_steps
+        else None
+    )
+    if config.init_method == "etkdg":
+        from bouquet.clash import build_feasibility
+
+        feasible = (
+            build_feasibility(
+                init_atoms,
+                mol,
+                dihedrals,
+                threshold=config.run.clash_threshold,
+                exclude_hbonds=config.run.clash_exclude_hbonds,
+            )
+            if config.run.clash_constraint
+            else None
+        )
+        max_init = init_steps if auto_init_cap is None else min(init_steps, auto_init_cap)
+        planned = plan_etkdg_initial_points(
+            mol,
+            init_atoms,
+            dihedrals,
+            max_points=max_init,
+            seed=config.seed,
+            feasible=feasible,
+        )
+        if len(planned) > 0:
+            initial_dihedrals = planned
+        else:
+            # Carry the --auto cap into the random fallback (max_init == init_steps
+            # outside --auto), so it is also the count the BO budget is reduced by.
+            init_steps = max_init
+            logger.info(
+                "ETKDG cluster seeding found no distinct clash-free clusters; "
+                "falling back to random initial guesses."
+            )
+    elif config.init_method == "peaks":
+        from bouquet.priors import create_prior_module
+
+        planning_module = prior_module
+        if planning_module is None:
+            planning_module = create_prior_module(mol=mol, dihedrals=[d.chain for d in dihedrals])
+        # The grid is best-first, so the --auto cap keeps the most probable mode
+        # combinations.
+        initial_dihedrals = plan_initial_points(
+            planning_module,
+            len(dihedrals),
+            dihedral_angles(init_atoms, dihedrals),
+            init_steps,
+            config.init_grid_budget,
+            config.seed,
+            max_points=auto_init_cap,
+            symmetry_orders=[d.symmetry_order for d in dihedrals],
+        )
+        logger.info(
+            f"Planned {len(initial_dihedrals)} prior-peak initial guesses "
+            f"(grid budget {config.init_grid_budget}"
+            + (
+                f", capped at {auto_init_cap} to keep >= {DEFAULT_MIN_AUTO_BO_STEPS} BO steps"
+                if auto_init_cap is not None
+                else ""
+            )
+            + ")"
+        )
+    return initial_dihedrals, init_steps
+
+
 def _build_prior_module(
     config: Configuration, mol: Chem.Mol, dihedrals: list[DihedralInfo]
 ) -> DihedralPriorModule | None:
@@ -329,20 +346,18 @@ def _build_prior_module(
     return prior_module
 
 
-def run(
-    config: Configuration, charge: int | None = None, multiplicity: int | None = None
-) -> RunResult:
+def run(config: Configuration) -> RunResult:
     """Prepare and run a search, writing its outputs to ``config.out_dir``.
 
     ``config.out_dir`` must be set (the CLI creates it). Writes ``initial.xyz``,
     ``final.xyz`` and, under ``config.ensemble``, the ensemble files, alongside the
-    search's own outputs. ``charge`` / ``multiplicity`` are as in :func:`prepare`.
+    search's own outputs.
     """
     from bouquet.io import save_ensemble, save_structure
     from bouquet.solver import run_optimization
 
     out_dir = config.out_dir
-    prepared = prepare(config, charge=charge, multiplicity=multiplicity)
+    prepared = prepare(config)
     save_structure(out_dir, prepared.init_atoms, "initial.xyz")
 
     result = run_optimization(

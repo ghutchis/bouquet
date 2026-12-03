@@ -144,6 +144,6 @@ def test_value_only_path_leaves_gradients_nan(butane_calc):
     """With use_gradients off, no gradients are computed (all NaN)."""
     atoms, _, dihedrals, calc = butane_calc
     state = solver._setup_initial_state(atoms, dihedrals, calc, calc, False, None)
-    state.use_gradients = False
+    assert not state.use_gradients  # the default RunOptions
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
     assert torch.isnan(state.observed_gradients).all()

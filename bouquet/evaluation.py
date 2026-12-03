@@ -11,6 +11,7 @@ from __future__ import annotations
 # See bouquet/__init__.py for the lazy-import rationale.
 __lazy_modules__ = ["numpy"]
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from bouquet.assess import (
@@ -29,6 +30,15 @@ if TYPE_CHECKING:
 
     from bouquet.solver import OptimizationState
     from bouquet.topology import DihedralInfo
+
+
+@dataclass(slots=True)
+class GuardStats:
+    """Counts of evaluations rejected by the run's guards."""
+
+    bond_forms: int = 0  # species guard: relaxation formed a bond
+    bond_breaks: int = 0  # --retain-bonds: relaxation broke a bond
+    collective_clash_rejects: int = 0  # collective moves screened out before evaluation
 
 
 def species_guard(
@@ -71,12 +81,10 @@ def evaluate_point(
     """Evaluate a dihedral guess on the start structure, optionally also returning
     dE/dtheta (eV/rad, when ``state.use_gradients``; otherwise None).
 
-    A relaxed geometry that changed connectivity is a different species, not a
-    conformer: it gets the failure energy so it can never be picked as best, and its
-    gradient is dropped so it cannot bias the GP. Without this a collapsed geometry
-    reports a hugely negative energy, becomes the incumbent, and the search never
-    leaves it. A failed evaluation (including a NaN or -inf energy) is likewise
-    stored as the finite failure sentinel, so it never reaches the GP.
+    A geometry the :func:`species_guard` rejects gets the failure energy and no
+    gradient, so a collapsed structure (which reports a hugely negative energy) can
+    never become the incumbent or bias the GP. A failed evaluation, including a NaN
+    or -inf energy, is likewise stored as the finite failure sentinel.
     """
     if state.use_gradients:
         energy, cur_atoms, gradient = evaluate_energy_with_gradient(

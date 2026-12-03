@@ -13,16 +13,21 @@ from bouquet.config import Configuration, RunOptions
 
 def _config(*argv: str) -> Configuration:
     parser = build_parser()
-    args = parser.parse_args(["--smiles", "CCCC", "--seed", "7", *argv])
-    args.energy = args.energy or "gfn2"
-    args.optimizer = args.optimizer or "gfnff"
-    return config_from_args(parser, args)
+    return config_from_args(parser, parser.parse_args(["--smiles", "CCCC", "--seed", "7", *argv]))
 
 
 def test_defaults_map_to_default_configuration():
     config = _config()
     assert config == Configuration(smiles="CCCC", seed=7)
     assert config.run == RunOptions()
+
+
+def test_omitted_seed_and_methods_are_filled_in():
+    parser = build_parser()
+    args = parser.parse_args(["--smiles", "CCCC", "--method", "gfnff"])
+    config = config_from_args(parser, args)
+    assert isinstance(config.seed, int) and args.seed == config.seed
+    assert (args.energy, args.optimizer) == ("gfnff", "gfnff")
 
 
 def test_flags_map_to_configuration_fields(tmp_path):
@@ -81,9 +86,7 @@ def test_bare_priors_flag_selects_the_bundled_priors():
 
 def test_file_input_names_the_run(tmp_path):
     parser = build_parser()
-    args = parser.parse_args(["--file", str(tmp_path / "mol.xyz"), "--seed", "1"])
-    args.energy, args.optimizer = "gfn2", "gfnff"
-    config = config_from_args(parser, args)
+    config = config_from_args(parser, parser.parse_args(["--file", str(tmp_path / "mol.xyz")]))
     assert config.input_file == tmp_path / "mol.xyz"
     assert config.name == "mol"
 
@@ -91,7 +94,7 @@ def test_file_input_names_the_run(tmp_path):
 @pytest.mark.parametrize(
     "argv, message",
     [
-        (["--spin", "0"], "--spin/--multiplicity must be a positive integer"),
+        (["--spin", "0"], "multiplicity"),
         (["--num-steps", "-1"], "num_steps"),
         (["--clash-threshold", "0"], "clash_threshold"),
         (["--lowmode-prob", "2"], "lowmode_prob"),
@@ -126,8 +129,8 @@ def test_main_hands_the_configuration_to_the_pipeline(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_run(config, charge=None, multiplicity=None):
-        seen.update(config=config, charge=charge, multiplicity=multiplicity)
+    def fake_run(config):
+        seen["config"] = config
 
     monkeypatch.setattr(pipeline, "run", fake_run)
     main(
@@ -137,6 +140,6 @@ def test_main_hands_the_configuration_to_the_pipeline(tmp_path, monkeypatch):
     config = seen["config"]
     # --method sets both roles; an explicit --energy wins for its role.
     assert (config.energy_method, config.optimizer_method) == ("gfn2", "gfnff")
-    assert (seen["charge"], seen["multiplicity"]) == (1, 2)
+    assert (config.charge, config.multiplicity) == (1, 2)
     assert config.seed == 3 and config.out_dir == tmp_path
     assert (tmp_path / "run_params.json").exists()
