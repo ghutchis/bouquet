@@ -137,7 +137,7 @@ def _collective_clash_reject(
         feasibility = TorsionFeasibility(TorsionGeometry(anchor, dihedrals), detector)
     feasible = bool(feasibility(np.asarray(target_deg, dtype=float)[None, :])[0])
     if not feasible:
-        state.n_collective_clash_rejects += 1
+        state.guard_stats.collective_clash_rejects += 1
     return not feasible
 
 
@@ -202,8 +202,7 @@ def low_mode_move(
         return None
 
     # Anchor = the incumbent's actual 3D structure (lowest-energy observation).
-    best_idx = int(state.observed_energies.argmin().item())
-    anchor = state.observed_atoms[best_idx]
+    anchor = state.incumbent_atoms
 
     # Kick direction: a random one of the k soft modes (random sign), amplitude
     # ~ lowmode_kick_deg RMS/dih.
@@ -274,7 +273,7 @@ def _sample_category_z_from_prior(state: OptimizationState, rng: np.random.Gener
     mode of that category's fitted 1D von Mises mixture (weighted by mixture weight,
     with a small angular jitter); a uniform (no-preference) category draws uniformly.
     """
-    groups = state.category_groups or []
+    groups = state.category.groups or []
     pm = state.prior_module
     uni_dists = getattr(pm, "univariate_dists", {}) if pm is not None else {}
     z = np.empty(len(groups), dtype=float)
@@ -308,7 +307,7 @@ def category_move(
     kicking along a data-derived PCA direction, it moves along the fixed block-constant
     embedding implied by the SMARTS categories, so a correlated fold is one reduced-space
     point and is reachable from the very first move. The reduced point is recorded in
-    ``state._cat_Z/_cat_Y`` (the low-D BO buffer) before the connectivity check, so even a
+    ``state.category.Z`` / ``Y`` (the low-D BO buffer) before the connectivity check, so even a
     rejected move informs the reduced GP. Returns ``None`` to fall back to a standard step
     (no groups, or a move that broke bonds under --retain-bonds).
 
@@ -317,25 +316,24 @@ def category_move(
     2x larger than necessary -- correct, just not maximally efficient. Per-category period
     is the obvious next refinement.
     """
-    groups = state.category_groups
+    groups = state.category.groups
     if not groups:
         return None
 
-    best_idx = int(state.observed_energies.argmin().item())
-    anchor = state.observed_atoms[best_idx]
+    anchor = state.incumbent_atoms
 
     # Reduced-space point z (one value per category), in degrees. Below the warmup the
     # prior seeds it; after that the reduced-space GP picks it -- the same value-only
     # periodic-GP + LogEI selector the outer loop uses, just over the n_group-dim buffer.
-    if len(state._cat_Z) < state.opts.category_min_moves:
+    if len(state.category.Z) < state.opts.category_min_moves:
         z = _sample_category_z_from_prior(state, rng)
     else:
         # The reduced GP deliberately keeps the package-default surrogate (product
         # kernel, no lengthscale prior, no symmetry folding, no clash region): its
         # inputs are per-category values, not the run's torsions.
         z = select_next_point(
-            torch.tensor(np.asarray(state._cat_Z), dtype=torch.float64, device=state.device),
-            torch.tensor(np.asarray(state._cat_Y), dtype=torch.float64, device=state.device),
+            torch.tensor(np.asarray(state.category.Z), dtype=torch.float64, device=state.device),
+            torch.tensor(np.asarray(state.category.Y), dtype=torch.float64, device=state.device),
             SurrogateSettings(
                 acq_num_restarts=state.opts.acq_num_restarts,
                 acq_raw_samples=state.opts.acq_raw_samples,
@@ -351,8 +349,8 @@ def category_move(
         # A clashed z still teaches the low-D GP -- record it at the failure energy
         # rather than evaluating it, matching the "record before the connectivity
         # check" intent below without paying for (or risking) the evaluation.
-        state._cat_Z.append([float(v) for v in z])
-        state._cat_Y.append(float(RELAX_FAILURE_ENERGY_EV - state.start_energy))
+        state.category.Z.append([float(v) for v in z])
+        state.category.Y.append(float(RELAX_FAILURE_ENERGY_EV - state.start_energy))
         return None
 
     energy, atoms = _collective_kick_relax(target_deg, anchor, dihedrals, calc, relax_calc)
@@ -362,8 +360,8 @@ def category_move(
     # If the species guard rejected a collapsed geometry, record the failure energy
     # rather than the bogus negative collapse energy so it cannot poison the low-D GP.
     recorded_energy = energy if result is not None else RELAX_FAILURE_ENERGY_EV
-    state._cat_Z.append([float(v) for v in z])
-    state._cat_Y.append(float(recorded_energy - state.start_energy))
+    state.category.Z.append([float(v) for v in z])
+    state.category.Y.append(float(recorded_energy - state.start_energy))
     return result
 
 
@@ -466,9 +464,9 @@ def propose_gc_crossover(
     quench (UFF fallback). Returns ``None`` if fewer than 3 distinct basins or
     no novel clash-free offspring exist (caller falls back to standard BO).
     """
-    cuts = state.gc_cuts
-    mol_ref = state.gc_mol
-    rng = state.gc_rng
+    cuts = state.crossover.cuts
+    mol_ref = state.crossover.mol
+    rng = state.crossover.rng
     if not cuts or mol_ref is None or rng is None:
         return None
 
@@ -519,13 +517,13 @@ def propose_gc_crossover(
     # Fast MMFF94 (UFF fallback) 20-step quench on 3D offspring coordinates
     from bouquet.clash import TorsionGeometry
 
-    if state.gc_geom is None:
-        state.gc_geom = (
+    if state.crossover.geom is None:
+        state.crossover.geom = (
             state.clash_feasibility.geometry
             if state.clash_feasibility is not None
             else TorsionGeometry(state.start_atoms, dihedrals)
         )
-    quenched = _mmff_quench(mol_ref, state.gc_geom.build_batch(pool))
+    quenched = _mmff_quench(mol_ref, state.crossover.geom.build_batch(pool))
     if quenched is None:
         # No ranking is possible, so let the caller fall back to a standard BO step.
         return None

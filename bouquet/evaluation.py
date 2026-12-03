@@ -41,7 +41,7 @@ def species_guard(
 
     A relaxed geometry that changed connectivity is a different species, not a
     conformer. Bond FORMATION is checked by default; bond BREAKING only under
-    --retain-bonds. Rejections bump ``state.n_bond_forms`` / ``n_bond_breaks``.
+    --retain-bonds. Rejections are counted in ``state.guard_stats``.
 
     A rejected or failed evaluation may have left the calculator holding a broken
     SCF solution that would corrupt every later point, so ``calcs`` are reset on
@@ -50,10 +50,10 @@ def species_guard(
     rejected = False
     if state.required_bonds is not None and not is_failed(energy):
         if state.check_bond_forms and bonds_formed(atoms, state.required_bonds):
-            state.n_bond_forms += 1
+            state.guard_stats.bond_forms += 1
             rejected = True
         elif state.check_bond_breaks and bonds_broken(atoms, state.required_bonds):
-            state.n_bond_breaks += 1
+            state.guard_stats.bond_breaks += 1
             rejected = True
     if rejected or is_failed(energy):
         reset_calculators(*(c for c in calcs if c is not None))

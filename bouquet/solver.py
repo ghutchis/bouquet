@@ -106,6 +106,85 @@ def _get_device() -> torch.device:
 
 
 @dataclass(slots=True)
+class LowModeState:
+    """Low-mode / basin-hopping move (see :func:`low_mode_move` and the RunOptions
+    ``lowmode_*`` fields): the resolved move probability, the RNG for the move coin
+    and kick direction, and a tally for the end-of-run log."""
+
+    prob: float = 0.0
+    rng: np.random.Generator | None = None
+    count: int = 0
+
+    def summary(self, n_steps: int) -> str | None:
+        if self.prob <= 0:
+            return None
+        return (
+            f"Phase 2.5: {self.count} low-mode (kick + unconstrained-relax) "
+            f"move(s) of {n_steps} BO steps."
+        )
+
+
+@dataclass(slots=True)
+class CategoryState:
+    """Category-tied collective move (chemistry-defined REMBO; see
+    :func:`category_move` and the RunOptions ``category_*`` fields).
+
+    ``groups`` is the tied-index partition (each dihedral in exactly one group: a
+    real SMARTS category or its own singleton). ``Z`` / ``Y`` are the reduced-space
+    BO buffer: per-category values in degrees and relative energies in eV, one row
+    per move.
+    """
+
+    prob: float = 0.0
+    groups: list | None = None
+    rng: np.random.Generator | None = None
+    count: int = 0
+    Z: list = field(default_factory=list)
+    Y: list = field(default_factory=list)
+
+    def summary(self, n_steps: int, n_dihedrals: int) -> str | None:
+        if self.prob <= 0:
+            return None
+        n_groups = len(self.groups) if self.groups else 0
+        return (
+            f"Phase 3: {self.count} category-tied move(s) of {n_steps} BO "
+            f"steps over {n_groups} categor(y/ies) for {n_dihedrals} dihedrals."
+        )
+
+
+@dataclass(slots=True)
+class CrossoverState:
+    """Graph-aware subtree crossover (see :func:`propose_gc_crossover`): every
+    ``every`` BO steps (from ``opts.gc_warmup`` on) it proposes an MMFF-screened,
+    clash-free cross of the top distinct basins along graph ``cuts``."""
+
+    every: int = 0
+    cuts: list | None = None
+    mol: object | None = None
+    geom: object | None = None
+    rng: np.random.Generator | None = None
+    count: int = 0
+    best_count: int = 0
+
+    def summary(self, n_steps: int) -> str | None:
+        if self.every <= 0:
+            return None
+        return (
+            f"Graph-subtree crossover: {self.count} move(s) of {n_steps} BO "
+            f"steps ({self.best_count} set new best)."
+        )
+
+
+@dataclass(slots=True)
+class GuardStats:
+    """Counts of evaluations rejected by the run's guards."""
+
+    bond_forms: int = 0  # species guard: relaxation formed a bond
+    bond_breaks: int = 0  # --retain-bonds: relaxation broke a bond
+    collective_clash_rejects: int = 0  # collective moves screened out before evaluation
+
+
+@dataclass(slots=True)
 class OptimizationState:
     """Tracks the state of a Bayesian optimization run."""
 
@@ -148,9 +227,7 @@ class OptimizationState:
     required_bonds: set | None = None
     check_bond_forms: bool = True
     check_bond_breaks: bool = False
-    n_bond_breaks: int = 0
-    n_bond_forms: int = 0
-    n_collective_clash_rejects: int = 0
+    guard_stats: GuardStats = field(default_factory=GuardStats)
     # E-E0 (eV) of the final constrained relaxation, for result.json; None until the
     # single-best finish runs it (the ensemble finish usually does not).
     e_e0_constrained: float | None = None
@@ -177,37 +254,10 @@ class OptimizationState:
     # resolved lengthscale prior and the molecule's symmetry orders).
     surrogate: SurrogateSettings = field(default_factory=SurrogateSettings)
 
-    # Low-mode / basin-hopping move (see low_mode_move and the RunOptions lowmode_*
-    # fields). lowmode_prob is the resolved move probability; lowmode_rng drives the
-    # move coin and kick direction; lowmode_count tallies moves for the end-of-run log.
-    lowmode_prob: float = 0.0
-    lowmode_rng: np.random.Generator | None = None
-    lowmode_count: int = 0
-
-    # Category-tied collective move (chemistry-defined REMBO; see category_move and
-    # the RunOptions category_* fields). category_prob is the resolved probability.
-    #   category_groups -- the tied-index partition (list of index lists), built at
-    #                      setup from the SMARTS categories; each dihedral is in exactly
-    #                      one group (a real category, or its own singleton).
-    #   _cat_Z / _cat_Y -- the reduced-space BO buffer (per-category values in degrees,
-    #                      relative eV), grown one row per category move.
-    category_prob: float = 0.0
-    category_groups: list | None = None
-    category_rng: np.random.Generator | None = None
-    category_count: int = 0
-    _cat_Z: list = field(default_factory=list)
-    _cat_Y: list = field(default_factory=list)
-
-    # Graph-aware genetic subtree crossover: every gc_every BO steps (resolved; from
-    # step opts.gc_warmup on), proposes an MMFF-screened novel clash-free subtree
-    # cross of top distinct basins and evaluates it on the same BO surface.
-    gc_every: int = 0
-    gc_cuts: list | None = None
-    gc_mol: object | None = None
-    gc_geom: object | None = None
-    gc_rng: np.random.Generator | None = None
-    gc_count: int = 0
-    gc_best_count: int = 0
+    # Collective moves and crossover: resolved settings, RNGs and tallies.
+    lowmode: LowModeState = field(default_factory=LowModeState)
+    category: CategoryState = field(default_factory=CategoryState)
+    crossover: CrossoverState = field(default_factory=CrossoverState)
 
     # PiBO: the prior and its current (decaying) exponent.
     prior_module: DihedralPriorModule | None = None
@@ -251,6 +301,21 @@ class OptimizationState:
     def observed_gradients(self) -> torch.Tensor | None:
         """Observed dE/dtheta (n_observations, n_dihedrals), or None if unrecorded."""
         return None if self._grads_buf is None else self._grads_buf[: self._n]
+
+    @property
+    def best_index(self) -> int:
+        """Index of the lowest-energy observation."""
+        return int(self.observed_energies.argmin().item())
+
+    @property
+    def best_energy(self) -> float:
+        """Lowest observed relative energy (eV)."""
+        return self.observed_energies.min().item()
+
+    @property
+    def incumbent_atoms(self) -> Atoms:
+        """Structure of the lowest-energy observation."""
+        return self.observed_atoms[self.best_index]
 
     def reserve(self, additional: int) -> None:
         """Ensure room for ``additional`` more observations without reallocating.
@@ -753,7 +818,7 @@ def _log_improvement_geometry(
     if n_calls is None:
         n_calls = len(state.observed_energies)
     if e_e0_eV is None:
-        e_e0_eV = state.observed_energies.min().item()
+        e_e0_eV = state.best_energy
     comment = f"n_calls={n_calls} e_e0_eV={e_e0_eV:.6f} kind={kind}"
     append_xyz_frame(state.opts.geom_log_path, atoms, comment)
 
@@ -795,7 +860,7 @@ def _run_optimization_loop(
     # Geometry trail (benchmark): snapshot the best after the initial guesses, so a
     # global minimum already found in the init phase is captured before any BO step.
     if state.opts.geom_log_path is not None and len(state.observed_energies):
-        best_idx = state.observed_energies.argmin().item()
+        best_idx = state.best_index
         _log_improvement_geometry(
             state,
             state.observed_atoms[best_idx],
@@ -826,32 +891,22 @@ def _run_optimization_loop(
         collective_result = None
         used_gc = False
         t_collective = 0.0
-        if (
-            state.category_prob > 0
-            and len(state.observed_energies) >= state.opts.category_warmup
-            and state.category_rng is not None
-            and state.category_rng.random() < state.category_prob
+        for move, move_state, warmup in (
+            (category_move, state.category, state.opts.category_warmup),
+            (low_mode_move, state.lowmode, state.opts.lowmode_warmup),
         ):
-            _t0 = time.perf_counter()
-            collective_result = category_move(
-                state, dihedrals, calc, relax_calc, state.category_rng
-            )
-            t_collective += time.perf_counter() - _t0
-            if collective_result is not None:
-                state.category_count += 1
-
-        if (
-            collective_result is None
-            and state.lowmode_prob > 0
-            and len(state.observed_energies) >= state.opts.lowmode_warmup
-            and state.lowmode_rng is not None
-            and state.lowmode_rng.random() < state.lowmode_prob
-        ):
-            _t0 = time.perf_counter()
-            collective_result = low_mode_move(state, dihedrals, calc, relax_calc, state.lowmode_rng)
-            t_collective += time.perf_counter() - _t0
-            if collective_result is not None:
-                state.lowmode_count += 1
+            if (
+                collective_result is None
+                and move_state.prob > 0
+                and len(state.observed_energies) >= warmup
+                and move_state.rng is not None
+                and move_state.rng.random() < move_state.prob
+            ):
+                _t0 = time.perf_counter()
+                collective_result = move(state, dihedrals, calc, relax_calc, move_state.rng)
+                t_collective += time.perf_counter() - _t0
+                if collective_result is not None:
+                    move_state.count += 1
 
         if collective_result is not None:
             next_coords, cur_atoms, energy = collective_result
@@ -872,13 +927,17 @@ def _run_optimization_loop(
             next_coords = None
             cert_out = {} if state.cert_log is not None else None
             _t0 = time.perf_counter()
-            if state.gc_every > 0 and step >= state.opts.gc_warmup and (step % state.gc_every == 0):
+            if (
+                state.crossover.every > 0
+                and step >= state.opts.gc_warmup
+                and step % state.crossover.every == 0
+            ):
                 next_coords = propose_gc_crossover(state, dihedrals)
                 if next_coords is not None:
                     # No GP fit ran on a GC step, so cert_out keeps no posterior
                     # fields; the timings are filled in below as for a BO step.
                     used_gc = True
-                    state.gc_count += 1
+                    state.crossover.count += 1
             if next_coords is None:
                 # Time the two cost centers separately: GP fit/condition + acquisition
                 # optimization (t_select) vs the xTB energy evaluation + relaxation (t_eval).
@@ -920,10 +979,10 @@ def _run_optimization_loop(
             f"Evaluated energy in step {step + 1: >3}/{n_steps}. Energy-E0: {rel_energy:12.6f}"
         )
 
-        if rel_energy < state.observed_energies.min().item():
+        if rel_energy < state.best_energy:
             state.best_step = step
             if used_gc:
-                state.gc_best_count += 1
+                state.crossover.best_count += 1
             if out_dir is not None:
                 save_structure(out_dir, cur_atoms, "current_best.xyz")
             # Geometry trail: this BO point is a new best-so-far. n_calls matches the
@@ -947,7 +1006,7 @@ def _run_optimization_loop(
             state.cert_log(
                 step,
                 rel_energy,
-                state.observed_energies.min().item(),
+                state.best_energy,
                 len(state.observed_energies),
                 time.perf_counter() - loop_start,
                 cert_out,
@@ -957,22 +1016,13 @@ def _run_optimization_loop(
         if state.prior_module is not None:
             state.prior_exponent *= state.opts.prior_exponent_decay
 
-    if state.lowmode_prob > 0:
-        logger.info(
-            f"Phase 2.5: {state.lowmode_count} low-mode (kick + unconstrained-relax) "
-            f"move(s) of {n_steps} BO steps."
-        )
-    if state.category_prob > 0:
-        n_groups = len(state.category_groups) if state.category_groups else 0
-        logger.info(
-            f"Phase 3: {state.category_count} category-tied move(s) of {n_steps} BO "
-            f"steps over {n_groups} categor(y/ies) for {len(dihedrals)} dihedrals."
-        )
-    if state.gc_every > 0:
-        logger.info(
-            f"Graph-subtree crossover: {state.gc_count} move(s) of {n_steps} BO "
-            f"steps ({state.gc_best_count} set new best)."
-        )
+    for line in (
+        state.lowmode.summary(n_steps),
+        state.category.summary(n_steps, len(dihedrals)),
+        state.crossover.summary(n_steps),
+    ):
+        if line:
+            logger.info(line)
 
 
 def _write_run_result(
@@ -999,9 +1049,12 @@ def _write_run_result(
         start_energy = state.start_energy
     clash = state.clash_feasibility if searched else None
 
-    def count(attr: str) -> int:
-        return getattr(state, attr) if searched else 0
-
+    # The zero-rotor path ran no search: report empty tallies.
+    lowmode, category, crossover, stats = (
+        (state.lowmode, state.category, state.crossover, state.guard_stats)
+        if searched
+        else (LowModeState(), CategoryState(), CrossoverState(), GuardStats())
+    )
     milestones = (
         _search_milestones(state)
         if searched
@@ -1017,17 +1070,17 @@ def _write_run_result(
         "e_e0_constrained_eV": None if e_e0_constrained is None else float(e_e0_constrained),
         "ensemble_size": len(ensemble) if ensemble is not None else None,
         "n_calls": len(state.observed_energies) if searched else 1,
-        "init_steps": count("init_steps"),
+        "init_steps": state.init_steps if searched else 0,
         **milestones,
         "moves": {
-            "lowmode": count("lowmode_count"),
-            "category": count("category_count"),
-            "graph_crossover": count("gc_count"),
+            "lowmode": lowmode.count,
+            "category": category.count,
+            "graph_crossover": crossover.count,
         },
         "rejections": {
-            "bond_formed": count("n_bond_forms"),
-            "bond_broken": count("n_bond_breaks"),
-            "collective_clash": count("n_collective_clash_rejects"),
+            "bond_formed": stats.bond_forms,
+            "bond_broken": stats.bond_breaks,
+            "collective_clash": stats.collective_clash_rejects,
             "clash_screened": clash.n_screened if clash is not None else 0,
             "clash_rejected": clash.n_rejected if clash is not None else 0,
         },
@@ -1122,7 +1175,7 @@ def _perform_final_relaxation(
     Returns:
         (Final optimized Atoms structure, its energy relative to state.start_energy)
     """
-    best_idx = state.observed_energies.argmin().item()
+    best_idx = state.best_index
     best_coords = state.observed_coords[best_idx].cpu().numpy()
 
     milestones = _search_milestones(state)
@@ -1520,18 +1573,17 @@ def run_optimization(
     state.surrogate = SurrogateSettings.from_run_options(
         opts, lengthscale_prior=lengthscale_prior, symmetry_orders=state.symmetry_orders
     )
-    state.lowmode_prob = lowmode_prob
+    state.lowmode.prob = lowmode_prob
     if lowmode_prob > 0:
-        state.lowmode_rng = np.random.default_rng(seed + 99991)
-    state.category_prob = category_prob
+        state.lowmode.rng = np.random.default_rng(seed + 99991)
+    state.category.prob = category_prob
     if category_prob > 0:
-        state.category_groups = category_groups
-        state.category_rng = np.random.default_rng(seed + 88883)
-    if category_prob > 0:
+        state.category.groups = category_groups
+        state.category.rng = np.random.default_rng(seed + 88883)
         logger.info(
-            f"Phase 3 category move enabled: {len(state.category_groups)} categor(y/ies) "
+            f"Phase 3 category move enabled: {len(category_groups)} categor(y/ies) "
             f"for {len(dihedrals)} dihedrals (embedding dim "
-            f"{len(state.category_groups)})."
+            f"{len(category_groups)})."
         )
 
     # Species guard: adopt the (relaxed) start structure's covalent bond set as the
@@ -1574,10 +1626,10 @@ def run_optimization(
     if gc_every > 0:
         gc_cuts = build_graph_cuts(mol, dihedrals)
         if gc_cuts:
-            state.gc_every = gc_every
-            state.gc_cuts = gc_cuts
-            state.gc_mol = mol
-            state.gc_rng = np.random.default_rng(seed + 77773)
+            state.crossover.every = gc_every
+            state.crossover.cuts = gc_cuts
+            state.crossover.mol = mol
+            state.crossover.rng = np.random.default_rng(seed + 77773)
             logger.info(
                 f"Graph-subtree crossover enabled: every {gc_every} BO step(s) "
                 f"(warmup {opts.gc_warmup}, {len(gc_cuts)} graph cut(s))."
@@ -1613,18 +1665,19 @@ def run_optimization(
     # Run Bayesian optimization loop
     _run_optimization_loop(state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=seed)
 
-    if state.n_bond_forms:
+    stats = state.guard_stats
+    if stats.bond_forms:
         logger.info(
-            f"Species guard: rejected {state.n_bond_forms} evaluation(s) whose "
+            f"Species guard: rejected {stats.bond_forms} evaluation(s) whose "
             f"relaxation formed a new bond (collapsed geometry)."
         )
-    if state.n_bond_breaks:
+    if stats.bond_breaks:
         logger.info(
-            f"--retain-bonds: rejected {state.n_bond_breaks} evaluation(s) that broke a bond."
+            f"--retain-bonds: rejected {stats.bond_breaks} evaluation(s) that broke a bond."
         )
-    if state.n_collective_clash_rejects:
+    if stats.collective_clash_rejects:
         logger.info(
-            f"Clash constraint: rejected {state.n_collective_clash_rejects} collective "
+            f"Clash constraint: rejected {stats.collective_clash_rejects} collective "
             f"move(s) before evaluation."
         )
     if state.clash_feasibility is not None and state.clash_feasibility.n_screened:

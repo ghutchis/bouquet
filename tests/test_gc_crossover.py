@@ -69,19 +69,19 @@ def test_propose_gc_crossover_novel_clash_free_and_deterministic():
     calc = RDKitMMFFCalculator(mol)
     state = _setup_initial_state(atoms, dihs, calc, calc, relax=False, out_dir=None)
     state.clash_feasibility = build_feasibility(atoms, mol, dihs)
-    state.gc_cuts = build_graph_cuts(mol, dihs)
-    state.gc_mol = mol
+    state.crossover.cuts = build_graph_cuts(mol, dihs)
+    state.crossover.mol = mol
 
     # Too few distinct basins (< 3) returns None cleanly
-    state.gc_rng = np.random.default_rng(123)
+    state.crossover.rng = np.random.default_rng(123)
     assert propose_gc_crossover(state, dihs) is None
 
     # Populate with diverse random observations
     _evaluate_initial_guesses(state, dihs, calc, calc, False, 10, seed=5, initial_conformers=None)
 
-    state.gc_rng = np.random.default_rng(42)
+    state.crossover.rng = np.random.default_rng(42)
     cand1 = propose_gc_crossover(state, dihs)
-    state.gc_rng = np.random.default_rng(42)
+    state.crossover.rng = np.random.default_rng(42)
     cand2 = propose_gc_crossover(state, dihs)
 
     assert cand1 is not None

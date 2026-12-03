@@ -693,7 +693,7 @@ def perform_ensemble_exploration(
         # New-basin bookkeeping: only in-window, non-failed points can seed a
         # basin, and only if far enough (in wrapped torsion space) from every
         # known basin -- a coarse in-search analog of the final RMSD dedup.
-        e_min = state.observed_energies.min().item()
+        e_min = state.best_energy
         is_new = False
         if not is_failed_rel(rel) and rel <= e_min + delta_eV:
             c = torch.as_tensor(coords_deg, dtype=dtype, device=device)

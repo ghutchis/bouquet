@@ -15,6 +15,7 @@ import pytest
 from ase import Atoms
 
 from bouquet.config import RELAX_FAILURE_ENERGY_EV, RunOptions
+from bouquet.solver import CategoryState, GuardStats
 from bouquet.solver_moves import _collective_clash_reject, _collective_result
 from bouquet.topology import DihedralInfo
 
@@ -27,9 +28,7 @@ class _State:
         self.required_bonds = None
         self.check_bond_forms = True
         self.check_bond_breaks = False
-        self.n_bond_forms = 0
-        self.n_bond_breaks = 0
-        self.n_collective_clash_rejects = 0
+        self.guard_stats = GuardStats()
         self.__dict__.update(kw)
 
 
@@ -55,12 +54,12 @@ class TestClashPreScreen:
     def test_rejects_an_infeasible_proposal(self):
         state = _State(clash_feasibility=lambda a: np.zeros(len(np.atleast_2d(a)), bool))
         assert _collective_clash_reject(state, np.array([10.0, 20.0]))
-        assert state.n_collective_clash_rejects == 1
+        assert state.guard_stats.collective_clash_rejects == 1
 
     def test_accepts_a_feasible_proposal(self):
         state = _State(clash_feasibility=lambda a: np.ones(len(np.atleast_2d(a)), bool))
         assert not _collective_clash_reject(state, np.array([10.0, 20.0]))
-        assert state.n_collective_clash_rejects == 0
+        assert state.guard_stats.collective_clash_rejects == 0
 
     def test_no_constraint_configured_is_a_no_op(self):
         state = _State(clash_feasibility=None)
@@ -107,7 +106,7 @@ class TestSpeciesGuardOnCollectiveResult:
         collapsed = Atoms("CCCC", positions=[[0, 0, 0], [1.5, 0, 0], [0.8, 0.7, 0], [1.4, 1.0, 0]])
         state = _State(required_bonds=reference)
         assert _collective_result(state, collapsed, -5.0, dihedrals) is None
-        assert state.n_bond_forms == 1
+        assert state.guard_stats.bond_forms == 1
 
     def test_accepts_an_intact_geometry(self, chain):
         atoms, dihedrals, reference = chain
@@ -116,7 +115,7 @@ class TestSpeciesGuardOnCollectiveResult:
         assert out is not None
         coords, got, energy = out
         assert energy == -5.0 and len(coords) == 1
-        assert state.n_bond_forms == 0
+        assert state.guard_stats.bond_forms == 0
 
     @pytest.mark.parametrize("energy", [RELAX_FAILURE_ENERGY_EV, float("nan")])
     def test_rejects_a_failed_relaxation(self, chain, energy):
@@ -138,7 +137,7 @@ class TestSpeciesGuardOnCollectiveResult:
         )
         state = _State(required_bonds=reference, check_bond_breaks=True)
         assert _collective_result(state, broken, -5.0, dihedrals) is None
-        assert state.n_bond_breaks == 1
+        assert state.guard_stats.bond_breaks == 1
 
 
 class TestCalculatorResetOnCollectiveRejection:
@@ -199,15 +198,14 @@ class TestEveryCollectiveMoveIsGuarded:
         )
         state = _State(
             required_bonds=reference,
-            category_groups=[[0]],
+            category=CategoryState(groups=[[0]]),
             opts=RunOptions(category_min_moves=6),
             prior_module=None,
             observed_atoms=[atoms],
+            incumbent_atoms=atoms,
             observed_energies=torch.tensor([0.0], dtype=torch.float64),
             observed_coords=torch.tensor([[180.0]], dtype=torch.float64),
             start_energy=-10.0,
-            _cat_Z=[],
-            _cat_Y=[],
         )
         monkeypatch.setattr(
             solver_moves, "_collective_kick_relax", lambda *a, **kw: (-5000.0, collapsed)
@@ -216,8 +214,8 @@ class TestEveryCollectiveMoveIsGuarded:
             state, dihedrals, _SpyCalc(), _SpyCalc(), np.random.default_rng(0)
         )
         assert out is None
-        assert len(state._cat_Y) == 1
-        assert state._cat_Y[0] == pytest.approx(RELAX_FAILURE_ENERGY_EV - state.start_energy)
+        assert len(state.category.Y) == 1
+        assert state.category.Y[0] == pytest.approx(RELAX_FAILURE_ENERGY_EV - state.start_energy)
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("-inf"), float("inf")])
