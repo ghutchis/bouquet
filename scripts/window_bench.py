@@ -77,7 +77,6 @@ SUGGESTED_ARMS = {
 
 
 def run(args: argparse.Namespace) -> None:
-    runner.require_single_surface(args.energy, args.optimizer)
     # The certificate is what makes the matched-step comparison possible once the
     # baseline censors; the geometry trail feeds the RMSD-identity criterion.
     args.certificate = True
@@ -102,10 +101,10 @@ def _configure_run(r) -> None:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         CONFIG_NAMES,
-        None,
         BASELINE_LABEL,
         description=__doc__,
         configure_run=_configure_run,
         run=run,
         run_help="Run the gradient-window arms, paired",
+        single_surface=True,
     )

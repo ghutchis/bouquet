@@ -49,4 +49,6 @@ def build_configurations() -> dict:
 
 if __name__ == "__main__":
     # No gradients here, so no single-surface requirement.
-    cli.run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL, description=__doc__)
+    cli.run_sweep_cli(
+        CONFIG_NAMES, BASELINE_LABEL, build_configurations=build_configurations, description=__doc__
+    )

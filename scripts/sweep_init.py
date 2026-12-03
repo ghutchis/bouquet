@@ -30,8 +30,6 @@ full budget, so the trajectory view is the primary comparison.
 
 from _bench import cli, manifest, runner
 
-# Shared sweep machinery (same directory).
-
 CONFIG_NAMES = ["random", "peaks"]
 BASELINE_LABEL = "random"
 
@@ -76,7 +74,6 @@ def _run(args) -> None:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         CONFIG_NAMES,
-        None,
         BASELINE_LABEL,
         description=__doc__,
         gradients_default=True,

@@ -22,9 +22,8 @@ import argparse
 import csv
 from pathlib import Path
 
-from _bench import runner
-
 # Reuse the sweep's column schemas so the rewritten files stay canonical.
+from _bench import runner
 
 
 def _rewrite(path: Path, fieldnames: list, match) -> tuple[int, int]:

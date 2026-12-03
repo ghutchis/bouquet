@@ -20,9 +20,7 @@ ENERGY_CHOICES = list(CalculatorFactory.available_methods())
 PRIORS_FILE_DEFAULT = "bouquet/data/gfn2_priors.json"
 
 
-def add_run_args(
-    parser, config_names, priors_default=PRIORS_FILE_DEFAULT, gradients_default=None
-) -> None:
+def add_run_args(parser, config_names, gradients_default=None) -> None:
     """Shared 'run' arguments. ``gradients_default``: if not None, add a
     --use-gradients/--no-use-gradients flag with that default; when set, every arm
     gets --use-gradients appended (single-surface check enforced). Sweeps that vary
@@ -39,7 +37,7 @@ def add_run_args(
     parser.add_argument(
         "--configs", default=None, help=f"Comma-separated subset of: {', '.join(config_names)}"
     )
-    parser.add_argument("--priors-file", default=priors_default)
+    parser.add_argument("--priors-file", default=PRIORS_FILE_DEFAULT)
     # Default both methods to gfnff: it is fast and, being a single surface, satisfies
     # the gradient single-surface requirement (energy == optimizer under --relax), so
     # gradients can be enabled across every arm.
@@ -163,17 +161,6 @@ def add_run_args(
     )
 
 
-def accept_multi_input(parser) -> None:
-    """Let the single-file ``input`` positional added by ``add_analyze_args`` /
-    ``add_traj_args`` accept many files, so an ``analyze <stem>_s*.csv`` glob over a
-    distributed SLURM array's per-(seed, arm) output works. Pair with
-    ``concat_sweep_csvs`` in the subcommand handler."""
-    for action in parser._actions:
-        if action.dest == "input":
-            action.nargs = "+"
-            action.help = "per-(seed, arm) sweep CSV(s); concatenated"
-
-
 def concat_sweep_csvs(paths, drop_traj: bool = True) -> Path:
     """Concatenate the per-(seed, arm) CSVs a distributed array writes into one tidy CSV
     (``analyze``/``trajectory`` each read a single file). ``drop_traj`` filters out
@@ -197,7 +184,9 @@ def concat_sweep_csvs(paths, drop_traj: bool = True) -> Path:
 
 
 def add_analyze_args(parser) -> None:
-    parser.add_argument("input", type=Path, help="Tidy sweep CSV from 'run'")
+    parser.add_argument(
+        "input", type=Path, nargs="+", help="Tidy sweep CSV(s) from 'run'; concatenated"
+    )
     parser.add_argument(
         "--baseline", default=None, help="Override the baseline config label for paired comparisons"
     )
@@ -245,7 +234,12 @@ def add_analyze_args(parser) -> None:
 
 
 def add_traj_args(parser) -> None:
-    parser.add_argument("input", type=Path, help="Trajectory CSV from 'run' (..._traj.csv)")
+    parser.add_argument(
+        "input",
+        type=Path,
+        nargs="+",
+        help="Trajectory CSV(s) from 'run' (..._traj.csv); concatenated",
+    )
     parser.add_argument(
         "--baseline", default=None, help="Override the baseline config label for paired comparisons"
     )
@@ -280,37 +274,39 @@ def add_traj_args(parser) -> None:
 
 def run_sweep_cli(
     config_names: list[str],
-    build_configurations: Callable[[], dict[str, list[str]]] | None,
     baseline_label: str,
-    description: str | None = None,
-    single_surface: bool = False,
     *,
+    build_configurations: Callable[[], dict[str, list[str]]] | None = None,
     run: Callable[[argparse.Namespace], None] | None = None,
     configure_run: Callable[[argparse.ArgumentParser], None] | None = None,
+    single_surface: bool = False,
     gradients_default: bool | None = None,
+    description: str | None = None,
     run_help: str = "Run the sweep",
 ) -> None:
     """Full run/analyze/traj command-line front-end for a sweep script.
 
     The run/analyze/traj subcommand wiring is identical across the sweep scripts, so it
-    lives here: a script collapses to its ``CONFIG_NAMES``, ``build_configurations``
-    (arm -> extra CLI args) and baseline label. ``single_surface=True`` runs the
-    energy==optimizer check before the sweep (needed by gradient arms). A script whose
-    ``run`` needs more adds its flags with ``configure_run(parser)`` and/or replaces the
-    default sweep with ``run(args)``; ``gradients_default`` is passed to
-    :func:`add_run_args`. The distributed SLURM array writes one CSV per (seed, arm);
+    lives here: a script collapses to its ``CONFIG_NAMES``, baseline label, and either
+    ``build_configurations`` (arm -> extra CLI args, run as a plain sweep) or its own
+    ``run(args)``. ``configure_run(parser)`` adds script-specific run flags;
+    ``single_surface=True`` checks energy == optimizer before running (gradient arms
+    need it); ``gradients_default`` is passed to :func:`add_run_args`. The distributed SLURM array writes one CSV per (seed, arm);
     ``analyze``/``traj`` accept the glob and concatenate (dropping ``*_traj.csv`` for
     ``analyze``). Usage::
 
         if __name__ == "__main__":
-            run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL,
+            run_sweep_cli(CONFIG_NAMES, BASELINE_LABEL, build_configurations=build_configurations,
                           description=__doc__, single_surface=True)
     """
 
     def _run(args: argparse.Namespace) -> None:
         if single_surface:
             require_single_surface(args.energy, args.optimizer)
-        run_sweep(args, build_configurations())
+        if run is not None:
+            run(args)
+        else:
+            run_sweep(args, build_configurations())
 
     def _analyze(args: argparse.Namespace) -> None:
         args.input = concat_sweep_csvs(args.input, drop_traj=True)
@@ -329,16 +325,14 @@ def run_sweep_cli(
     add_run_args(r, config_names, gradients_default=gradients_default)
     if configure_run is not None:
         configure_run(r)
-    r.set_defaults(func=run if run is not None else _run)
+    r.set_defaults(func=_run)
 
     a = sub.add_parser("analyze", help="Summarize sweep CSV(s) from the array")
     add_analyze_args(a)
-    accept_multi_input(a)
     a.set_defaults(func=_analyze)
 
     t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
     add_traj_args(t)
-    accept_multi_input(t)
     t.set_defaults(func=_traj)
 
     args = p.parse_args()

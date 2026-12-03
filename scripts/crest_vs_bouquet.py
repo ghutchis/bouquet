@@ -35,9 +35,9 @@ matplotlib.use("Agg")
 
 import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
-from _bench.reference import ReferenceSet
+from _bench.refset import ReferenceSet
 from _bench.units import EV_TO_KCAL as KCAL
-from stop_rules import ring_class  # noqa: E402
+from stop_rules import ring_class
 
 
 def load_refs(dirs):

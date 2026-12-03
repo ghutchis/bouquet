@@ -74,15 +74,14 @@ from pathlib import Path
 
 import numpy as np
 
-# scripts/ is importable as a flat dir when run from the repo root (reference.py sits
-# beside this file); reuse its GFN2 relaxation + CREST-cell + trail readers verbatim.
-import reference as ref  # noqa: E402  (_gfnff_calc, _optimize, _read_refined_xyz, _read_trail, KCAL)
-from _bench.reference import ReferenceSet
+# Reuse reference.py's GFN2 relaxation, CREST-cell and trail readers verbatim.
+import reference as ref  # _gfnff_calc, _optimize, _read_refined_xyz, _read_trail
+from _bench.refset import ReferenceSet
 from _bench.units import EV_TO_KCAL as KCAL
 from ase import Atoms
 
-from bouquet.geometry import HAVE_IRMSD  # noqa: E402
-from bouquet.geometry import rmsd as full_irmsd  # noqa: E402  (iRMSD, Kabsch fallback)
+from bouquet.geometry import HAVE_IRMSD
+from bouquet.geometry import rmsd as full_irmsd  # iRMSD, Kabsch fallback
 
 
 # --------------------------------------------------------------------------- #
@@ -609,7 +608,7 @@ def main() -> None:
     # Select CREST-wins molecules from the reference JSONs.
     tasks = []
     skipped_no_crest = skipped_bo_wins = skipped_incomplete = 0
-    for o in sorted(ReferenceSet.load(args.reference_dir).records, key=lambda o: o["_source"]):
+    for o in ReferenceSet.load(args.reference_dir).records:
         mid = o.get("mol_id")
         if mid is None:
             continue

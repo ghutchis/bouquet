@@ -36,7 +36,6 @@ import csv
 import sys
 from pathlib import Path
 
-# Reuse the canonical column definitions (same directory).
 from _bench.runner import FIELDNAMES, TRAJ_FIELDNAMES
 
 

@@ -52,8 +52,6 @@ import math
 
 from _bench import cli, runner
 
-# Shared sweep machinery (same directory).
-
 CONFIG_NAMES = ["grad"]
 BASELINE_LABEL = "grad"
 
@@ -78,9 +76,6 @@ def dihedral_count(smiles: str):
 
 def run(args: argparse.Namespace) -> None:
     """Drive the certificate-logging sweep at the per-molecule ceiling C(d)."""
-    # Gradients need a single surface under --relax (the sweep runner always relaxes);
-    # both default to gfnff, so refuse a mismatched pair rather than crash later.
-    runner.require_single_surface(args.energy, args.optimizer)
     # Certificate logging is the whole point of this driver -- force it on, along
     # with the geometry trail (needed for the RMSD-identity success criterion).
     args.certificate = True
@@ -164,10 +159,10 @@ def _configure_run(r) -> None:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         CONFIG_NAMES,
-        None,
         BASELINE_LABEL,
         description=__doc__,
         configure_run=_configure_run,
         run=run,
         run_help="Run the certificate sweep at the ceiling C(d)",
+        single_surface=True,
     )

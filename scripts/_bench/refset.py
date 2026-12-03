@@ -20,8 +20,8 @@ class ReferenceSet:
     """Reference records from one or more ``reference.py`` outputs.
 
     JSON directories keep only the records with ``ok`` set; a summary CSV keeps every
-    row (it has no ``ok`` column), with missing values read as None. Records keep the
-    order they were found in.
+    row (it has no ``ok`` column), with missing values read as None. JSON records are
+    in file-name order, CSV rows in file order.
     """
 
     def __init__(self, records: list[dict], geometry_dirs: list[Path]):
@@ -35,10 +35,9 @@ class ReferenceSet:
         for path in map(Path, paths):
             if path.is_dir():
                 geometry_dirs.append(path)
-                for f in glob.glob(str(path / "*.json")):
+                for f in sorted(glob.glob(str(path / "*.json"))):
                     o = json.loads(Path(f).read_text())
                     if o.get("ok"):
-                        o["_source"] = f
                         records.append(o)
             else:
                 import pandas as pd

@@ -50,8 +50,8 @@ BASELINE_LABEL = "noprior"
 if __name__ == "__main__":
     cli.run_sweep_cli(
         list(CONFIGURATIONS),
-        lambda: CONFIGURATIONS,
         BASELINE_LABEL,
+        build_configurations=lambda: CONFIGURATIONS,
         description=__doc__,
         gradients_default=False,
         run_help="Run the strength sweep",

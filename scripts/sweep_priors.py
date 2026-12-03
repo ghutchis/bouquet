@@ -30,8 +30,6 @@ shared Bayesian-optimization noise and isolates each prior setting's effect.
 
 from _bench import cli, runner
 
-# Shared sweep machinery (same directory).
-
 # ---------------------------------------------------------------------------
 # Configurations to sweep. Each maps a label to the extra CLI args (beyond
 # --priors, which is added automatically for every non-baseline arm). "noprior"
@@ -81,7 +79,6 @@ def build_configurations(priors_file: str) -> dict:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         list(CONFIGURATIONS),
-        None,
         BASELINE_LABEL,
         description=__doc__,
         gradients_default=True,

@@ -30,7 +30,7 @@ wall-time-vs-size curves are directly comparable. Certificate output is always o
 import argparse
 
 from _bench import cli, runner
-from high_d_phaseC import build_configurations  # noqa: E402
+from high_d_phaseC import build_configurations
 
 CONFIG_NAMES = ["base", "cat_pca"]
 BASELINE_LABEL = "base"
@@ -38,7 +38,6 @@ DEFAULT_STEPS = 300
 
 
 def _run(args: argparse.Namespace) -> None:
-    runner.require_single_surface(args.energy, args.optimizer)
     configs = {k: v for k, v in build_configurations().items() if k in CONFIG_NAMES}
     # base is a PURE gradient-BO reference: pin the collective moves OFF so every
     # step is a standard logged step (bouquet otherwise auto-enables low-mode moves
@@ -66,10 +65,10 @@ def _configure_run(r) -> None:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         CONFIG_NAMES,
-        None,
         BASELINE_LABEL,
         description=__doc__,
         configure_run=_configure_run,
         run=_run,
         run_help="Run the timing benchmark",
+        single_surface=True,
     )

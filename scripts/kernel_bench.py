@@ -60,7 +60,6 @@ ARMS = {
 
 
 def run(args: argparse.Namespace) -> None:
-    runner.require_single_surface(args.energy, args.optimizer)
     # The certificate is what makes the anytime comparison possible (e_best per
     # step); the geometry trail is what lets the RMSD-identity criterion score
     # against the CREST reference. Both are the point of the run, so force them on.
@@ -87,10 +86,10 @@ def _configure_run(r) -> None:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         CONFIG_NAMES,
-        None,
         BASELINE_LABEL,
         description=__doc__,
         configure_run=_configure_run,
         run=run,
         run_help="Run both kernel arms, paired",
+        single_surface=True,
     )

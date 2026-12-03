@@ -29,7 +29,7 @@ from pathlib import Path
 
 from _bench import cli, runner
 from _bench.units import EV_TO_KCAL as KCAL
-from stop_benchmark import ceiling, dihedral_count  # noqa: E402
+from stop_benchmark import ceiling, dihedral_count
 
 BASELINE = "base"
 

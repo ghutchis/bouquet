@@ -65,8 +65,6 @@ import argparse
 
 from _bench import cli, runner
 
-# Shared sweep machinery (same directory).
-
 CONFIG_NAMES = ["nograd", "grad", "gradhybrid", "gradfreeze", "gradcadence"]
 BASELINE_LABEL = "nograd"
 
@@ -103,13 +101,8 @@ def build_configurations(switch_step: int, dense_until: int, cadence_stride: int
 
 
 def run(args: argparse.Namespace) -> None:
-    """Default and validate the single-surface requirement, then sweep.
-
-    The gradient arms need energy == optimizer under ``--relax`` (the sweep runner always
-    relaxes); both default to ``gfnff`` (see add_run_args), so refuse a mismatched
-    pair rather than letting every gradient trial crash.
-    """
-    runner.require_single_surface(args.energy, args.optimizer)
+    """Sweep the gradient arms. They need energy == optimizer under ``--relax`` (the
+    sweep runner always relaxes), which run_sweep_cli checks first (single_surface)."""
     runner.run_sweep(
         args,
         build_configurations(
@@ -150,9 +143,9 @@ def _configure_run(r) -> None:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         CONFIG_NAMES,
-        None,
         BASELINE_LABEL,
         description=__doc__,
         configure_run=_configure_run,
         run=run,
+        single_surface=True,
     )

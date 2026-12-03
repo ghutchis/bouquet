@@ -647,12 +647,9 @@ def cmd_build(args):
 
 def cmd_report(args):
     import numpy as np
+    from _bench.refset import ReferenceSet
 
-    rows = []
-    for f in sorted(glob.glob(str(args.ref_dir / "*.json"))):
-        o = json.loads(Path(f).read_text())
-        if o.get("ok"):
-            rows.append(o)
+    rows = ReferenceSet.load(args.ref_dir).records
     if not rows:
         sys.exit("no successful references found")
     import pandas as pd

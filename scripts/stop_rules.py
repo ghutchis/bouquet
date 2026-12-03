@@ -39,12 +39,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+# Import this checkout's bouquet, not whichever one the environment installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from _bench.reference import ReferenceSet
-from _bench.runner import safe_filename
+from _bench.refset import ReferenceSet
+from _bench.runner import trial_path
 from _bench.units import EV_TO_KCAL as KCAL
 
-from bouquet.config import auto_total_budget  # noqa: E402
+from bouquet.config import auto_total_budget
 
 RHOS = (0.90, 0.95, 0.99)
 
@@ -739,20 +740,7 @@ def cmd_calibrate(df, args, out: Path):
 def _trail_frames(geom_dir: Path, config: str, mol_id: str, seed):
     """Geometry-trail frames for one trial as (n_calls, atoms), in n_calls order.
     Frames are the best-so-far improvements + final relaxed best (init_best too)."""
-    from ase.io import read
-
-    f = geom_dir / f"{config}_{safe_filename(mol_id)}_seed{seed}.xyz"
-    if not f.exists():
-        return []
-    frames = read(f, index=":")
-    ncalls = []
-    for ln in open(f):
-        if "kind=" in ln:
-            kv = dict(t.split("=", 1) for t in ln.split() if "=" in t)
-            ncalls.append(int(kv.get("n_calls", "0")))
-    out = list(zip(ncalls, frames))
-    out.sort(key=lambda x: x[0])
-    return out
+    return [(n, a) for n, _e, a in _trail_full(geom_dir, config, mol_id, seed)]
 
 
 def cmd_rmsd(df, args, out: Path):
@@ -889,7 +877,7 @@ def _trail_full(geom_dir: Path, config: str, mol_id: str, seed):
     """Trail frames as (n_calls, e_e0_eV, atoms) in n_calls order."""
     from ase.io import read
 
-    f = geom_dir / f"{config}_{safe_filename(mol_id)}_seed{seed}.xyz"
+    f = trial_path(geom_dir, config, mol_id, seed, ".xyz")
     if not f.exists():
         return []
     frames = read(f, index=":")

@@ -156,6 +156,11 @@ def safe_filename(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("_") or "mol"
 
 
+def trial_path(directory: Path, config: str, name: str, seed, suffix: str) -> Path:
+    """Per-trial output file (certificate, geometry trail, failure log) in ``directory``."""
+    return directory / f"{config}_{safe_filename(name)}_seed{seed}{suffix}"
+
+
 def run_one(
     config: str,
     extra_args: list[str],
@@ -208,7 +213,7 @@ def run_one(
     cert_file = None
     if cert_dir is not None:
         cert_dir.mkdir(parents=True, exist_ok=True)
-        cert_file = cert_dir / f"{config}_{safe_filename(name)}_seed{seed}.csv"
+        cert_file = trial_path(cert_dir, config, name, seed, ".csv")
         cmd += ["--certificate-log", str(cert_file)]
         if cert_betas:
             cmd += ["--certificate-betas", cert_betas]
@@ -216,7 +221,7 @@ def run_one(
     # incrementally by the solver, so a timed-out trial keeps its improvements.
     if geom_dir is not None:
         geom_dir.mkdir(parents=True, exist_ok=True)
-        geom_file = geom_dir / f"{config}_{safe_filename(name)}_seed{seed}.xyz"
+        geom_file = trial_path(geom_dir, config, name, seed, ".xyz")
         cmd += ["--geometry-log", str(geom_file)]
     cmd += extra_args
     if energy_method:
@@ -247,7 +252,7 @@ def run_one(
     # trial key, so concurrent workers never collide -- no lock needed.
     if not ok and fail_log_dir is not None:
         fail_log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = fail_log_dir / f"{config}_{safe_filename(name)}_seed{seed}.log"
+        log_path = trial_path(fail_log_dir, config, name, seed, ".log")
         with open(log_path, "w") as f:
             f.write(
                 f"# cmd: {' '.join(cmd)}\n# returncode: {returncode}"

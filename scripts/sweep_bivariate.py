@@ -54,8 +54,6 @@ the step count scales with the molecule, and check the captured fraction that
 
 from _bench import cli, runner
 
-# Shared sweep machinery (same directory).
-
 # Concentration cap. MUST match the cap the bivariate priors were fitted under
 # (build_bivariate_priors.py --kappa-cap), and is applied to both prior arms so
 # the only difference between them is the correlated term.
@@ -109,7 +107,6 @@ def _configure_run(r) -> None:
 if __name__ == "__main__":
     cli.run_sweep_cli(
         list(CONFIGURATIONS),
-        None,
         BASELINE_LABEL,
         description=__doc__,
         gradients_default=True,
