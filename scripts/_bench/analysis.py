@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from _bench.runner import _safe_filename
+from _bench.runner import safe_filename
 
 
 def _wilcoxon_p(delta) -> float:
@@ -477,7 +477,7 @@ def _plot_trajectories(df, best_known, configs, baseline, plot_dir) -> None:
         ax.set_xlabel("evaluation index (init + BO)")
         ax.set_ylabel("best E-E0 seen (eV)  [median over seeds, IQR band]")
         ax.legend(fontsize=8)
-        out = mol_dir / f"traj_{_safe_filename(name)}.pdf"
+        out = mol_dir / f"traj_{safe_filename(name)}.pdf"
         fig.tight_layout()
         fig.savefig(out)
         plt.close(fig)

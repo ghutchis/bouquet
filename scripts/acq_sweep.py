@@ -28,9 +28,9 @@ import sys
 from pathlib import Path
 
 from _bench import cli, runner
+from _bench.units import EV_TO_KCAL as KCAL
 from stop_benchmark import ceiling, dihedral_count  # noqa: E402
 
-KCAL = 23.060541945
 BASELINE = "base"
 
 # Arms: the 64/64 full-gradient baseline, the acquisition-effort diagonal, and the

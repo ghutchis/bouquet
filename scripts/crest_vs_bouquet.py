@@ -24,8 +24,6 @@ Usage:
 """
 
 import argparse
-import glob
-import json
 from io import BytesIO
 from pathlib import Path
 
@@ -37,30 +35,26 @@ matplotlib.use("Agg")
 
 import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
+from _bench.reference import ReferenceSet
+from _bench.units import EV_TO_KCAL as KCAL
 from stop_rules import ring_class  # noqa: E402
-
-KCAL = 23.060541945
 
 
 def load_refs(dirs):
     rows = []
-    for d in dirs:
-        for f in glob.glob(str(Path(d) / "*.json")):
-            o = json.loads(Path(f).read_text())
-            if not o.get("ok"):
-                continue
-            if o.get("E_star_BO") is None or o.get("E_star_crest") is None:
-                continue
-            rows.append(
-                {
-                    "name": o["mol_id"],
-                    "d": int(o.get("d", 0)),
-                    "smiles": o.get("smiles", ""),
-                    "n_bo": o.get("n_bo", 0),
-                    "n_crest": o.get("n_crest", 0),
-                    "gap_kcal": (o["E_star_BO"] - o["E_star_crest"]) * KCAL,
-                }
-            )
+    for o in ReferenceSet.load(*dirs).records:
+        if o.get("E_star_BO") is None or o.get("E_star_crest") is None:
+            continue
+        rows.append(
+            {
+                "name": o["mol_id"],
+                "d": int(o.get("d", 0)),
+                "smiles": o.get("smiles", ""),
+                "n_bo": o.get("n_bo", 0),
+                "n_crest": o.get("n_crest", 0),
+                "gap_kcal": (o["E_star_BO"] - o["E_star_crest"]) * KCAL,
+            }
+        )
     return pd.DataFrame(rows)
 
 

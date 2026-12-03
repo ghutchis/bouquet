@@ -61,8 +61,9 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+from _bench.units import EV_TO_KCAL as KCAL
+
 EV = 1.0
-KCAL = 23.060541945  # eV -> kcal/mol
 
 
 # ---------------------------------------------------------------------------

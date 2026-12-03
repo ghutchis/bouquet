@@ -50,6 +50,7 @@ import torch
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from _bench.units import EV_TO_KCAL as EV2KCAL
 from botorch.acquisition.analytic import LogExpectedImprovement
 from matplotlib.gridspec import GridSpec
 
@@ -65,7 +66,6 @@ from bouquet.surrogate import (
 
 torch.set_default_dtype(torch.float64)
 
-EV2KCAL = 23.060541945  # eV -> kcal/mol
 DEG2RAD = math.pi / 180.0
 
 # ---------------------------------------------------------------------------

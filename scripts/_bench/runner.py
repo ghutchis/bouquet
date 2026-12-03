@@ -151,7 +151,7 @@ def build_traj_rows(config: str, name: str, seed: int, num_dihedrals, log_text: 
     return rows
 
 
-def _safe_filename(name: str) -> str:
+def safe_filename(name: str) -> str:
     """Make a molecule name safe to use as a filename component."""
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("_") or "mol"
 
@@ -208,7 +208,7 @@ def run_one(
     cert_file = None
     if cert_dir is not None:
         cert_dir.mkdir(parents=True, exist_ok=True)
-        cert_file = cert_dir / f"{config}_{_safe_filename(name)}_seed{seed}.csv"
+        cert_file = cert_dir / f"{config}_{safe_filename(name)}_seed{seed}.csv"
         cmd += ["--certificate-log", str(cert_file)]
         if cert_betas:
             cmd += ["--certificate-betas", cert_betas]
@@ -216,7 +216,7 @@ def run_one(
     # incrementally by the solver, so a timed-out trial keeps its improvements.
     if geom_dir is not None:
         geom_dir.mkdir(parents=True, exist_ok=True)
-        geom_file = geom_dir / f"{config}_{_safe_filename(name)}_seed{seed}.xyz"
+        geom_file = geom_dir / f"{config}_{safe_filename(name)}_seed{seed}.xyz"
         cmd += ["--geometry-log", str(geom_file)]
     cmd += extra_args
     if energy_method:
@@ -247,7 +247,7 @@ def run_one(
     # trial key, so concurrent workers never collide -- no lock needed.
     if not ok and fail_log_dir is not None:
         fail_log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = fail_log_dir / f"{config}_{_safe_filename(name)}_seed{seed}.log"
+        log_path = fail_log_dir / f"{config}_{safe_filename(name)}_seed{seed}.log"
         with open(log_path, "w") as f:
             f.write(
                 f"# cmd: {' '.join(cmd)}\n# returncode: {returncode}"

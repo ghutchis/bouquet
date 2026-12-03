@@ -16,8 +16,6 @@ from pathlib import Path
 
 import numpy as np
 
-EV2KCAL = 23.060541945
-
 C_VALUE = "#1f77b4"
 C_GRAD = "#d62728"
 

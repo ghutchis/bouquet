@@ -41,8 +41,7 @@ from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
-
-EV2KCAL = 23.060541945
+from _bench.units import EV_TO_KCAL as EV2KCAL
 
 _STATE: dict = {}
 

@@ -14,7 +14,8 @@ The individual scripts only differ in (a) the configurations being compared and
   - :mod:`_bench.analysis` -- the paired-by-seed analysis and anytime plots;
   - :mod:`_bench.cli`      -- the shared run/analyze/traj command line;
   - :mod:`_bench.logparse` -- reading a run's result.json / runtime log;
-
+  - :mod:`_bench.reference` -- the reference.py global minima (:class:`ReferenceSet`);
+  - :mod:`_bench.units`    -- unit constants shared by the analysis scripts.
 
 Scripts in ``scripts/`` import it as ``_bench`` (Python puts a script's own directory
 on ``sys.path``).

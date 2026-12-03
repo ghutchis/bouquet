@@ -65,9 +65,10 @@ from multiprocessing import Pool
 from pathlib import Path
 from types import SimpleNamespace
 
+from _bench.units import EV_TO_KCAL as KCAL
+
 ROOT = Path(__file__).resolve().parents[1]
 _KIND = re.compile(r"n_calls=(\d+) e_e0_eV=(\S+) kind=(\S+)")
-KCAL = 23.060541945  # eV -> kcal/mol (same constant as reference.py / stop_rules.py)
 
 
 # --------------------------------------------------------------------------- #
