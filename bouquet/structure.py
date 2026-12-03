@@ -399,7 +399,7 @@ def _read_with_sanitize_fallback(reader, filepath: Path, resanitize: bool) -> Ch
     return mol
 
 
-def _stamp_neutral(conformers: list[Atoms]) -> None:
+def stamp_neutral(conformers: list[Atoms]) -> None:
     """Mark conformers read without charge information (XYZ, ring seeds) as neutral."""
     for atoms in conformers:
         atoms.info["charge"] = 0
@@ -473,19 +473,15 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
     return atoms, mol
 
 
-def get_conformers_from_file(
-    filename: str, max_conformers: int = 0, select_rule: str = "energy"
-) -> list[Atoms]:
+def get_conformers_from_file(filename: str, max_conformers: int = 0) -> list[Atoms]:
     """Read multiple conformers from a file.
 
     Args:
         filename: Path to a file containing multiple structures
                   (e.g., multi-frame XYZ or multi-molecule SDF)
-        max_conformers: Cap on how many conformers to return (0 = all). Only the
-                  ring-seed ``.json`` format selects intelligently under a cap -- the
-                  other formats have no ranking to select on and are simply truncated.
-        select_rule: Selection rule for ring-seed files under ``max_conformers``; see
-                  :func:`bouquet.rings.select.select_seeds`.
+        max_conformers: Cap on how many conformers to return (0 = all); the
+                  formats have no ranking, so this truncates. Ring-seed ``.json``
+                  files are read by :func:`bouquet.pipeline.load_initial_conformers`.
 
     Returns:
         List of Atoms objects, one for each conformer
@@ -502,7 +498,7 @@ def get_conformers_from_file(
         # Use ASE's read function for multi-frame XYZ
         conformers = read(str(filepath), index=":", format="xyz")
         # XYZ files don't contain charge info, default to neutral
-        _stamp_neutral(conformers)
+        stamp_neutral(conformers)
 
     elif ext == ".sdf":
         # SDF files can contain multiple molecules/conformers
@@ -522,37 +518,15 @@ def get_conformers_from_file(
         conformers = [atoms]
 
     elif ext == ".json":
-        # Ring-MTD seed file (ring_seeds schema). The seed geometries are in the atom order
-        # of the SMILES the seeds were generated from, which need not match the run's
-        # molecule (the stored SMILES is canonical, so it often does not): the caller maps
-        # them with align_conformers_to_mol. Charge/spin are (re)stamped by the caller,
-        # matching the other branches.
-        #
-        # CAUTION: conformers loaded here do NOT carry their ring pucker into the search.
-        # `solver.evaluate_point` reads each conformer's DIHEDRAL ANGLES and applies them to
-        # the single `state.start_atoms` geometry, so only torsions transfer; the geometries
-        # themselves reach `ensemble_seed_geometries`, which feeds the returned ensemble and
-        # only under --ensemble. To actually start a search FROM a ring state, make it the
-        # start structure (`--file`). See RING_MTD_BENCH §9.17.
-        #
-        # The file holds every ring state the metadynamics found (up to ~100 on a spiro
-        # product) and bouquet runs one BO per conformer, so a cap is applied HERE rather
-        # than when the file is written: the file stays the complete, energy-ranked record
-        # that any selection rule can be re-scored against offline.
-        from bouquet.rings.seeds import read_seeds
-
-        seeds = read_seeds(str(filepath))
-        conformers = (
-            seeds.select(max_conformers, select_rule) if max_conformers else seeds.conformers()
+        raise ValueError(
+            f"{filepath} is a ring-seed file; read it with bouquet.pipeline.load_initial_conformers"
         )
-        _stamp_neutral(conformers)
 
     else:
         raise ValueError(f"Unsupported file format for conformers: {ext}")
 
-    # Formats without a ranking get a plain truncation; the ring-seed branch above has
-    # already applied its rule and is left alone.
-    if max_conformers and ext != ".json" and len(conformers) > max_conformers:
+    # These formats have no ranking to select on, so a cap is a plain truncation.
+    if max_conformers and len(conformers) > max_conformers:
         logger.info(
             "Truncating %d conformers from %s to %d", len(conformers), filepath, max_conformers
         )

@@ -212,13 +212,17 @@ def test_select_rules_can_differ(tmp_path):
     assert set(h) != set(e), "hybrid picked the energy prefix; geometry had no effect"
 
 
-def test_get_conformers_from_file_applies_the_budget(tmp_path):
+def test_load_initial_conformers_applies_the_budget(tmp_path):
     """The path bouquet actually takes for --conformer-file."""
+    from bouquet.pipeline import load_initial_conformers
     from bouquet.structure import get_conformers_from_file
 
     out, n = _seed_file(tmp_path)
-    assert len(get_conformers_from_file(str(out))) == n  # default: all
-    assert len(get_conformers_from_file(str(out), max_conformers=2)) == 2
-    got = get_conformers_from_file(str(out), max_conformers=2, select_rule="energy")
+    assert len(load_initial_conformers(out)) == n  # default: all
+    assert len(load_initial_conformers(out, max_conformers=2)) == 2
+    got = load_initial_conformers(out, max_conformers=2, select_rule="energy")
     assert len(got) == 2
     assert all(c.info.get("charge") == 0 for c in got)
+    # The plain reader points ring-seed files at the loader that understands them.
+    with pytest.raises(ValueError, match="load_initial_conformers"):
+        get_conformers_from_file(str(out))

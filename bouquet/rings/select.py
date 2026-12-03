@@ -24,9 +24,10 @@ be fed in.
 
 from __future__ import annotations
 
+from bouquet.config import RING_SEED_SELECT_RULES
 from bouquet.geometry import farthest_point_select, kabsch_rmsd
 
-RULES = ("energy", "coverage", "novelty", "diversity", "population", "geometry", "hybrid")
+RULES = RING_SEED_SELECT_RULES
 
 
 def _state(seed) -> dict:

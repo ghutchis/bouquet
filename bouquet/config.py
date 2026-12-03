@@ -201,6 +201,16 @@ INITIAL_GUESS_STD = 90
 # dihedral prior peaks).
 DEFAULT_INIT_METHOD = "etkdg"
 INIT_METHODS = ("etkdg", "random", "peaks")
+# How --max-conformers picks ring-seed conformers (see bouquet.rings.select).
+RING_SEED_SELECT_RULES = (
+    "energy",
+    "coverage",
+    "novelty",
+    "diversity",
+    "population",
+    "geometry",
+    "hybrid",
+)
 # Primary and fallback greedy leader clustering thresholds (degrees, wrapped
 # periodic torsion RMSD) for --init-method etkdg.
 DEFAULT_ETKDG_CLUSTER_DEG = 35.0
@@ -674,6 +684,10 @@ class Configuration:
         """Validate configuration after initialization."""
         if self.smiles is None and self.input_file is None:
             raise ValueError("Must specify either smiles or input_file")
+        check_choice("init_method", self.init_method, INIT_METHODS)
+        check_choice("max_conformer_rule", self.max_conformer_rule, RING_SEED_SELECT_RULES)
+        _check_min("num_steps", self.num_steps, 0)
+        _check_min("multiplicity", self.multiplicity, 1)
         _coerce_paths(
             self, "input_file", "conformer_file", "out_dir", "priors_file", "bivariate_priors_file"
         )
