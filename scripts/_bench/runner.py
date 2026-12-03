@@ -330,11 +330,35 @@ def load_done_keys(output_path: Path) -> set:
     return done
 
 
-def drop_failed(output_path: Path, traj_path: Path, cert_path: Path | None = None) -> set:
+def _filter_csv(path: Path, keep) -> int:
+    """Rewrite ``path`` keeping only the rows for which ``keep(row)`` is true, with its
+    existing header. Returns the number of rows removed (0: file left untouched)."""
+    if not path.exists():
+        return 0
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        fields = reader.fieldnames
+        rows = list(reader)
+    kept = [r for r in rows if keep(r)]
+    if len(kept) != len(rows):
+        with open(path, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(kept)
+    return len(rows) - len(kept)
+
+
+def _key(row: dict) -> tuple[str, str, str]:
+    return (row["config"], row["name"], str(row["seed"]))
+
+
+def drop_failed(
+    output_path: Path, traj_path: Path, cert_path: Path | None = None, apply: bool = True
+) -> set:
     """Remove every failed (``success != 1``) trial from the summary CSV and purge
     its rows from the trajectory CSV (and certificate CSV, if given). Returns the
     set of removed (config, name, seed) keys so a ``--resume`` afterwards re-runs
-    exactly those trials.
+    exactly those trials. With ``apply=False`` (a dry run) nothing is rewritten.
 
     A clean-exit-but-unparsed trial can leave trajectory/certificate rows while
     still being recorded ``success=0``; purging them prevents duplicate rows when
@@ -343,43 +367,29 @@ def drop_failed(output_path: Path, traj_path: Path, cert_path: Path | None = Non
     if not output_path.exists():
         return set()
     with open(output_path, newline="") as f:
-        rows = list(csv.DictReader(f))
-    failed = {
-        (r["config"], r["name"], str(r["seed"])) for r in rows if str(r.get("success")) != "1"
-    }
-    if not failed:
-        return failed
-
-    kept = [r for r in rows if (r["config"], r["name"], str(r["seed"])) not in failed]
-    with open(output_path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDNAMES)
-        w.writeheader()
-        w.writerows(kept)
-
-    if traj_path.exists():
-        with open(traj_path, newline="") as f:
-            trows = list(csv.DictReader(f))
-        tkept = [r for r in trows if (r["config"], r["name"], str(r["seed"])) not in failed]
-        if len(tkept) != len(trows):
-            with open(traj_path, "w", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=TRAJ_FIELDNAMES)
-                w.writeheader()
-                w.writerows(tkept)
-
-    # Purge failed trials from the certificate CSV too, preserving its (dynamic,
-    # beta-dependent) column set from the existing header.
-    if cert_path is not None and cert_path.exists():
-        with open(cert_path, newline="") as f:
-            reader = csv.DictReader(f)
-            cfields = reader.fieldnames
-            crows = list(reader)
-        ckept = [r for r in crows if (r["config"], r["name"], str(r["seed"])) not in failed]
-        if len(ckept) != len(crows):
-            with open(cert_path, "w", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=cfields)
-                w.writeheader()
-                w.writerows(ckept)
+        failed = {_key(r) for r in csv.DictReader(f) if str(r.get("success")) != "1"}
+    if failed and apply:
+        for path in (output_path, traj_path, cert_path):
+            if path is not None:
+                _filter_csv(path, lambda r: _key(r) not in failed)
     return failed
+
+
+def drop_orphan_rows(output_path: Path, traj_path: Path, cert_path: Path | None = None) -> int:
+    """Purge trajectory/certificate rows of trials with no summary row.
+
+    A trial's summary row is written last, so it marks the trial complete; rows
+    without one belong to an attempt that was killed mid-write, which a resume
+    re-runs. Dropping them first keeps the re-run from duplicating them.
+    """
+    if not output_path.exists():
+        return 0
+    done = load_done_keys(output_path)
+    return sum(
+        _filter_csv(path, lambda r: _key(r) in done)
+        for path in (traj_path, cert_path)
+        if path is not None
+    )
 
 
 def run_sweep(
@@ -473,19 +483,21 @@ def run_sweep(
     # --retry-failed: strip prior failures from both CSVs so they re-run; everything
     # successful is still skipped (it implies resume). Without it, --resume skips ALL
     # recorded trials, failures included.
-    if getattr(args, "retry_failed", False):
-        removed = drop_failed(args.output, traj_path, cert_path)
+    retry = getattr(args, "retry_failed", False)
+    removed = set()
+    if retry:
+        removed = drop_failed(args.output, traj_path, cert_path, apply=not args.dry_run)
         print(
-            f"--retry-failed: removed {len(removed)} failed trial(s); they will be "
-            f"re-run, successful trials skipped."
+            f"--retry-failed: {'would remove' if args.dry_run else 'removed'} "
+            f"{len(removed)} failed trial(s); they will be re-run, successful trials skipped."
         )
+    if (args.resume or retry) and not args.dry_run:
+        n_orphans = drop_orphan_rows(args.output, traj_path, cert_path if cert_enabled else None)
+        if n_orphans:
+            print(f"Dropped {n_orphans} trajectory/certificate row(s) of incomplete trials.")
 
     # Build the full task list, then drop any already-done (resume).
-    done = (
-        load_done_keys(args.output)
-        if (args.resume or getattr(args, "retry_failed", False))
-        else set()
-    )
+    done = load_done_keys(args.output) - removed if (args.resume or retry) else set()
     if not args.output.exists():
         with open(args.output, "w", newline="") as f:
             csv.DictWriter(f, fieldnames=FIELDNAMES).writeheader()
@@ -569,6 +581,14 @@ def run_sweep(
             if skip_cache[name]:
                 mol_skipped.append(name)
         return skip_cache[name]
+
+    # Per-trial files (certificates, geometry trails, failure logs) are named by
+    # safe_filename(name); two names that sanitize alike would overwrite each other.
+    by_file: dict[str, str] = {}
+    for _smiles, name in mols:
+        other = by_file.setdefault(safe_filename(name), name)
+        if other != name:
+            sys.exit(f"molecule names {other!r} and {name!r} map to the same file names")
 
     tasks = []
     for config in configs:
@@ -659,9 +679,9 @@ def run_sweep(
                 traj_rows = []
                 cert_rows = []
                 print(f"  ERROR {config}/{name}/{seed}: {e}")
+            # The summary row goes last: its presence marks the trial complete (see
+            # drop_orphan_rows), so a kill mid-write leaves the trial to be re-run.
             with write_lock:
-                with open(args.output, "a", newline="") as f:
-                    csv.DictWriter(f, fieldnames=FIELDNAMES).writerow(row)
                 if traj_rows:
                     with open(traj_path, "a", newline="") as f:
                         csv.DictWriter(f, fieldnames=TRAJ_FIELDNAMES).writerows(traj_rows)
@@ -670,6 +690,8 @@ def run_sweep(
                         csv.DictWriter(
                             f, fieldnames=cert_fieldnames, extrasaction="ignore"
                         ).writerows(cert_rows)
+                with open(args.output, "a", newline="") as f:
+                    csv.DictWriter(f, fieldnames=FIELDNAMES).writerow(row)
                 counter["n"] += 1
                 n = counter["n"]
             e = row.get("e_e0_unconstrained", "")

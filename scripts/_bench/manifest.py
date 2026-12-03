@@ -7,11 +7,12 @@ import sys
 from pathlib import Path
 
 
-def predict_bo_budget(smiles: str) -> int | None:
+def predict_bo_budget(smiles: str, drop_h_c3: bool = True) -> int | None:
     """Predict how many BO steps ``bouquet --auto`` will run for ``smiles``.
 
     Uses bouquet's own dihedral detection and tiered ``--auto`` budget so the
-    estimate tracks the CLI exactly. Returns ``None`` if it can't be computed
+    estimate tracks the CLI. ``drop_h_c3`` mirrors the CLI's dihedral filtering: its
+    default, True, matches the sweep runner, which always passes ``--relax``. Returns ``None`` if it can't be computed
     (bad SMILES, import failure) -- callers then decline to skip and just run it.
     Imported lazily so non-gradient sweeps never pay the rdkit/torch import.
     """
@@ -21,20 +22,21 @@ def predict_bo_budget(smiles: str) -> int | None:
         from bouquet.topology import detect_dihedrals
 
         _, mol = get_initial_structure(smiles)
-        d = len(detect_dihedrals(mol))
+        d = len(detect_dihedrals(mol, drop_h_c3=drop_h_c3))
         cfg = Configuration(smiles=smiles, auto_steps=True)
-        return cfg.compute_auto_steps(d, cfg.init_steps)
+        return cfg.compute_auto_steps(d, cfg.resolve_init_steps(d))
     except Exception:
         return None
 
 
-def dihedral_count(smiles: str) -> int | None:
+def dihedral_count(smiles: str, drop_h_c3: bool = True) -> int | None:
     """Number of rotatable dihedrals bouquet detects for ``smiles`` (None if it
     can't be computed -- bad SMILES, import failure -- so callers can decline to
     skip and just run it).
 
-    Uses bouquet's own ``detect_dihedrals`` so the count matches what the CLI
-    sees under ``--auto``. Imported lazily so the analyze/traj paths never pay the
+    Uses bouquet's own ``detect_dihedrals`` with the CLI's ``--relax`` filtering
+    (``drop_h_c3``, default True, as the sweep runner always relaxes), so the count
+    matches what the CLI searches. Imported lazily so the analyze/traj paths never pay the
     rdkit import.
     """
     try:
@@ -47,7 +49,7 @@ def dihedral_count(smiles: str) -> int | None:
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
-    return len(detect_dihedrals(Chem.AddHs(mol)))
+    return len(detect_dihedrals(Chem.AddHs(mol), drop_h_c3=drop_h_c3))
 
 
 def max_dihedral_skip(max_dihedrals: int | None):

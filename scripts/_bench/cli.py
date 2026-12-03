@@ -308,13 +308,20 @@ def run_sweep_cli(
         else:
             run_sweep(args, build_configurations())
 
+    def _on_merged_input(args: argparse.Namespace, drop_traj: bool, fn) -> None:
+        inputs = {Path(p) for p in args.input}
+        args.input = concat_sweep_csvs(args.input, drop_traj=drop_traj)
+        try:
+            fn(args, baseline_label)
+        finally:
+            if args.input not in inputs:  # a temporary merge, not a user file
+                args.input.unlink(missing_ok=True)
+
     def _analyze(args: argparse.Namespace) -> None:
-        args.input = concat_sweep_csvs(args.input, drop_traj=True)
-        analyze(args, baseline_label)
+        _on_merged_input(args, True, analyze)
 
     def _traj(args: argparse.Namespace) -> None:
-        args.input = concat_sweep_csvs(args.input, drop_traj=False)
-        trajectory(args, baseline_label)
+        _on_merged_input(args, False, trajectory)
 
     p = argparse.ArgumentParser(
         description=description, formatter_class=argparse.RawDescriptionHelpFormatter

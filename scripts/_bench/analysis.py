@@ -57,10 +57,15 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
         )
 
     df["improved_init"] = df["e_e0_unconstrained"] < -tol  # better than start geom
-    df["bo_improved"] = df["best_step"] > 1  # BO beat the first guess
-    # Best came from step 1 or no BO step improved at all (blank best_step in
-    # result.json-era rows; older log-parsed rows reported 1 for that case).
-    df["stuck_step1"] = (df["best_step"] == 1) | df["best_step"].isna()
+    # result.json reports best_step as the 1-based BO step of the last improvement and
+    # leaves it blank when no BO step improved. Rows parsed from runtime.log (before
+    # result.json) report 1 for BOTH "no improvement" and "improved at step 1", and are
+    # never blank -- so a config with no blank best_step is treated as log-parsed and
+    # its 1s are read as "no BO improvement".
+    log_parsed = df.groupby("config")["best_step"].transform(lambda s: s.notna().all())
+    bo_step = df["best_step"].mask(log_parsed & (df["best_step"] == 1))
+    df["bo_improved"] = bo_step.notna()  # some BO step beat the initial guesses
+    df["stuck_step1"] = bo_step.isna()  # no BO step improved on them
 
     # Step/trapping summary over ALL successful trials (energy magnitude irrelevant).
     print("\n=== Per-config step/trapping summary (all successful trials) ===")
@@ -89,7 +94,9 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
     # present (physically) in EVERY config -- otherwise a molecule that breaks under
     # one config but not another makes the per-config medians compare different sets.
     best = dfp.groupby(["config", "name"])["e_e0_unconstrained"].min().reset_index()
-    n_cfg = best["config"].nunique()
+    # Count configs before the physical filter: a config whose trials all broke must
+    # still exclude its molecules from the common set, not silently drop out of it.
+    n_cfg = df["config"].nunique()
     counts = best.groupby("name")["config"].nunique()
     common = set(counts[counts == n_cfg].index)
     dropped = sorted(set(best["name"]) - common)
@@ -115,6 +122,10 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
     # deterministic; under default multi-threaded BLAS there is a ~0.02 eV
     # run-to-run noise floor (see the module docstring), so treat per-(name, seed)
     # deltas below that as noise unless the sweep was run with --single-thread.
+    if args.summary_out:
+        per_trial.to_csv(args.summary_out)
+        print(f"\nWrote per-config summary to {args.summary_out}")
+
     if baseline not in dfp["config"].unique():
         print(f"\n(No '{baseline}' rows; skipping paired comparison.)")
         return
@@ -227,10 +238,6 @@ def analyze(args: argparse.Namespace, baseline: str) -> None:
             f"{seed_spread.median():.4f} eV "
             f"(compare to |median_gain_eV| above)."
         )
-
-    if args.summary_out:
-        per_trial.to_csv(args.summary_out)
-        print(f"\nWrote per-config summary to {args.summary_out}")
 
 
 def _config_order(present, baseline: str) -> list[str]:
