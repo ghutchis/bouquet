@@ -16,6 +16,8 @@ Top-level entry point: :func:`bouquet.rings.mtd.run_ring_mtd`.
 from __future__ import annotations
 
 import importlib
+import sys
+import types
 from typing import TYPE_CHECKING
 
 # Public names and the submodule that defines each. Resolved lazily (PEP 562) so
@@ -71,3 +73,22 @@ def __getattr__(name: str):
 
 def __dir__() -> list[str]:
     return sorted(set(globals()) | set(_EXPORTS))
+
+
+class _RingsPackage(types.ModuleType):
+    """Keep exported names from being shadowed by same-named submodules.
+
+    Loading a submodule binds it onto the package (``setattr(package, name,
+    module)``), so importing ``bouquet.rings.harvest`` -- directly, or via
+    ``mtd`` / ``HarvestResult`` -- would otherwise replace the exported
+    :func:`harvest` function with its module. Skipping that binding leaves the
+    name to ``__getattr__``, as the former eager re-export did.
+    """
+
+    def __setattr__(self, name: str, value) -> None:
+        if name in _EXPORTS and isinstance(value, types.ModuleType):
+            return
+        super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _RingsPackage

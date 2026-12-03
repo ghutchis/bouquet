@@ -95,7 +95,10 @@ def audit_one(mid, smiles, refdir: Path):
         return None
     good = []
     for a, e in frames:
-        got = cip_from_3d(molh, a)
+        try:
+            got = cip_from_3d(molh, a)
+        except ValueError:  # malformed frame (wrong atom count): not a valid minimum
+            continue
         if all(got.get(k) is None or got[k] == v for k, v in want.items()):
             good.append(e)
     good = [e for e in good if e is not None]

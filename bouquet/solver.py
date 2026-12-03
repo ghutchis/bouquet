@@ -665,8 +665,9 @@ def _evaluate_point(
     # as best (and drop its gradient so it doesn't bias the GP). Without this a
     # collapsed geometry reports a hugely negative energy, becomes the incumbent,
     # and the search never leaves it. The guard also resets the calculators on a
-    # rejected or failed evaluation.
-    if _species_guard(state, cur_atoms, energy, calc, relax_calc):
+    # rejected or failed evaluation. A failed evaluation (including a NaN or -inf
+    # energy) is stored as the finite failure sentinel so it never reaches the GP.
+    if _species_guard(state, cur_atoms, energy, calc, relax_calc) or is_failed(energy):
         energy = RELAX_FAILURE_ENERGY_EV
         gradient = None
     return energy, cur_atoms, gradient

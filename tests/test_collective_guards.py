@@ -218,3 +218,25 @@ class TestEveryCollectiveMoveIsGuarded:
         assert out is None
         assert len(state._cat_Y) == 1
         assert state._cat_Y[0] == pytest.approx(RELAX_FAILURE_ENERGY_EV - state.start_energy)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("-inf"), float("inf")])
+@pytest.mark.parametrize("use_gradients", [False, True])
+def test_evaluate_point_stores_nonfinite_energy_as_failure(monkeypatch, bad, use_gradients):
+    """A non-finite energy (e.g. a NaN guard energy that skips relaxation) must come
+    back as the finite failure sentinel with no gradient, and reset the calculators,
+    so it can never reach observed_energies or the GP."""
+    import bouquet.solver as solver
+
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
+    grad = np.array([float("nan")])
+    monkeypatch.setattr(solver, "evaluate_energy", lambda *a, **k: (bad, atoms))
+    monkeypatch.setattr(solver, "evaluate_energy_with_gradient", lambda *a, **k: (bad, atoms, grad))
+    state = _State(start_atoms=atoms, use_gradients=use_gradients)
+    calc, relax_calc = _SpyCalc(), _SpyCalc()
+    energy, _, gradient = solver._evaluate_point(
+        state, np.zeros(1), [], calc, relax_calc, relax=True
+    )
+    assert energy == RELAX_FAILURE_ENERGY_EV
+    assert gradient is None
+    assert calc.resets == 1 and relax_calc.resets == 1

@@ -20,6 +20,7 @@ __lazy_modules__ = [
     "bouquet.gradients",
     "bouquet.io",
     "bouquet.priors",
+    "bouquet.setup",  # deprecated shim; warns on first access
     "bouquet.solver",
     "bouquet.solver_ensemble",
     "bouquet.solver_moves",
@@ -41,6 +42,7 @@ if TYPE_CHECKING:  # keep static analyzers / IDEs aware of the attributes
         gradients,
         io,
         priors,
+        setup,
         solver,
         solver_ensemble,
         solver_moves,
