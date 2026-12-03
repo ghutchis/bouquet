@@ -306,7 +306,7 @@ def _synthetic_gp(n, n_cold, D=12):
 
     x0, y0, s0 = prep(n_cold)
     t0 = time.perf_counter()
-    gp = S._fit_gradient_gp(
+    gp = S.fit_gradient_gp(
         x0,
         y0,
         raw[:n_cold],
@@ -321,7 +321,7 @@ def _synthetic_gp(n, n_cold, D=12):
         hyp = {k: v.detach().clone() for k, v in gp.state_dict().items()}
         x1, y1, s1 = prep(n)
         t0 = time.perf_counter()
-        gp = S._fit_gradient_gp(
+        gp = S.fit_gradient_gp(
             x1,
             y1,
             raw,
@@ -400,7 +400,7 @@ def _acq_kernels_at(tag, n, n_cold, D, bounds, quick):
         stats.update(calls=0, points=0)
         handle = acqf.register_forward_pre_hook(hook)
         try:
-            S._optimize_acqf_clash_free(acqf, bounds, 24, 24, _fake_feasible, seed_offset=7)
+            S.optimize_acqf_clash_free(acqf, bounds, 24, 24, _fake_feasible, seed_offset=7)
         finally:
             handle.remove()
 

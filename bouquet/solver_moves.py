@@ -46,7 +46,7 @@ from bouquet.geometry import (
     periodic_torsion_rms_deg,
 )
 from bouquet.structure import ff_optimize_confs
-from bouquet.surrogate import _select_next_points_botorch
+from bouquet.surrogate import SurrogateSettings, select_next_point
 from bouquet.topology import (
     DihedralInfo,
     bonds_broken,
@@ -360,12 +360,17 @@ def _category_move(
     if len(state._cat_Z) < state.opts.category_min_moves:
         z = _sample_category_z_from_prior(state, rng)
     else:
-        z = _select_next_points_botorch(
+        # The reduced GP deliberately keeps the package-default surrogate (product
+        # kernel, no lengthscale prior, no symmetry folding, no clash region): its
+        # inputs are per-category values, not the run's torsions.
+        z = select_next_point(
             torch.tensor(np.asarray(state._cat_Z), dtype=torch.float64, device=state.device),
             torch.tensor(np.asarray(state._cat_Y), dtype=torch.float64, device=state.device),
-            acq_num_restarts=state.opts.acq_num_restarts,
-            acq_raw_samples=state.opts.acq_raw_samples,
-        )
+            SurrogateSettings(
+                acq_num_restarts=state.opts.acq_num_restarts,
+                acq_raw_samples=state.opts.acq_raw_samples,
+            ),
+        ).candidate_deg
 
     # Broadcast: every dihedral takes its group's value (groups partition all indices).
     target_deg = np.empty(len(dihedrals), dtype=float)

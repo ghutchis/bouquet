@@ -89,10 +89,11 @@ from bouquet.solver_moves import (
     rotamer_flip_start,
 )
 from bouquet.surrogate import (
-    _FEASIBLE_MAX_CHUNKS,
-    _select_next_points_botorch,
+    SurrogateSettings,
+    feasible_pool_seed,
     fold_periods,
     periods_deg_array,
+    select_next_point,
 )
 
 logger = logging.getLogger(__name__)
@@ -299,6 +300,14 @@ class OptimizationState:
     ) -> tuple[torch.Tensor | float, np.ndarray | float]:
         """:func:`bouquet.surrogate.fold_periods` for this run's dihedrals."""
         return fold_periods(self.symmetry_orders, self.observed_coords.shape[1], dtype, device)
+
+    def surrogate_settings(self) -> SurrogateSettings:
+        """The acquisition GP's settings for this run (see :class:`SurrogateSettings`)."""
+        return SurrogateSettings.from_run_options(
+            self.opts,
+            lengthscale_prior=self.lengthscale_prior,
+            symmetry_orders=self.symmetry_orders,
+        )
 
     def valid_indices(self, cutoff_eV: float = FAILURE_ENERGY_EV) -> torch.Tensor:
         """Indices of observations below the relative-energy failure cutoff (drops
@@ -743,25 +752,22 @@ def _grad_gp_refit_decision(
     use_gradients: bool,
     dense_until: int,
     grad_gp_hypers: dict | None,
-) -> tuple[dict | None, dict | None]:
+) -> tuple[dict | None, bool]:
     """Decide the gradient-GP fit mode for one BO step.
 
-    Returns ``(frozen_hypers, hyper_out)`` for ``_select_next_points_botorch``:
+    Returns ``(frozen_hypers, capture_hypers)`` for :func:`select_next_point`:
     - ``frozen_hypers`` is None on a cold fit (optimize fresh hyperparameters) or
       the stored hyperparameters on a condition-only update (reuse them, no Adam).
-    - ``hyper_out`` is a fresh dict to capture the fitted hyperparameters, but only
-      when a cold fit runs under the freeze schedule (so a later step can freeze on
-      them); otherwise None.
+    - ``capture_hypers`` asks for the fitted hyperparameters back, only when a cold
+      fit runs under the freeze schedule (so a later step can freeze on them).
 
     Steps past the dense phase (``step >= dense_until > 0``) condition on the frozen
     hyperparameters once a cold fit has stored them; every other step cold-fits.
-    See the schedule notes in ``_run_optimization_loop`` and ``_fit_gradient_gp``.
+    See the schedule notes in ``_run_optimization_loop`` and ``fit_gradient_gp``.
     """
     schedule_active = use_gradients and dense_until > 0
     frozen = schedule_active and grad_gp_hypers is not None and step >= dense_until
-    frozen_hypers = grad_gp_hypers if frozen else None
-    hyper_out = {} if schedule_active and not frozen else None
-    return frozen_hypers, hyper_out
+    return (grad_gp_hypers if frozen else None), (schedule_active and not frozen)
 
 
 def _log_improvement_geometry(
@@ -820,7 +826,7 @@ def _run_optimization_loop(
     # `gp_frozen_hypers`). Every fit is cold: warm-starting from the previous
     # hyperparameters drifts them and degrades the search. The opt-out
     # `dense_until=0` refits every step -- the slow full-gradient reference. See
-    # _fit_gradient_gp.
+    # fit_gradient_gp.
     dense_until = max(0, state.opts.grad_refit_dense_until)
 
     # Geometry trail (benchmark): snapshot the best after the initial guesses, so a
@@ -843,7 +849,7 @@ def _run_optimization_loop(
         # Per-step gradient-GP cost: a cold full fit vs. a condition-only update that
         # reuses the frozen hyperparameters and runs no Adam (see the schedule notes
         # above and _grad_gp_refit_decision).
-        frozen_hypers, hyper_out = _grad_gp_refit_decision(
+        frozen_hypers, capture_hypers = _grad_gp_refit_decision(
             step, state.use_gradients, dense_until, state.grad_gp_hypers
         )
 
@@ -915,32 +921,25 @@ def _run_optimization_loop(
             if next_coords is None:
                 # Time the two cost centers separately: GP fit/condition + acquisition
                 # optimization (t_select) vs the xTB energy evaluation + relaxation (t_eval).
-                next_coords = _select_next_points_botorch(
+                result = select_next_point(
                     state.observed_coords,
                     state.observed_energies,
+                    state.surrogate_settings(),
                     prior_module=state.prior_module,
                     prior_exponent=state.prior_exponent,
-                    prior_exponent_floor=state.opts.prior_exponent_floor,
                     observed_gradients=state.observed_gradients,
                     use_gradients=state.use_gradients,
                     gp_frozen_hypers=frozen_hypers,
-                    gp_hyper_out=hyper_out,
-                    cert_out=cert_out,
-                    cert_betas=state.opts.cert_betas,
-                    acq_num_restarts=state.opts.acq_num_restarts,
-                    acq_raw_samples=state.opts.acq_raw_samples,
-                    gradient_window=state.opts.gradient_window,
-                    gradient_matrix_cap=state.opts.gradient_matrix_cap,
-                    gradient_window_min=state.opts.gradient_window_min,
-                    gradient_keep=state.opts.gradient_keep,
-                    lengthscale_prior=state.lengthscale_prior,
+                    return_hypers=capture_hypers,
+                    return_certificate=cert_out is not None,
                     feasible=state.clash_feasibility,
-                    kernel_arm=state.opts.kernel_arm,
-                    feasible_seed_offset=seed + step * _FEASIBLE_MAX_CHUNKS,
-                    symmetry_orders=state.symmetry_orders,
+                    feasible_seed_offset=feasible_pool_seed(seed, step),
                 )
-                if hyper_out:  # a cold fit; carry its hyperparameters forward to freeze
-                    state.grad_gp_hypers = hyper_out["hypers"]
+                next_coords = result.candidate_deg
+                if result.gp_hypers is not None:  # a cold fit: carry it forward to freeze
+                    state.grad_gp_hypers = result.gp_hypers
+                if result.certificate is not None:
+                    cert_out.update(result.certificate)
             t_select = time.perf_counter() - _t0
 
             _t0 = time.perf_counter()

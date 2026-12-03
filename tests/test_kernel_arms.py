@@ -14,7 +14,7 @@ import torch
 
 from bouquet.config import KERNEL_ARMS
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
-from bouquet.surrogate import _fit_value_gp, make_covar_module
+from bouquet.surrogate import fit_value_gp, make_covar_module
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +69,7 @@ class TestValueKernelArms:
         torch.manual_seed(0)
         y = torch.sin(2 * math.pi * X[:, 0])[:, None].double()
         for arm in KERNEL_ARMS:
-            gp = _fit_value_gp(X, y, covar_module=make_covar_module(d, arm=arm))
+            gp = fit_value_gp(X, y, covar_module=make_covar_module(d, arm=arm))
             gp.eval()
             with torch.no_grad():
                 pred = gp.likelihood(gp(X)).mean

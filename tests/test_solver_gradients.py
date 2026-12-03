@@ -14,6 +14,7 @@ pytest.importorskip("botorch")
 from bouquet import solver  # noqa: E402
 from bouquet.calc_rdkit import RDKitMMFFCalculator  # noqa: E402
 from bouquet.structure import get_initial_structure  # noqa: E402
+from bouquet.surrogate import AcquisitionResult, select_next_point  # noqa: E402
 from bouquet.topology import detect_dihedrals  # noqa: E402
 
 
@@ -32,7 +33,7 @@ def test_select_next_points_gradient_path(butane_calc):
     y = torch.rand(n, dtype=torch.float64)  # relative energies (eV)
     g = 0.01 * torch.randn(n, d, dtype=torch.float64)
 
-    out = solver._select_next_points_botorch(X, y, observed_gradients=g, use_gradients=True)
+    out = select_next_point(X, y, observed_gradients=g, use_gradients=True).candidate_deg
     assert out.shape == (d,)
     assert np.all(out >= 0) and np.all(out <= 360)
 
@@ -46,7 +47,7 @@ def test_gradient_path_handles_nan_rows(butane_calc):
     g = 0.01 * torch.randn(n, d, dtype=torch.float64)
     g[0] = float("nan")  # e.g. the start point / a failed evaluation
 
-    out = solver._select_next_points_botorch(X, y, observed_gradients=g, use_gradients=True)
+    out = select_next_point(X, y, observed_gradients=g, use_gradients=True).candidate_deg
     assert out.shape == (d,)
     assert np.all(np.isfinite(out))
 
@@ -80,28 +81,26 @@ def test_gradient_gp_used_every_step(butane_calc, monkeypatch):
 
     def spy(*args, **kwargs):
         seen.append(kwargs.get("use_gradients"))
-        return np.zeros(len(dihedrals))
+        return AcquisitionResult(np.zeros(len(dihedrals)))
 
-    monkeypatch.setattr(solver, "_select_next_points_botorch", spy)
+    monkeypatch.setattr(solver, "select_next_point", spy)
     solver._run_optimization_loop(state, 4, dihedrals, calc, calc, False, None)
 
     assert seen == [True, True, True, True]
 
 
 def _record_frozen(monkeypatch, dihedrals):
-    """Spy on _select_next_points_botorch, recording whether each step is a
+    """Spy on select_next_point, recording whether each step is a
     condition-only update (gp_frozen_hypers set) vs. a cold fit (None). Emulates the
     GP returning fitted hypers when the loop asks (cold-fit steps)."""
     seen = []
 
     def spy(*args, **kwargs):
         seen.append(kwargs.get("gp_frozen_hypers") is not None)
-        out = kwargs.get("gp_hyper_out")
-        if out is not None:
-            out["hypers"] = {"dummy": torch.zeros(())}
-        return np.zeros(len(dihedrals))
+        hypers = {"dummy": torch.zeros(())} if kwargs.get("return_hypers") else None
+        return AcquisitionResult(np.zeros(len(dihedrals)), gp_hypers=hypers)
 
-    monkeypatch.setattr(solver, "_select_next_points_botorch", spy)
+    monkeypatch.setattr(solver, "select_next_point", spy)
     return seen  # True = condition-only (frozen), False = cold fit
 
 

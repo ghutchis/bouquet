@@ -7,8 +7,8 @@ per-core speed from memory-bandwidth contention, e.g.
 Profile one bouquet gradient-GP acquisition step at the d=12 / N=4000 operating point.
 
 Synthetic torsional surface (Fourier 1-body + pairwise couplings) with analytic
-gradients; drives the REAL bouquet code (_fit_gradient_gp, LogEI,
-_optimize_acqf_clash_free) so the timing is the production path.
+gradients; drives the REAL bouquet code (fit_gradient_gp, LogEI,
+optimize_acqf_clash_free) so the timing is the production path.
 """
 
 import cProfile
@@ -88,7 +88,7 @@ def prep(n):
 # Cold fit on a small prefix (mimics gradfreeze dense phase), then condition at n=N_OBS.
 t0 = time.perf_counter()
 tx, ty, raw_y, cap, ystd = prep(150)
-gp_c = S._fit_gradient_gp(
+gp_c = S.fit_gradient_gp(
     tx,
     ty,
     raw_y,
@@ -107,7 +107,7 @@ print(
 
 tx, ty, raw_y, cap, ystd = prep(N_OBS)
 t0 = time.perf_counter()
-gp = S._fit_gradient_gp(
+gp = S.fit_gradient_gp(
     tx,
     ty,
     raw_y,
@@ -168,7 +168,7 @@ for R in [int(r) for r in os.environ.get("RESTARTS", "24,8").split(",")]:
     t0 = time.perf_counter()
     pr = cProfile.Profile()
     pr.enable()
-    cand = S._optimize_acqf_clash_free(acqf, bounds, R, R, feasible, seed_offset=7)
+    cand = S.optimize_acqf_clash_free(acqf, bounds, R, R, feasible, seed_offset=7)
     pr.disable()
     tt = time.perf_counter() - t0
     Ms = stats["M"]

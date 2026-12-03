@@ -271,7 +271,7 @@ CERTIFICATE_BASE_FIELDNAMES = [
 
 # Per-step acquisition cost diagnostics, appended AFTER the lb_b<beta> columns so
 # positional readers of older layouts are unaffected. Blank on rows with no GP step
-# (collective / graph-crossover). See surrogate._select_next_points_botorch.
+# (collective / graph-crossover). See surrogate.select_next_point.
 CERTIFICATE_DIAG_FIELDNAMES = [
     "t_cert",  # subset of t_select: the certificate computation itself
     "t_prior",  # subset of t_acq: PiBO prior forward time (0 when inactive)

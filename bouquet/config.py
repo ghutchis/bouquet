@@ -65,7 +65,7 @@ def auto_total_budget(num_dihedrals: int) -> int:
 
 # Default confidence-multiplier grid for the stopping-rule certificate lower bound
 # (mu - beta*sigma). Logged per step (one lb_b<beta> column each) so the offline
-# replay can pick/calibrate beta without re-running. See solver._compute_certificate.
+# replay can pick/calibrate beta without re-running. See surrogate._compute_certificate.
 DEFAULT_CERTIFICATE_BETAS = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
 
 # Version of the out_dir/result.json run summary (solver._write_run_result). Bump
@@ -158,7 +158,7 @@ GP_PERIOD_LENGTH_STD = 0.1
 # measured config. See scripts/acq_sweep.py (analyze + paired).
 ACQ_NUM_RESTARTS = 24
 # NOTE: raw_samples is IGNORED whenever the clash constraint is active, because
-# surrogate._optimize_acqf_clash_free supplies batch_initial_conditions (drawn from the
+# surrogate.optimize_acqf_clash_free supplies batch_initial_conditions (drawn from the
 # clash-free Sobol pool) and botorch then skips raw-sample initialization entirely. It
 # still applies on the unconstrained fallback path. Measured at d=12: cutting restarts
 # 24 -> 8 buys only 1.6x on acquisition time (10.3 -> 6.4 s/step) and nothing in quality,

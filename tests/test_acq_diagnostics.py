@@ -17,12 +17,13 @@ from bouquet.io import (
     create_certificate_logger,
 )
 from bouquet.surrogate import (
+    SurrogateSettings,
     _compute_certificate,
     _count_module_calls,
-    _fit_gradient_gp,
-    _fit_value_gp,
-    _select_next_points_botorch,
+    fit_gradient_gp,
+    fit_value_gp,
     make_covar_module,
+    select_next_point,
 )
 
 D = 3
@@ -49,9 +50,9 @@ def _standardized(x_deg, e):
 
 def _old_alpha_max(gp, base_acqf, train_x, cand, y_std):
     """The pre-change certificate EI: base_acqf re-runs the posterior on the pool."""
-    from bouquet.surrogate import _cert_sobol_pool
+    from bouquet.surrogate import cert_sobol_pool
 
-    sobol = _cert_sobol_pool(D, cand.dtype, cand.device)
+    sobol = cert_sobol_pool(D, cand.dtype, cand.device)
     pool = torch.cat([sobol, train_x.to(cand.dtype), cand], dim=0).unsqueeze(1)
     with torch.no_grad():
         return float((torch.exp(base_acqf(pool)) * float(y_std)).max())
@@ -62,10 +63,10 @@ def test_certificate_alpha_max_matches_double_posterior(surrogate):
     x_deg, e, grad = _data()
     train_x, train_y, y_std, neg_mean = _standardized(x_deg, e)
     if surrogate == "value":
-        gp = _fit_value_gp(train_x, train_y, covar_module=make_covar_module(D))
+        gp = fit_value_gp(train_x, train_y, covar_module=make_covar_module(D))
     else:
         cap = torch.full_like(e, 1e9)
-        gp = _fit_gradient_gp(train_x, train_y, e, cap, grad, y_std)
+        gp = fit_gradient_gp(train_x, train_y, e, cap, grad, y_std)
     base = LogExpectedImprovement(gp, best_f=train_y.max(), maximize=True)
     cand = torch.rand(1, D, dtype=torch.double)
 
@@ -112,20 +113,22 @@ def _all_feasible(angles):
 
 def _select(cert_out, prior_exponent, floor):
     x_deg, e, grad = _data()
-    return _select_next_points_botorch(
+    result = select_next_point(
         x_deg,
         e,
+        SurrogateSettings(
+            prior_exponent_floor=floor, cert_betas=BETAS, acq_num_restarts=4, acq_raw_samples=4
+        ),
         prior_module=_QuadPrior(),
         prior_exponent=prior_exponent,
-        prior_exponent_floor=floor,
         observed_gradients=grad,
         use_gradients=True,
-        cert_out=cert_out,
-        cert_betas=BETAS,
-        acq_num_restarts=4,
-        acq_raw_samples=4,
+        return_certificate=cert_out is not None,
         feasible=_all_feasible,
     )
+    if cert_out is not None:
+        cert_out.update(result.certificate)
+    return result.candidate_deg
 
 
 def test_diagnostics_populated_and_do_not_change_candidate():

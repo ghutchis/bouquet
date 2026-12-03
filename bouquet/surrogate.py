@@ -1,7 +1,7 @@
 """Gaussian-process surrogates and acquisition for the conformer BO search.
 
 The value-only and gradient-enhanced periodic GPs, their shared fit config, the
-BOTorch acquisition step (:func:`_select_next_points_botorch`), and the per-step
+BoTorch acquisition step (:func:`select_next_point`), and the per-step
 stopping-rule certificate. This layer is state-free -- it takes tensors, not an
 ``OptimizationState`` -- so it is shared by the main loop, the category move, and
 the ensemble-selection GP without importing back into :mod:`bouquet.solver`.
@@ -16,6 +16,7 @@ __lazy_modules__ = [
     "torch",
     "botorch.acquisition.analytic",
     "botorch.acquisition.prior_guided",
+    "botorch.exceptions.warnings",
     "botorch.optim.fit",
     "botorch.optim",
     "botorch.optim.initializers",
@@ -23,6 +24,8 @@ __lazy_modules__ = [
     "gpytorch",
     "gpytorch.mlls",
     "gpytorch.priors",
+    "gpytorch.utils.warnings",
+    "linear_operator.utils.warnings",
 ]
 
 import math
@@ -30,6 +33,7 @@ import time
 import warnings
 from collections.abc import Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -41,6 +45,7 @@ from botorch.acquisition.analytic import (
     _scaled_improvement,
 )
 from botorch.acquisition.prior_guided import PriorGuidedAcquisitionFunction
+from botorch.exceptions.warnings import BotorchWarning
 from botorch.models import SingleTaskGP
 from botorch.optim import optimize_acqf
 from botorch.optim.fit import fit_gpytorch_mll_torch
@@ -49,6 +54,8 @@ from botorch.utils.sampling import draw_sobol_samples
 from gpytorch import kernels as gpykernels
 from gpytorch.mlls import ExactMarginalLogLikelihood
 from gpytorch.priors import LogNormalPrior, NormalPrior
+from gpytorch.utils.warnings import GPInputWarning
+from linear_operator.utils.warnings import NumericalWarning, PerformanceWarning
 
 from bouquet.config import (
     ACQ_NUM_RESTARTS,
@@ -65,22 +72,30 @@ from bouquet.gradient_gp import GradientEnhancedPeriodicGP
 from bouquet.topology import has_symmetric_rotor
 
 if TYPE_CHECKING:
+    from bouquet.config import RunOptions
     from bouquet.priors import DihedralPriorModule
 
 
+# The expected, noisy warnings of a GP fit and acquisition: input scaling, fit and
+# optimizer non-convergence, ill-conditioned covariances and jitter.
+_FIT_WARNINGS = (BotorchWarning, GPInputWarning, NumericalWarning, PerformanceWarning)
+
+
 @contextmanager
-def _suppress_fit_warnings():
-    """Silence the expected, noisy botorch/gpytorch fit and acquisition warnings,
-    scoped to the wrapped block instead of the whole process (importing this module
-    used to install a global ``warnings.filterwarnings('ignore')``)."""
+def suppress_fit_warnings():
+    """Silence BoTorch/GPyTorch's expected fit and acquisition warnings, scoped to
+    the wrapped block. Other warnings still surface."""
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        for category in _FIT_WARNINGS:
+            warnings.simplefilter("ignore", category)
+        # optimize_acqf reports a failed L-BFGS restart as a plain RuntimeWarning.
+        warnings.filterwarnings("ignore", category=RuntimeWarning, module=r"botorch\.")
         yield
 
 
 # Marginal-likelihood Adam iterations for a cold GP hyperparameter fit, shared by
 # the value-only acquisition GP, the ensemble-selection GP, and the cold
-# gradient-GP fit (see _fit_gradient_gp); gradient-GP condition-only updates run 0
+# gradient-GP fit (see fit_gradient_gp); gradient-GP condition-only updates run 0
 # steps. A benchmark found conformer quality is insensitive to fit convergence
 # (50/100/200 steps gave statistically indistinguishable minima despite very
 # different final NLLs), so 100 trims the cold fits at no quality cost; 50 showed a
@@ -208,7 +223,7 @@ def make_covar_module(
     )
 
 
-def _fit_value_gp(
+def fit_value_gp(
     train_x: torch.Tensor,
     train_y: torch.Tensor,
     *,
@@ -339,7 +354,7 @@ def fold_periods(
 
     Per-dihedral ``360 / m_j`` when any rotor is symmetric (inputs are then wrapped
     into the irreducible cell); otherwise the scalar 360.0 for both, under which
-    :func:`_deg_to_unit` only rescales.
+    :func:`deg_to_unit` only rescales.
     """
     if has_symmetric_rotor(symmetry_orders):
         p_np = periods_deg_array(num_dims, symmetry_orders)
@@ -354,7 +369,7 @@ def unit_bounds(num_dims: int, dtype: torch.dtype, device: torch.device) -> torc
     return bounds
 
 
-def _deg_to_unit(x_deg: torch.Tensor, periods_deg: torch.Tensor | float) -> torch.Tensor:
+def deg_to_unit(x_deg: torch.Tensor, periods_deg: torch.Tensor | float) -> torch.Tensor:
     """Map torsions in degrees into the symmetry-reduced unit cube.
 
     With a per-dihedral period tensor, ``u_j = (theta_j mod period_j) / period_j``;
@@ -365,7 +380,7 @@ def _deg_to_unit(x_deg: torch.Tensor, periods_deg: torch.Tensor | float) -> torc
     return x_deg / float(periods_deg)
 
 
-def _fit_gradient_gp(
+def fit_gradient_gp(
     train_x: torch.Tensor,
     train_y: torch.Tensor,
     raw_y: torch.Tensor,
@@ -466,7 +481,7 @@ _CERT_POOL_SEED = 12345
 
 
 @cache
-def _cert_sobol_pool(num_dims: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+def cert_sobol_pool(num_dims: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     """The certificate's fixed Sobol space-filling pool over [0, 1]^num_dims.
 
     Size and scramble seed are constants, so the pool is identical every step and
@@ -592,7 +607,7 @@ def botorch_fast_path_blockers() -> list[str]:
     return list(get_reasons_against_fast_path("L-BFGS-B", True, {}, None))
 
 
-def _optimize_acqf_clash_free(
+def optimize_acqf_clash_free(
     acqf,
     bounds: torch.Tensor,
     num_restarts: int,
@@ -721,7 +736,7 @@ def _compute_certificate(
     # inputs to its training dtype internally, so this is safe for both paths.
     cand = torch.as_tensor(candidate, device=device).reshape(1, num_dims)
     dtype = cand.dtype
-    sobol = _cert_sobol_pool(num_dims, dtype, device)
+    sobol = cert_sobol_pool(num_dims, dtype, device)
     pool = torch.cat([sobol, train_x.to(dtype), cand], dim=0).unsqueeze(1)  # (M, 1, d)
 
     with torch.no_grad():
@@ -736,9 +751,9 @@ def _compute_certificate(
         # helpers), so alpha_max is unchanged; base_acqf supplies best_f/maximize and
         # must stay the UNWRAPPED log-EI (no PiBO term) so the rule sees unbiased EI.
         sigma = var_std.clamp_min(1e-12).sqrt()
-        u = _scaled_improvement(mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize)
+        log_ei = _plain_log_ei(mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize)
         # exp() recovers plain EI; scale standardized -> energy units by y_std.
-        ei_energy = torch.exp(_log_ei_helper(u) + sigma.log()) * y_std_s
+        ei_energy = torch.exp(log_ei + sigma.log()) * y_std_s
 
     # min predicted energy = -(max standardized mean) mapped back.
     mu_min = -(float(mu_std.max()) * y_std_s + neg_mean_s)
@@ -749,204 +764,274 @@ def _compute_certificate(
     return {"mu_min": mu_min, "lb": lb, "alpha_max": alpha_max}
 
 
-def _select_next_points_botorch(
+@dataclass(frozen=True, slots=True)
+class SurrogateSettings:
+    """GP and acquisition settings for one search, fixed for the whole run.
+
+    Built once per run with :meth:`from_run_options`; the per-step inputs (data,
+    decayed prior exponent, frozen hyperparameters, feasibility region) are passed to
+    :func:`select_next_point` directly. The defaults describe a plain value-only
+    product-kernel GP with every gradient kept: what a caller that sets nothing gets.
+    """
+
+    kernel_arm: str = "product"
+    # Resolved value-only-GP lengthscale prior: "none" or "dim_scaled".
+    lengthscale_prior: str = "none"
+    # Per-dihedral rotational symmetry orders (None = all asymmetric).
+    symmetry_orders: tuple[int, ...] | None = None
+    # Gradient-GP window (see resolve_gradient_window). These defaults keep every
+    # gradient; RunOptions caps the matrix instead.
+    gradient_window: int = 0
+    gradient_matrix_cap: int = 0
+    gradient_window_min: int = 1
+    gradient_keep: str = "both"
+    acq_num_restarts: int = ACQ_NUM_RESTARTS
+    acq_raw_samples: int = ACQ_RAW_SAMPLES
+    # PiBO is applied only while the decayed exponent exceeds this floor.
+    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
+    # Confidence multipliers for the certificate lower bound mu - beta * sigma.
+    cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS
+
+    @classmethod
+    def from_run_options(
+        cls,
+        opts: RunOptions,
+        *,
+        lengthscale_prior: str,
+        symmetry_orders: Sequence[int] | None,
+    ) -> SurrogateSettings:
+        """Settings for a run: ``opts`` plus its resolved lengthscale prior and the
+        molecule's symmetry orders."""
+        return cls(
+            kernel_arm=opts.kernel_arm,
+            lengthscale_prior=lengthscale_prior,
+            symmetry_orders=None if symmetry_orders is None else tuple(symmetry_orders),
+            gradient_window=opts.gradient_window,
+            gradient_matrix_cap=opts.gradient_matrix_cap,
+            gradient_window_min=opts.gradient_window_min,
+            gradient_keep=opts.gradient_keep,
+            acq_num_restarts=opts.acq_num_restarts,
+            acq_raw_samples=opts.acq_raw_samples,
+            prior_exponent_floor=opts.prior_exponent_floor,
+            cert_betas=tuple(opts.cert_betas),
+        )
+
+
+@dataclass(slots=True)
+class AcquisitionResult:
+    """What one :func:`select_next_point` call produced."""
+
+    # Proposed torsions in degrees, each in [0, 360 / m_j).
+    candidate_deg: np.ndarray
+    # Hyperparameters of a cold gradient-GP fit (only when requested and the
+    # gradient GP was fit), for the refit schedule to freeze on.
+    gp_hypers: dict | None = None
+    # Stopping-rule certificate (mu_min, lb, alpha_max; relative eV) and the step's
+    # cost diagnostics (t_gp_fit, t_acq, t_prior, t_cert, acq_* counters), when
+    # requested.
+    certificate: dict | None = None
+
+
+def feasible_pool_seed(seed: int, stream: int) -> int:
+    """Sobol scramble offset for the ``stream``-th feasible pool of a run.
+
+    Each pool may draw up to ``_FEASIBLE_MAX_CHUNKS`` consecutive scramble seeds, so
+    streams are spaced that far apart and never share a draw.
+    """
+    return seed + stream * _FEASIBLE_MAX_CHUNKS
+
+
+def _plain_log_ei(mean: torch.Tensor, sigma: torch.Tensor, best_f, maximize: bool) -> torch.Tensor:
+    """log EI from a posterior mean and standard deviation, exactly as BoTorch's
+    ``LogExpectedImprovement.forward`` computes it (without the ``log(sigma)`` term).
+
+    BoTorch's private helpers (stable through 0.18) are used rather than the textbook
+    ``u * Phi(u) + phi(u)``: that form cancels catastrophically for ``u << 0``, which is
+    where the stopping certificate operates.
+    """
+    u = _scaled_improvement(mean, sigma, best_f, maximize)
+    return _log_ei_helper(u)
+
+
+def _standardize_targets(
+    energies: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Turn relative energies (eV, lower is better) into GP targets.
+
+    Energies above 1 eV are compressed onto ``ENERGY_CLIP_OFFSET + log10(E)`` so a
+    few very high (clashed or failed) points cannot dominate the fit; the targets are
+    then negated (BoTorch maximizes) and standardized like ``botorch.standardize``.
+
+    Returns ``(targets, energy_cap, y_std, neg_mean)``: ``energy_cap`` marks where the
+    clip is active (the gradient GP drops those gradients), and ``y_std`` /
+    ``neg_mean`` invert the standardization (gradients are scaled by the same
+    ``y_std``; the certificate maps posteriors back to energies).
+    """
+    energy_cap = ENERGY_CLIP_OFFSET + torch.log10(torch.clamp(energies, min=1))
+    neg = (-torch.minimum(energies, energy_cap))[:, None]
+    y_std = neg.std(dim=0, keepdim=True)
+    y_std = torch.where(y_std >= 1e-9, y_std, torch.ones_like(y_std))
+    neg_mean = neg.mean(dim=0, keepdim=True)
+    return (neg - neg_mean) / y_std, energy_cap, y_std, neg_mean
+
+
+def _build_acquisition(
+    gp,
+    targets: torch.Tensor,
+    settings: SurrogateSettings,
+    prior_module: DihedralPriorModule | None,
+    prior_exponent: float,
+):
+    """Log-EI on ``gp``, wrapped in PiBO while the decayed prior still matters.
+
+    Returns ``(acqf, base_acqf, prior)``: ``base_acqf`` is the unwrapped log-EI (the
+    certificate needs the unbiased acquisition) and ``prior`` the module PiBO scores
+    with, or None when the prior is off.
+    """
+    # LogExpectedImprovement has been the best-performing botorch acquisition here.
+    base_acqf = LogExpectedImprovement(gp, best_f=torch.max(targets), maximize=True)
+    if prior_module is None or prior_exponent <= max(settings.prior_exponent_floor, 0.0):
+        return base_acqf, base_acqf, None
+    # The acquisition is optimized over normalized [0, 1] inputs, so the prior must
+    # read its inputs the same way; a module built with input_in_degrees=True would
+    # silently mis-scale.
+    if getattr(prior_module, "input_in_degrees", False):
+        raise ValueError(
+            "prior_module expects inputs in degrees, but the acquisition "
+            "optimizer operates in normalized [0, 1] space. Build the "
+            "module with create_prior_module (or input_in_degrees=False)."
+        )
+    prior = (
+        _SymmetryScaledPrior(prior_module, settings.symmetry_orders)
+        if has_symmetric_rotor(settings.symmetry_orders)
+        else prior_module
+    )
+    # Log-EI and the prior's log probability combine additively under log=True
+    # (logEI + exponent * log_prior), the correct PiBO form; without it botorch would
+    # multiply log-EI by prior**exponent and invert the prior.
+    acqf = PriorGuidedAcquisitionFunction(
+        acq_function=base_acqf, prior_module=prior, log=True, prior_exponent=prior_exponent
+    )
+    return acqf, base_acqf, prior
+
+
+def select_next_point(
     train_X: torch.Tensor,
-    train_y: torch.Tensor,
+    energies: torch.Tensor,
+    settings: SurrogateSettings | None = None,
+    *,
     prior_module: DihedralPriorModule | None = None,
     prior_exponent: float = 0.0,
-    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR,
     observed_gradients: torch.Tensor | None = None,
     use_gradients: bool = False,
     gp_frozen_hypers: dict | None = None,
-    gp_hyper_out: dict | None = None,
-    cert_out: dict | None = None,
-    cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS,
-    acq_num_restarts: int = ACQ_NUM_RESTARTS,
-    acq_raw_samples: int = ACQ_RAW_SAMPLES,
-    gradient_window: int = 0,
-    gradient_matrix_cap: int = 0,
-    gradient_window_min: int = 1,
-    gradient_keep: str = "both",
-    lengthscale_prior: str = "none",
+    return_hypers: bool = False,
+    return_certificate: bool = False,
     feasible=None,
-    kernel_arm: str = "product",
     feasible_seed_offset: int = 0,
-    symmetry_orders: Sequence[int] | None = None,
-) -> np.ndarray:
-    """
-    Selects the next dihedral coordinate to evaluate by fitting a Gaussian process to the observed data and optimizing a BOTorch acquisition function.
+) -> AcquisitionResult:
+    """Fit a GP to the observations and propose the next torsions to evaluate.
 
-    Parameters:
-        train_X (torch.Tensor): Observed dihedral coordinates, shape (n_observations, n_dims), in degrees.
-        train_y (torch.Tensor): Observed energies corresponding to train_X, shape (n_observations,).
-        prior_module: Optional DihedralPriorModule for PiBO
-        prior_exponent: Prior strength (0 = no prior influence)
-        prior_exponent_floor: The PiBO wrapper is used only while
-            ``prior_exponent > prior_exponent_floor``; below it the decayed prior
-            contributes nothing measurable and is dropped from the acquisition
-            (0 keeps it for any positive exponent). See config.DEFAULT_PRIOR_EXPONENT_FLOOR.
-        observed_gradients: Optional dE/dtheta (eV/rad), shape (n_observations,
-            n_dims), index-aligned with ``train_X``; NaN rows are dropped.
-        use_gradients: If True (and gradients are provided), fit the
-            gradient-enhanced surrogate instead of the value-only GP.
-        gp_frozen_hypers: Optional state-dict of gradient-GP hyperparameters. None
-            does a cold fit (optimize fresh hyperparameters); a value loads those
-            hyperparameters and conditions only (no Adam). Ignored unless gradients
-            are used. (The value-only GP path always uses the standard fit.)
-        gp_hyper_out: If provided and gradients are used, this dict is populated
-            with ``{"hypers": <fitted state-dict>}`` for the caller to carry forward.
-        cert_out: If provided, populated in place with the stopping-rule
-            certificate ``{"mu_min", "lb", "alpha_max"}`` (relative eV) computed
-            from the just-fitted GP -- see _compute_certificate. ``lb`` is a list
-            aligned with ``cert_betas``. None skips the (small) extra work.
-            Also receives per-step cost diagnostics: ``t_gp_fit``, ``t_acq``,
-            ``t_cert`` (the certificate itself), ``t_prior`` (PiBO prior forward
-            time inside the acquisition; 0 when the prior is off), and the
-            ``acq_calls``/``acq_points``/``acq_restarts`` counters from
-            :func:`_optimize_acqf_clash_free`.
-        cert_betas: Confidence multipliers for the certificate lower bound ``lb``
-            (``mu - beta*sigma``); one bound is computed per beta so the offline
-            replay can calibrate beta. Only used when ``cert_out`` is provided.
-        kernel_arm: Which covariance to use (see :data:`bouquet.config.KERNEL_ARMS`), on both the
-            value-only and gradient-enhanced paths. "product" is the shipped
-            kernel: a product of per-torsion periodic kernels sharing ONE
-            lengthscale; "ard" gives each torsion its own lengthscale.
-        feasible: Optional steric-clash feasibility test restricting the
-            acquisition domain to the clash-free region. Called with a batch of
-            dihedral vectors in DEGREES, shape (n_candidates, n_dims), and must
-            return a boolean mask of the same length. None searches the full box.
-            See :mod:`bouquet.clash`.
-
-    Returns:
-        np.ndarray: A 1-D array of length n_dims containing the proposed dihedral coordinates in degrees.
+    Args:
+        train_X: Observed torsions in degrees, shape (n, d).
+        energies: Observed relative energies (eV), shape (n,).
+        settings: The run's GP and acquisition settings (default: a plain
+            value-only product-kernel GP).
+        prior_module: Optional PiBO prior (normalized-input convention).
+        prior_exponent: Current (decayed) prior exponent; 0 = no prior.
+        observed_gradients: Optional dE/dtheta (eV/rad), shape (n, d), aligned with
+            ``train_X``; NaN rows are dropped.
+        use_gradients: Fit the gradient-enhanced GP (when gradients are given)
+            instead of the value-only GP.
+        gp_frozen_hypers: Gradient-GP hyperparameters to condition on without
+            refitting; None does a cold fit. Ignored on the value-only path.
+        return_hypers: Return the hyperparameters of a cold gradient-GP fit.
+        return_certificate: Compute the stopping-rule certificate from the fitted GP
+            (see :func:`_compute_certificate`) and the step's cost diagnostics.
+        feasible: Optional clash test restricting the acquisition to sterically
+            feasible torsions: called with an (m, d) array in degrees, returns a
+            boolean mask. None searches the full box (see :mod:`bouquet.clash`).
+        feasible_seed_offset: Sobol scramble offset for the feasible pool (see
+            :func:`feasible_pool_seed`).
     """
-    # Normalize degrees into the symmetry-reduced irreducible unit cube [0, 1)^d:
-    # each dihedral j with symmetry order m_j has period 360 / m_j degrees, so
-    # u_j = (theta_j mod period_j) / period_j has exact unit period 1.0 in the GP.
+    # Fold degrees into the symmetry-reduced unit cube: a dihedral of symmetry order
+    # m_j has period 360 / m_j, so u_j = (theta_j mod period_j) / period_j has unit
+    # period in the GP.
+    settings = settings or SurrogateSettings()
     num_dims = train_X.shape[1]
+    symmetry_orders = settings.symmetry_orders
     periods_t, periods_deg = fold_periods(symmetry_orders, num_dims, train_X.dtype, train_X.device)
-    has_symmetry = has_symmetric_rotor(symmetry_orders)
-    train_x = _deg_to_unit(train_X, periods_t)
+    symmetry = symmetry_orders if has_symmetric_rotor(symmetry_orders) else None
+    train_x = deg_to_unit(train_X, periods_t)
+    targets, energy_cap, y_std, neg_mean = _standardize_targets(energies)
 
-    # Clip the energies if needed
-    raw_y = train_y  # relative energies (eV), positive = worse
-    energy_cap = ENERGY_CLIP_OFFSET + torch.log10(torch.clamp(raw_y, min=1))
-
-    # Negate (minimize -> maximize) and standardize (matching botorch.standardize).
-    # Keep the std so the gradient observations can be scaled by exactly the same
-    # factor as the values -- see _fit_gradient_gp.
-    neg = (-torch.minimum(raw_y, energy_cap))[:, None]
-    y_std = neg.std(dim=0, keepdim=True)
-    y_std = torch.where(y_std >= 1e-9, y_std, torch.ones_like(y_std))
-    neg_mean = neg.mean(dim=0, keepdim=True)  # kept to invert the transform for cert_out
-    train_y = (neg - neg_mean) / y_std
-
-    # Time the GP fit/condition and the acquisition optimization separately (logged
-    # to the certificate as t_gp_fit / t_acq) so the BO overhead can be attributed.
-    _t_fit0 = time.perf_counter()
-    with _suppress_fit_warnings():
+    result = AcquisitionResult(candidate_deg=None)
+    t_fit0 = time.perf_counter()
+    with suppress_fit_warnings():
         if use_gradients and observed_gradients is not None:
-            gp = _fit_gradient_gp(
+            gp = fit_gradient_gp(
                 train_x,
-                train_y,
-                raw_y,
+                targets,
+                energies,
                 energy_cap,
                 observed_gradients,
                 y_std,
                 frozen_hypers=gp_frozen_hypers,
-                gradient_window=gradient_window,
-                gradient_matrix_cap=gradient_matrix_cap,
-                gradient_window_min=gradient_window_min,
-                gradient_keep=gradient_keep,
-                kernel_arm=kernel_arm,
-                symmetry_orders=symmetry_orders if has_symmetry else None,
+                gradient_window=settings.gradient_window,
+                gradient_matrix_cap=settings.gradient_matrix_cap,
+                gradient_window_min=settings.gradient_window_min,
+                gradient_keep=settings.gradient_keep,
+                kernel_arm=settings.kernel_arm,
+                symmetry_orders=symmetry,
             )
-            # Snapshot the fitted hyperparameters only when the caller asks (cold-fit
-            # steps), so frozen condition-only steps don't clone them needlessly.
-            if gp_hyper_out is not None:
-                gp_hyper_out["hypers"] = {k: v.detach().clone() for k, v in gp.state_dict().items()}
+            if return_hypers:
+                result.gp_hypers = {k: v.detach().clone() for k, v in gp.state_dict().items()}
         else:
-            # TODO: make the GP only once and reuse via updates
-            gp = _fit_value_gp(
+            gp = fit_value_gp(
                 train_x,
-                train_y,
+                targets,
                 covar_module=make_covar_module(
-                    train_x.shape[1],
-                    lengthscale_prior=lengthscale_prior,
-                    arm=kernel_arm,
-                    symmetry_orders=symmetry_orders if has_symmetry else None,
+                    num_dims,
+                    lengthscale_prior=settings.lengthscale_prior,
+                    arm=settings.kernel_arm,
+                    symmetry_orders=symmetry,
                 ),
             )
-        t_gp_fit = time.perf_counter() - _t_fit0
+        t_gp_fit = time.perf_counter() - t_fit0
 
-        _t_acq0 = time.perf_counter()
-        # LogExpectedImprovement has been the best-performing botorch acquisition here.
-        base_acqf = LogExpectedImprovement(gp, best_f=torch.max(train_y), maximize=True)
-
-        # Wrap with PiBO while the (decaying) exponent still matters -- see
-        # prior_exponent_floor; with floor 0 this is the old "exponent > 0" test.
-        effective_prior = None
-        if prior_module is not None and prior_exponent > max(prior_exponent_floor, 0.0):
-            # botorch optimizes over normalized [0, 1] bounds (see below), so the
-            # prior must interpret its inputs the same way. A module built directly
-            # with the DihedralPriorModule default (input_in_degrees=True) would
-            # silently mis-scale; require the normalized convention from
-            # create_prior_module instead of failing quietly.
-            if getattr(prior_module, "input_in_degrees", False):
-                raise ValueError(
-                    "prior_module expects inputs in degrees, but the acquisition "
-                    "optimizer operates in normalized [0, 1] space. Build the "
-                    "module with create_prior_module (or input_in_degrees=False)."
-                )
-            # base_acqf is LogExpectedImprovement (log-scale) and prior_module emits a
-            # log probability, so log=True makes botorch combine them additively
-            # (logEI + exponent * log_prior) -- the correct PiBO form. Without log=True
-            # botorch would multiply logEI by prior**exponent, inverting the prior.
-            effective_prior = (
-                _SymmetryScaledPrior(prior_module, symmetry_orders)
-                if has_symmetry
-                else prior_module
-            )
-            acqf = PriorGuidedAcquisitionFunction(
-                acq_function=base_acqf,
-                prior_module=effective_prior,
-                log=True,
-                prior_exponent=prior_exponent,
-            )
-        else:
-            acqf = base_acqf
-
-        # bounds are [0, 1] for each dihedral since we standardized above
-        bounds = unit_bounds(train_x.shape[1], train_x.dtype, train_x.device)
-        acq_stats: dict | None = {} if cert_out is not None else None
-        with _count_module_calls(effective_prior, acq_stats, time_key="t_prior"):
-            candidate = _optimize_acqf_clash_free(
+        t_acq0 = time.perf_counter()
+        acqf, base_acqf, prior = _build_acquisition(
+            gp, targets, settings, prior_module, prior_exponent
+        )
+        acq_stats: dict | None = {} if return_certificate else None
+        with _count_module_calls(prior, acq_stats, time_key="t_prior"):
+            candidate = optimize_acqf_clash_free(
                 acqf,
-                bounds,
-                acq_num_restarts,
-                acq_raw_samples,
+                unit_bounds(num_dims, train_x.dtype, train_x.device),
+                settings.acq_num_restarts,
+                settings.acq_raw_samples,
                 feasible,
                 seed_offset=feasible_seed_offset,
                 periods_deg=periods_deg,
                 stats=acq_stats,
             )
-        t_acq = time.perf_counter() - _t_acq0
+        t_acq = time.perf_counter() - t_acq0
 
-    # Stopping-rule certificate: evaluate the just-fitted GP (and the unwrapped
-    # log-EI) over a candidate pool while it's still in hand -- re-deriving these
-    # offline would cost as much as re-running. Uses base_acqf (pure EI, no PiBO
-    # term) so the log-EI rule sees the unbiased acquisition.
-    if cert_out is not None:
-        cert_out["t_gp_fit"] = t_gp_fit  # GP construction + fit/condition
-        cert_out["t_acq"] = t_acq  # acquisition build + optimize_acqf
-        cert_out["t_prior"] = 0.0  # overwritten below when PiBO was active
-        cert_out.update(acq_stats)
-        _t_cert0 = time.perf_counter()
-        cert_out.update(
-            _compute_certificate(gp, base_acqf, train_x, candidate, y_std, neg_mean, cert_betas)
+    # The certificate is evaluated on the just-fitted GP while it is in hand (deriving
+    # it offline would cost a re-run), with the unwrapped log-EI so the stopping rule
+    # sees the unbiased acquisition.
+    if return_certificate:
+        cert = {"t_gp_fit": t_gp_fit, "t_acq": t_acq, "t_prior": 0.0, **acq_stats}
+        t_cert0 = time.perf_counter()
+        cert.update(
+            _compute_certificate(
+                gp, base_acqf, train_x, candidate, y_std, neg_mean, settings.cert_betas
+            )
         )
-        cert_out["t_cert"] = time.perf_counter() - _t_cert0
+        cert["t_cert"] = time.perf_counter() - t_cert0
+        result.certificate = cert
 
-    # Convert the candidate from [0, 1]^d back to degrees in [0, 360 / m_j)
-    # (.cpu() so a CUDA run can hand the array back to numpy).
-    return candidate.detach().cpu().numpy()[0, :] * periods_deg
+    # Map the candidate from [0, 1]^d back to degrees in [0, 360 / m_j) (.cpu() so a
+    # CUDA run can hand the array to numpy).
+    result.candidate_deg = candidate.detach().cpu().numpy()[0, :] * periods_deg
+    return result
