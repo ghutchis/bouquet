@@ -416,8 +416,7 @@ def _setup_initial_state(
     relax_calc: Calculator,
     relax: bool,
     out_dir: Path | None,
-    use_gradients: bool = False,
-    structure_log_path: Path | None = None,
+    opts: RunOptions | None = None,
 ) -> OptimizationState:
     """Perform initial relaxation, evaluate starting point, and set up logging.
 
@@ -428,12 +427,15 @@ def _setup_initial_state(
         relax_calc: Calculator used for geometry relaxation
         relax: Whether to relax non-dihedral degrees of freedom
         out_dir: Output path for logging information
-        use_gradients: If True, also record dE/dtheta at the starting point so it
+        opts: The run's settings (default ``RunOptions()``). With
+            ``opts.use_gradients`` the start also records dE/dtheta, so it
             contributes a gradient observation like every other point.
 
     Returns:
         OptimizationState with initial values
     """
+    opts = opts if opts is not None else RunOptions()
+    use_gradients = opts.use_gradients
     if relax:
         logger.info("Initial relaxation")
         _, init_atoms = relax_structure(atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS)
@@ -462,8 +464,8 @@ def _setup_initial_state(
     # Set up logging if an output directory (or an explicit structure-log path,
     # used by the kernel benchmarks to collect every trial's trail) is provided.
     add_entry = None
-    if out_dir is not None or structure_log_path is not None:
-        log_path, ens_path = initialize_structure_log(out_dir, structure_log_path)
+    if out_dir is not None or opts.structure_log_path is not None:
+        log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
         add_entry = create_structure_logger(log_path, ens_path, start_energy)
         add_entry(start_coords, start_atoms, start_energy)
 
@@ -482,13 +484,14 @@ def _setup_initial_state(
             np.asarray([start_gradient]), dtype=torch.float64, device=device
         ),
         use_gradients=use_gradients,
+        opts=opts,
         device=device,
         add_entry=add_entry,
         symmetry_orders=symmetry_orders,
-        # The library defaults for this molecule; run_optimization replaces them
-        # with the run's settings.
+        # The unresolved ("none") lengthscale prior; run_optimization replaces these
+        # with the run's resolved settings.
         surrogate=SurrogateSettings.from_run_options(
-            RunOptions(), lengthscale_prior="none", symmetry_orders=symmetry_orders
+            opts, lengthscale_prior="none", symmetry_orders=symmetry_orders
         ),
     )
     # Keep observed_atoms aligned with the initial [0.0] observation.
@@ -1427,85 +1430,175 @@ def run_optimization(
         by energy ascending (``best_atoms`` is the lowest-energy ensemble member,
         or the single-best relaxation if the ensemble is empty).
     """
-    # RunOptions.__post_init__ has already validated the gradient-windowing knobs.
     opts = opts if opts is not None else RunOptions()
     t_start = time.perf_counter()
 
-    n_dihedrals = len(dihedrals)
-
-    # No-rotor short-circuit: with zero dihedrals the BO machinery has nothing to
-    # search (SobolEngine requires dim >= 1 and the GP has no features), so relax
-    # once, write the same outputs a normal run would, and return.
-    if n_dihedrals == 0:
-        logger.info("No rotatable dihedrals detected; relaxing once and returning.")
-        if relax:
-            energy, best_atoms = relax_structure(atoms, calc, relax_calc, None)
-        else:
-            best_atoms = atoms.copy()
-            best_atoms.calc = calc
-            try:
-                energy = calc.get_potential_energy(best_atoms)
-            except Exception:
-                energy = RELAX_FAILURE_ENERGY_EV
-        logger.info(f"Energy (no rotatable dihedrals): {energy}")
-        start_energy = energy
-        # Ring-pucker seeds are the ONLY conformational diversity a zero-rotor
-        # molecule has: the BO loop turns rotors and there are none, so the seed
-        # full geometries (distinct ring puckers from ETKDG / --conformer-file) are
-        # the sole source of an ensemble. Tight-optimize/dedup/weight them just as
-        # the normal path does; with no seeds we keep the singleton behavior below.
-        ensemble = None
-        if return_ensemble and ensemble_seed_geometries:
-            ensemble = tight_optimize_and_weight(
-                [best_atoms] + list(ensemble_seed_geometries),
-                calc,
-                relax_calc,
-                start_energy=energy,
-            )
-            if ensemble:
-                # ensemble[0] is the lowest-energy pucker; adopt it as the best.
-                best_atoms, best_e_e0, _weight = ensemble[0]
-                energy = energy + best_e_e0  # absolute energy of the new best
-        # Produce the same artifacts a normal run would. There is a single
-        # (zero-dihedral) structure, so it is both the start and the best: mirror
-        # _setup_initial_state's relaxed.xyz + structure log and the final
-        # current_best.xyz / geometry-trail frame that _perform_final_relaxation's
-        # caller emits.
-        coords = np.zeros(n_dihedrals, dtype=float)
-        if out_dir is not None or opts.structure_log_path is not None:
-            log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
-            # ediff is relative to the relaxed start, so an adopted pucker shows
-            # its gain (energy may have moved to the ensemble minimum above).
-            add_entry = create_structure_logger(log_path, ens_path, start_energy)
-            add_entry(coords, best_atoms, energy)
-        if out_dir is not None:
-            if relax:
-                save_structure(out_dir, best_atoms, "relaxed.xyz")
-            save_structure(out_dir, best_atoms, "current_best.xyz")
-        # Benchmark geometry trail (no-op unless --geom-log is set): one 'final'
-        # frame, matching _log_improvement_geometry(state, best_atoms, "final").
-        if opts.geom_log_path is not None:
-            append_xyz_frame(
-                start_xyz_trail(opts.geom_log_path),
-                best_atoms,
-                f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
-            )
-        if return_ensemble:
-            # Singleton fallback when no seeds were supplied (or all seeds failed).
-            ensemble = ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
-        _write_run_result(
+    # With no rotors the BO machinery has nothing to search (SobolEngine needs
+    # dim >= 1 and the GP has no features).
+    if not dihedrals:
+        return _run_zero_dihedral_optimization(
+            atoms,
+            calc,
+            relax_calc,
             out_dir,
-            None,
-            n_dihedrals=0,
-            start_energy=start_energy,
-            e_e0_final=energy - start_energy,
-            ensemble=ensemble if return_ensemble else None,
+            relax=relax,
+            return_ensemble=return_ensemble,
+            ensemble_seed_geometries=ensemble_seed_geometries,
+            opts=opts,
             t_start=t_start,
         )
-        if return_ensemble:
-            return best_atoms, ensemble
-        return best_atoms
 
+    state = _initialize_run_state(
+        atoms,
+        dihedrals,
+        calc,
+        relax_calc,
+        out_dir,
+        relax=relax,
+        seed=seed,
+        prior_module=prior_module,
+        category_assignments=category_assignments,
+        mol=mol,
+        opts=opts,
+    )
+    _evaluate_initial_guesses(
+        state,
+        dihedrals,
+        calc,
+        relax_calc,
+        relax,
+        init_steps,
+        seed,
+        initial_conformers,
+        initial_dihedrals,
+    )
+    _run_optimization_loop(state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=seed)
+    _log_guard_summary(state)
+
+    best_atoms, best_e_e0, ensemble = _finish_search(
+        state,
+        dihedrals,
+        calc,
+        relax_calc,
+        relax=relax,
+        seed=seed,
+        mol=mol,
+        return_ensemble=return_ensemble,
+        ensemble_seed_geometries=ensemble_seed_geometries,
+    )
+    _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
+    _write_run_result(
+        out_dir,
+        state,
+        n_dihedrals=len(dihedrals),
+        e_e0_final=best_e_e0,
+        ensemble=ensemble,
+        t_start=t_start,
+    )
+    return (best_atoms, ensemble) if return_ensemble else best_atoms
+
+
+def _run_zero_dihedral_optimization(
+    atoms: Atoms,
+    calc: Calculator,
+    relax_calc: Calculator,
+    out_dir: Path | None,
+    *,
+    relax: bool,
+    return_ensemble: bool,
+    ensemble_seed_geometries: list[Atoms] | None,
+    opts: RunOptions,
+    t_start: float,
+) -> Atoms | tuple[Atoms, list[tuple[Atoms, float, float]]]:
+    """The no-rotor run: relax once, write the outputs a normal run would, and
+    return (with the ring-pucker seeds as the only ensemble source)."""
+    logger.info("No rotatable dihedrals detected; relaxing once and returning.")
+    if relax:
+        energy, best_atoms = relax_structure(atoms, calc, relax_calc, None)
+    else:
+        best_atoms = atoms.copy()
+        best_atoms.calc = calc
+        try:
+            energy = calc.get_potential_energy(best_atoms)
+        except Exception:
+            energy = RELAX_FAILURE_ENERGY_EV
+    logger.info(f"Energy (no rotatable dihedrals): {energy}")
+    start_energy = energy
+    # Ring-pucker seeds are the ONLY conformational diversity a zero-rotor
+    # molecule has: the BO loop turns rotors and there are none, so the seed
+    # full geometries (distinct ring puckers from ETKDG / --conformer-file) are
+    # the sole source of an ensemble. Tight-optimize/dedup/weight them just as
+    # the normal path does; with no seeds we keep the singleton behavior below.
+    ensemble = None
+    if return_ensemble and ensemble_seed_geometries:
+        ensemble = tight_optimize_and_weight(
+            [best_atoms] + list(ensemble_seed_geometries),
+            calc,
+            relax_calc,
+            start_energy=energy,
+        )
+        if ensemble:
+            # ensemble[0] is the lowest-energy pucker; adopt it as the best.
+            best_atoms, best_e_e0, _weight = ensemble[0]
+            energy = energy + best_e_e0  # absolute energy of the new best
+    # Produce the same artifacts a normal run would. There is a single
+    # (zero-dihedral) structure, so it is both the start and the best: mirror
+    # _setup_initial_state's relaxed.xyz + structure log and the final
+    # current_best.xyz / geometry-trail frame that _perform_final_relaxation's
+    # caller emits.
+    coords = np.zeros(0, dtype=float)
+    if out_dir is not None or opts.structure_log_path is not None:
+        log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
+        # ediff is relative to the relaxed start, so an adopted pucker shows
+        # its gain (energy may have moved to the ensemble minimum above).
+        add_entry = create_structure_logger(log_path, ens_path, start_energy)
+        add_entry(coords, best_atoms, energy)
+    if out_dir is not None:
+        if relax:
+            save_structure(out_dir, best_atoms, "relaxed.xyz")
+        save_structure(out_dir, best_atoms, "current_best.xyz")
+    # Benchmark geometry trail (no-op unless --geom-log is set): one 'final'
+    # frame, matching _log_improvement_geometry(state, best_atoms, "final").
+    if opts.geom_log_path is not None:
+        append_xyz_frame(
+            start_xyz_trail(opts.geom_log_path),
+            best_atoms,
+            f"n_calls=1 e_e0_eV={energy - start_energy:.6f} kind=final",
+        )
+    if return_ensemble:
+        # Singleton fallback when no seeds were supplied (or all seeds failed).
+        ensemble = ensemble if ensemble else [(best_atoms, 0.0, 1.0)]
+    _write_run_result(
+        out_dir,
+        None,
+        n_dihedrals=0,
+        start_energy=start_energy,
+        e_e0_final=energy - start_energy,
+        ensemble=ensemble if return_ensemble else None,
+        t_start=t_start,
+    )
+    if return_ensemble:
+        return best_atoms, ensemble
+    return best_atoms
+
+
+def _initialize_run_state(
+    atoms: Atoms,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relax_calc: Calculator,
+    out_dir: Path | None,
+    *,
+    relax: bool,
+    seed: int,
+    prior_module: DihedralPriorModule | None,
+    category_assignments: dict | None,
+    mol: Chem.Mol | None,
+    opts: RunOptions,
+) -> OptimizationState:
+    """Resolve the run's automatic settings, seed the RNGs, evaluate the start
+    structure and attach everything the search loop reads to a new state."""
+    n_dihedrals = len(dihedrals)
     # Resolve the "auto"/None search knobs now that the dihedral count is known
     # (the detailed high-d rules live on the RunOptions.resolve_* methods). The
     # category move also needs the SMARTS-category partition, built once here and
@@ -1555,21 +1648,10 @@ def run_optimization(
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    # Setup initial state (relaxation, starting point, logging)
-    state = _setup_initial_state(
-        atoms,
-        dihedrals,
-        calc,
-        relax_calc,
-        relax,
-        out_dir,
-        use_gradients=opts.use_gradients,
-        structure_log_path=opts.structure_log_path,
-    )
-    # Attach the run settings and the values resolved from them. Each collective
-    # move's RNG is a fixed offset from the run seed: reproducible, and independent
-    # of the torch/numpy streams, so arms stay paired at a fixed seed.
-    state.opts = opts
+    # Relax and evaluate the start, then attach the values resolved from opts. Each
+    # collective move's RNG is a fixed offset from the run seed: reproducible, and
+    # independent of the torch/numpy streams, so arms stay paired at a fixed seed.
+    state = _setup_initial_state(atoms, dihedrals, calc, relax_calc, relax, out_dir, opts)
     state.surrogate = SurrogateSettings.from_run_options(
         opts, lengthscale_prior=lengthscale_prior, symmetry_orders=state.symmetry_orders
     )
@@ -1648,23 +1730,11 @@ def run_optimization(
     # Add prior settings to state
     state.prior_module = prior_module
     state.prior_exponent = opts.initial_prior_exponent
+    return state
 
-    # Evaluate initial guesses (conformers, prior peaks, or random)
-    _evaluate_initial_guesses(
-        state,
-        dihedrals,
-        calc,
-        relax_calc,
-        relax,
-        init_steps,
-        seed,
-        initial_conformers,
-        initial_dihedrals,
-    )
 
-    # Run Bayesian optimization loop
-    _run_optimization_loop(state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=seed)
-
+def _log_guard_summary(state: OptimizationState) -> None:
+    """Log how many evaluations each guard rejected during the search."""
     stats = state.guard_stats
     if stats.bond_forms:
         logger.info(
@@ -1688,6 +1758,24 @@ def run_optimization(
             f"before any energy evaluation."
         )
 
+
+def _finish_search(
+    state: OptimizationState,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relax_calc: Calculator,
+    *,
+    relax: bool,
+    seed: int,
+    mol: Chem.Mol | None,
+    return_ensemble: bool,
+    ensemble_seed_geometries: list[Atoms] | None,
+) -> tuple[Atoms, float, list[tuple[Atoms, float, float]] | None]:
+    """Turn the search into the run's answer: ring grafts, then either the ensemble
+    (exploration, harvest, rotamer expansion) or the single best structure (final
+    relaxation, grafts, rotamer polish). Returns ``(best_atoms, best_e_e0,
+    ensemble)``; ``ensemble`` is None on the single-best path."""
+    opts = state.opts
     # Post-BO ring-exocyclic grafting: on flexible-ring molecules with alternate
     # ring puckers in `mol`'s conformer pool, graft BO's top exocyclic folds onto
     # alternate rings so single-scaffold BO isn't trapped on a suboptimal ring
@@ -1743,14 +1831,4 @@ def run_optimization(
             best_atoms, best_e_e0 = _rotamer_polish(
                 best_atoms, best_e_e0, state, dihedrals, calc, relax_calc
             )
-
-    _log_improvement_geometry(state, best_atoms, "final", e_e0_eV=best_e_e0)
-    _write_run_result(
-        out_dir,
-        state,
-        n_dihedrals=n_dihedrals,
-        e_e0_final=best_e_e0,
-        ensemble=ensemble,
-        t_start=t_start,
-    )
-    return (best_atoms, ensemble) if return_ensemble else best_atoms
+    return best_atoms, best_e_e0, ensemble

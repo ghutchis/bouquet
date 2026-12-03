@@ -13,6 +13,7 @@ pytest.importorskip("botorch")
 
 from bouquet import solver  # noqa: E402
 from bouquet.calc_rdkit import RDKitMMFFCalculator  # noqa: E402
+from bouquet.config import RunOptions  # noqa: E402
 from bouquet.structure import get_initial_structure  # noqa: E402
 from bouquet.surrogate import AcquisitionResult, select_next_point  # noqa: E402
 from bouquet.topology import detect_dihedrals  # noqa: E402
@@ -56,7 +57,7 @@ def test_run_optimization_records_aligned_gradients(butane_calc):
     """Full pipeline with use_gradients keeps gradients index-aligned & runs."""
     atoms, _, dihedrals, calc = butane_calc
     state = solver._setup_initial_state(
-        atoms, dihedrals, calc, calc, False, None, use_gradients=True
+        atoms, dihedrals, calc, calc, False, None, RunOptions(use_gradients=True)
     )
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 4, 0, None, None)
     solver._run_optimization_loop(state, 4, dihedrals, calc, calc, False, None)
@@ -73,7 +74,7 @@ def test_gradient_gp_used_every_step(butane_calc, monkeypatch):
     """With use_gradients, every BO step uses the gradient-enhanced GP."""
     atoms, _, dihedrals, calc = butane_calc
     state = solver._setup_initial_state(
-        atoms, dihedrals, calc, calc, False, None, use_gradients=True
+        atoms, dihedrals, calc, calc, False, None, RunOptions(use_gradients=True)
     )
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
@@ -109,7 +110,7 @@ def test_grad_refit_freeze_schedule(butane_calc, monkeypatch):
     frozen hyperparameters. Cold fits never load hypers (warm-starting drifts them)."""
     atoms, _, dihedrals, calc = butane_calc
     state = solver._setup_initial_state(
-        atoms, dihedrals, calc, calc, False, None, use_gradients=True
+        atoms, dihedrals, calc, calc, False, None, RunOptions(use_gradients=True)
     )
     state.opts.grad_refit_dense_until = 3
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
@@ -128,7 +129,7 @@ def test_grad_refit_dense_zero_fits_every_step(butane_calc, monkeypatch):
     hypers."""
     atoms, _, dihedrals, calc = butane_calc
     state = solver._setup_initial_state(
-        atoms, dihedrals, calc, calc, False, None, use_gradients=True
+        atoms, dihedrals, calc, calc, False, None, RunOptions(use_gradients=True)
     )
     state.opts.grad_refit_dense_until = 0  # opt out of the default (20-step) freeze
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
