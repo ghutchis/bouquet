@@ -28,9 +28,7 @@ share their randomness, so the paired-by-(molecule, seed) comparison cancels the
 shared Bayesian-optimization noise and isolates each prior setting's effect.
 """
 
-import argparse
-
-from _bench import analysis, cli, runner
+from _bench import cli, runner
 
 # Shared sweep machinery (same directory).
 
@@ -80,27 +78,12 @@ def build_configurations(priors_file: str) -> dict:
     return out
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run the sweep")
-    cli.add_run_args(r, list(CONFIGURATIONS), gradients_default=True)
-    r.set_defaults(func=lambda a: runner.run_sweep(a, build_configurations(a.priors_file)))
-
-    a = sub.add_parser("analyze", help="Summarize a sweep CSV")
-    cli.add_analyze_args(a)
-    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
-
-    t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    cli.add_traj_args(t)
-    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
-
-    args = p.parse_args()
-    args.func(args)
-
-
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        list(CONFIGURATIONS),
+        None,
+        BASELINE_LABEL,
+        description=__doc__,
+        gradients_default=True,
+        run=lambda a: runner.run_sweep(a, build_configurations(a.priors_file)),
+    )

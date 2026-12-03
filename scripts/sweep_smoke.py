@@ -24,7 +24,7 @@ Reuses all the scripts/_bench machinery (run/analyze/traj), so:
 
 from pathlib import Path
 
-from _bench import analysis, cli, runner
+from _bench import cli
 
 REPO = Path(__file__).resolve().parent.parent
 GFN2 = str(REPO / "bouquet" / "data" / "gfn2_priors.json")
@@ -38,29 +38,12 @@ CONFIGURATIONS = {
 BASELINE_LABEL = "noprior"
 
 
-def main() -> None:
-    import argparse
-
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run the smoke sweep")
-    cli.add_run_args(r, list(CONFIGURATIONS), gradients_default=False)
-    r.set_defaults(func=lambda a: runner.run_sweep(a, CONFIGURATIONS))
-
-    a = sub.add_parser("analyze", help="Summarize a smoke CSV")
-    cli.add_analyze_args(a)
-    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
-
-    t = sub.add_parser("traj", help="Anytime curves")
-    cli.add_traj_args(t)
-    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
-
-    args = p.parse_args()
-    args.func(args)
-
-
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        list(CONFIGURATIONS),
+        lambda: CONFIGURATIONS,
+        BASELINE_LABEL,
+        description=__doc__,
+        gradients_default=False,
+        run_help="Run the smoke sweep",
+    )

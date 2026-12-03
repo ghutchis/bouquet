@@ -63,7 +63,7 @@ Three phases (shared machinery lives in scripts/_bench):
 
 import argparse
 
-from _bench import analysis, cli, runner
+from _bench import cli, runner
 
 # Shared sweep machinery (same directory).
 
@@ -120,14 +120,7 @@ def run(args: argparse.Namespace) -> None:
     )
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run the sweep")
-    cli.add_run_args(r, CONFIG_NAMES)
+def _configure_run(r) -> None:
     r.add_argument(
         "--grad-switch-step",
         type=int,
@@ -152,19 +145,14 @@ def main() -> None:
         "hyperparameters every N post-dense steps (default 10). "
         "'gradfreeze' never refreshes.",
     )
-    r.set_defaults(func=run)
-
-    a = sub.add_parser("analyze", help="Summarize a sweep CSV")
-    cli.add_analyze_args(a)
-    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
-
-    t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    cli.add_traj_args(t)
-    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
-
-    args = p.parse_args()
-    args.func(args)
 
 
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        CONFIG_NAMES,
+        None,
+        BASELINE_LABEL,
+        description=__doc__,
+        configure_run=_configure_run,
+        run=run,
+    )

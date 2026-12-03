@@ -41,7 +41,7 @@ Usage (mirrors stop_benchmark.py; shared machinery in scripts/_bench):
 
 import argparse
 
-from _bench import analysis, cli, runner
+from _bench import cli, runner
 
 CONFIG_NAMES = ["product", "ard"]
 BASELINE_LABEL = "product"
@@ -71,14 +71,7 @@ def run(args: argparse.Namespace) -> None:
     runner.run_sweep(args, ARMS, num_steps_fn=lambda smiles: steps)
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run both kernel arms, paired")
-    cli.add_run_args(r, CONFIG_NAMES)
+def _configure_run(r) -> None:
     # Score on the same surface as the CREST reference, as the stopping-rule work does.
     r.set_defaults(energy="gfn2", optimizer="gfn2")
     r.add_argument(
@@ -89,19 +82,15 @@ def main() -> None:
         "budget is the comparison; the certificate still yields the "
         "anytime curve below it.",
     )
-    r.set_defaults(func=run)
-
-    a = sub.add_parser("analyze", help="Paired summary (shared view)")
-    cli.add_analyze_args(a)
-    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
-
-    t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    cli.add_traj_args(t)
-    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
-
-    args = p.parse_args()
-    args.func(args)
 
 
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        CONFIG_NAMES,
+        None,
+        BASELINE_LABEL,
+        description=__doc__,
+        configure_run=_configure_run,
+        run=run,
+        run_help="Run both kernel arms, paired",
+    )

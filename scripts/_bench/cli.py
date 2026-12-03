@@ -186,6 +186,8 @@ def concat_sweep_csvs(paths, drop_traj: bool = True) -> Path:
     files = [p for p in paths if not (drop_traj and str(p).endswith("_traj.csv"))]
     if not files:
         sys.exit("no input CSVs (after dropping _traj files)")
+    if len(files) == 1:
+        return Path(files[0])  # nothing to concatenate: read it as written
     df = pd.concat([pd.read_csv(p) for p in files], ignore_index=True)
     fd, tmp_name = tempfile.mkstemp(suffix=".csv")
     os.close(fd)
@@ -278,19 +280,27 @@ def add_traj_args(parser) -> None:
 
 def run_sweep_cli(
     config_names: list[str],
-    build_configurations: Callable[[], dict[str, list[str]]],
+    build_configurations: Callable[[], dict[str, list[str]]] | None,
     baseline_label: str,
     description: str | None = None,
     single_surface: bool = False,
+    *,
+    run: Callable[[argparse.Namespace], None] | None = None,
+    configure_run: Callable[[argparse.ArgumentParser], None] | None = None,
+    gradients_default: bool | None = None,
+    run_help: str = "Run the sweep",
 ) -> None:
     """Full run/analyze/traj command-line front-end for a sweep script.
 
     The run/analyze/traj subcommand wiring is identical across the sweep scripts, so it
-    lives here: a script collapses to just its ``CONFIG_NAMES``, ``build_configurations``
-    (arm -> extra CLI args), and baseline label. ``single_surface=True`` runs the
-    energy==optimizer check before the sweep (needed by gradient arms). The distributed
-    SLURM array writes one CSV per (seed, arm); ``analyze``/``traj`` accept the glob and
-    concatenate (dropping ``*_traj.csv`` for ``analyze``). Usage::
+    lives here: a script collapses to its ``CONFIG_NAMES``, ``build_configurations``
+    (arm -> extra CLI args) and baseline label. ``single_surface=True`` runs the
+    energy==optimizer check before the sweep (needed by gradient arms). A script whose
+    ``run`` needs more adds its flags with ``configure_run(parser)`` and/or replaces the
+    default sweep with ``run(args)``; ``gradients_default`` is passed to
+    :func:`add_run_args`. The distributed SLURM array writes one CSV per (seed, arm);
+    ``analyze``/``traj`` accept the glob and concatenate (dropping ``*_traj.csv`` for
+    ``analyze``). Usage::
 
         if __name__ == "__main__":
             run_sweep_cli(CONFIG_NAMES, build_configurations, BASELINE_LABEL,
@@ -315,9 +325,11 @@ def run_sweep_cli(
     )
     sub = p.add_subparsers(dest="command", required=True)
 
-    r = sub.add_parser("run", help="Run the sweep")
-    add_run_args(r, config_names)
-    r.set_defaults(func=_run)
+    r = sub.add_parser("run", help=run_help)
+    add_run_args(r, config_names, gradients_default=gradients_default)
+    if configure_run is not None:
+        configure_run(r)
+    r.set_defaults(func=run if run is not None else _run)
 
     a = sub.add_parser("analyze", help="Summarize sweep CSV(s) from the array")
     add_analyze_args(a)
