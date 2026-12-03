@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 
-from bouquet.config import RELAX_FAILURE_ENERGY_EV
+from bouquet.config import RELAX_FAILURE_ENERGY_EV, RunOptions
 from bouquet.solver_moves import _collective_clash_reject, _collective_result
 from bouquet.topology import DihedralInfo
 
@@ -200,7 +200,7 @@ class TestEveryCollectiveMoveIsGuarded:
         state = _State(
             required_bonds=reference,
             category_groups=[[0]],
-            category_min_moves=6,
+            opts=RunOptions(category_min_moves=6),
             prior_module=None,
             observed_atoms=[atoms],
             observed_energies=torch.tensor([0.0], dtype=torch.float64),

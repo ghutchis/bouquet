@@ -222,7 +222,7 @@ def _low_mode_move(
     energies = state.observed_energies.detach().cpu().numpy()
     # Clamp to the torsion count: the PCA basis has at most `d` columns, so a larger
     # k would let the `rng.integers(k)` mode pick index past the available columns.
-    k = min(state.lowmode_modes, coords.shape[1])
+    k = min(state.opts.lowmode_modes, coords.shape[1])
     ss = LowEnergySubspace(
         n_dihedrals=coords.shape[1],
         symmetry_orders=state.symmetry_orders,
@@ -242,7 +242,7 @@ def _low_mode_move(
     #  "enm" -- softest elastic-network modes projected into torsion space (bouquet.enm);
     #           DORMANT: data-independent, lost to PCA in the Phase-C benchmark.
     V = None
-    if state.lowmode_kick_dir == "enm":
+    if state.opts.lowmode_kick_dir == "enm":
         from bouquet.enm import enm_dihedral_modes
 
         chains = [tuple(di.chain) for di in dihedrals]
@@ -259,7 +259,7 @@ def _low_mode_move(
     if rng.random() < 0.5:
         direction = -direction
     # incumbent + amp*direction, wrapped to torsion degrees (reuse LowEnergySubspace.line).
-    amp = math.radians(state.lowmode_kick_deg) * math.sqrt(direction.shape[0])
+    amp = math.radians(state.opts.lowmode_kick_deg) * math.sqrt(direction.shape[0])
     target_deg = ss.line(direction, np.array([amp]))[0]
 
     if _collective_clash_reject(state, target_deg, anchor, dihedrals):
@@ -357,14 +357,14 @@ def _category_move(
     # Reduced-space point z (one value per category), in degrees. Below the warmup the
     # prior seeds it; after that the reduced-space GP picks it -- the same value-only
     # periodic-GP + LogEI selector the outer loop uses, just over the n_group-dim buffer.
-    if len(state._cat_Z) < state.category_min_moves:
+    if len(state._cat_Z) < state.opts.category_min_moves:
         z = _sample_category_z_from_prior(state, rng)
     else:
         z = _select_next_points_botorch(
             torch.tensor(np.asarray(state._cat_Z), dtype=torch.float64, device=state.device),
             torch.tensor(np.asarray(state._cat_Y), dtype=torch.float64, device=state.device),
-            acq_num_restarts=state.acq_num_restarts,
-            acq_raw_samples=state.acq_raw_samples,
+            acq_num_restarts=state.opts.acq_num_restarts,
+            acq_raw_samples=state.opts.acq_raw_samples,
         )
 
     # Broadcast: every dihedral takes its group's value (groups partition all indices).

@@ -112,7 +112,7 @@ def test_grad_refit_freeze_schedule(butane_calc, monkeypatch):
     state = solver._setup_initial_state(
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
-    state.grad_refit_dense_until = 3
+    state.opts.grad_refit_dense_until = 3
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     frozen = _record_frozen(monkeypatch, dihedrals)
@@ -131,7 +131,7 @@ def test_grad_refit_dense_zero_fits_every_step(butane_calc, monkeypatch):
     state = solver._setup_initial_state(
         atoms, dihedrals, calc, calc, False, None, use_gradients=True
     )
-    state.grad_refit_dense_until = 0  # opt out of the default (20-step) freeze
+    state.opts.grad_refit_dense_until = 0  # opt out of the default (20-step) freeze
     solver._evaluate_initial_guesses(state, dihedrals, calc, calc, False, 3, 0, None, None)
 
     frozen = _record_frozen(monkeypatch, dihedrals)

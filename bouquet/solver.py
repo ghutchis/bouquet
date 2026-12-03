@@ -36,17 +36,9 @@ from bouquet.assess import (
 )
 from bouquet.clash import build_feasibility
 from bouquet.config import (
-    ACQ_NUM_RESTARTS,
-    ACQ_RAW_SAMPLES,
-    DEFAULT_CERTIFICATE_BETAS,
-    DEFAULT_GC_WARMUP,
-    DEFAULT_PRIOR_DECAY,
     DEFAULT_PRIOR_EXPONENT,
-    DEFAULT_PRIOR_EXPONENT_FLOOR,
     DEFAULT_RELAXATION_STEPS,
     FAILURE_ENERGY_EV,
-    GRADIENT_MATRIX_CAP,
-    GRADIENT_WINDOW_MIN,
     INITIAL_GUESS_STD,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
@@ -167,88 +159,48 @@ class OptimizationState:
     add_entry: Callable | None = None
     # Optional per-BO-step stopping-rule certificate logger (see
     # _run_optimization_loop / io.create_certificate_logger). When set, each step
-    # logs mu_min/lb/alpha_max alongside e_eval/e_best/n_calls/wall_s. cert_betas is
-    # the grid of confidence multipliers for the lower-bound term (one lb per beta).
+    # logs mu_min/lb/alpha_max alongside e_eval/e_best/n_calls/wall_s, one lower
+    # bound per beta in opts.cert_betas.
     cert_log: Callable | None = None
-    cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS
-    # Optional geometry-trail path (stopping-rule benchmark): when set, the geometry
-    # at each best-so-far improvement is appended here (plus the final relaxed best),
-    # for the offline RMSD-identity / distinct-conformer analysis. See
-    # _log_improvement_geometry and io.append_xyz_frame.
-    geom_log_path: Path | None = None
-    # When True, evaluations also record dE/dtheta and the acquisition GP uses
-    # the gradient-enhanced surrogate (see GradientEnhancedPeriodicGP).
+    # When True, evaluations also record dE/dtheta and the acquisition GP uses the
+    # gradient-enhanced surrogate (see GradientEnhancedPeriodicGP). Fixed when the
+    # state is built, since it decides whether a gradient buffer exists.
     use_gradients: bool = False
-    # Gradient-GP hyperparameter refit schedule (see _run_optimization_loop). Cold
-    # full fits for the first `grad_refit_dense_until` BO steps, then the
-    # hyperparameters are frozen and later steps only re-condition (the "gradfreeze"
-    # schedule); set grad_refit_dense_until=0 for a full fit every step.
-    # `grad_gp_hypers` holds the last cold-fitted hyperparameters (frozen on
-    # condition-only steps).
-    grad_refit_dense_until: int = 20
+    # The run's search/surrogate/move settings. The fields below hold only what is
+    # resolved from them at run time (the "auto" choices) and mutable run state.
+    opts: RunOptions = field(default_factory=RunOptions)
+    # Hyperparameters of the last cold gradient-GP fit, reused (frozen) on the
+    # condition-only steps of the refit schedule (see _run_optimization_loop).
     grad_gp_hypers: dict | None = None
-    # Acquisition-optimizer effort (optimize_acqf); see Configuration.
-    acq_num_restarts: int = ACQ_NUM_RESTARTS
-    acq_raw_samples: int = ACQ_RAW_SAMPLES
-    kernel_arm: str = "product"
-    # High-leverage gradient subset: keep gradients for only this many points
-    # (0 = all). gradient_keep = recent|best|both. See _restrict_gradient_mask.
-    gradient_window: int = 0
-    gradient_matrix_cap: int = GRADIENT_MATRIX_CAP
-    gradient_window_min: int = GRADIENT_WINDOW_MIN
-    gradient_keep: str = "both"
-    # Value-only-GP lengthscale prior: "none" (free fit, historical) or
-    # "dim_scaled" (Hvarfner dimensionality-scaled LogNormal). See
-    # surrogate.make_covar_module.
+    # Resolved value-only-GP lengthscale prior ("none" or "dim_scaled"; see
+    # RunOptions.resolve_lengthscale_prior and surrogate.make_covar_module).
     lengthscale_prior: str = "none"
 
-    # Phase 2.5 low-mode / basin-hopping move. With probability lowmode_prob an eligible
-    # step (>= lowmode_warmup evaluations) is replaced by a committed kick along a soft
-    # mode + UNCONSTRAINED relaxation (see _low_mode_move) -- the move designed for the
-    # curved fold valley. lowmode_kick_deg is the per-dihedral RMS kick amplitude;
-    # lowmode_modes is how many leading soft modes to draw a kick from. lowmode_rng is the
-    # runtime move-type coin / direction RNG, lowmode_count a tally for the end-of-run log.
+    # Low-mode / basin-hopping move (see _low_mode_move and the RunOptions lowmode_*
+    # fields). lowmode_prob is the resolved move probability; lowmode_rng drives the
+    # move coin and kick direction; lowmode_count tallies moves for the end-of-run log.
     lowmode_prob: float = 0.0
-    lowmode_warmup: int = 100
-    lowmode_kick_deg: float = 60.0
-    lowmode_modes: int = 4
-    # Kick-direction source: "pca" (data-derived position-PCA; the default and benchmark
-    # winner) or "enm" (data-independent elastic-network soft modes; dormant, lost to PCA
-    # -- see bouquet.enm). See _low_mode_move.
-    lowmode_kick_dir: str = "pca"
     lowmode_rng: np.random.Generator | None = None
     lowmode_count: int = 0
 
-    # Phase 3 category-tied collective move (chemistry-defined REMBO). With probability
-    # category_prob an eligible step is replaced by a low-dimensional move over
-    # *per-SMARTS-category* dihedral values: every dihedral sharing a prior category is
-    # set to one shared value (a chemistry-defined embedding, available from step 0 --
-    # unlike the low-mode move's data-derived PCA, which needs an accumulated elite set).
-    # The reduced (n_group-dim) point is chosen by a periodic GP + LogEI over a dedicated
-    # buffer of past reduced points, then broadcast and constrained + UNCONSTRAINED relaxed
-    # (same clash-cleanup-then-release schedule as the low-mode move). See _category_move.
-    #   category_groups   -- the tied-index partition (list of index lists), built at setup
-    #                        from the prior's univariate assignments; each dihedral is in
-    #                        exactly one group (a real category, or its own singleton).
-    #   category_warmup   -- gate on the *outer* buffer size (need an incumbent to anchor).
-    #   category_min_moves-- how many prior-seeded reduced points to collect before the
-    #                        reduced-space GP is fit (below this, sample z from the prior).
-    #   _cat_Z / _cat_Y   -- the reduced-space BO buffer (per-category values in degrees,
-    #                        relative eV), grown one row per category move.
+    # Category-tied collective move (chemistry-defined REMBO; see _category_move and
+    # the RunOptions category_* fields). category_prob is the resolved probability.
+    #   category_groups -- the tied-index partition (list of index lists), built at
+    #                      setup from the SMARTS categories; each dihedral is in exactly
+    #                      one group (a real category, or its own singleton).
+    #   _cat_Z / _cat_Y -- the reduced-space BO buffer (per-category values in degrees,
+    #                      relative eV), grown one row per category move.
     category_prob: float = 0.0
-    category_warmup: int = 20
-    category_min_moves: int = 6
     category_groups: list | None = None
     category_rng: np.random.Generator | None = None
     category_count: int = 0
     _cat_Z: list = field(default_factory=list)
     _cat_Y: list = field(default_factory=list)
 
-    # Graph-aware genetic subtree crossover (Phase 3): every gc_every BO steps
-    # (starting at step >= gc_warmup), proposes an MMFF-screened novel clash-free
-    # subtree cross of top distinct basins and evaluates it on the same BO surface.
+    # Graph-aware genetic subtree crossover: every gc_every BO steps (resolved; from
+    # step opts.gc_warmup on), proposes an MMFF-screened novel clash-free subtree
+    # cross of top distinct basins and evaluates it on the same BO surface.
     gc_every: int = 0
-    gc_warmup: int = DEFAULT_GC_WARMUP
     gc_cuts: list | None = None
     gc_mol: object | None = None
     gc_geom: object | None = None
@@ -256,11 +208,9 @@ class OptimizationState:
     gc_count: int = 0
     gc_best_count: int = 0
 
-    # PiBO fields
+    # PiBO: the prior and its current (decaying) exponent.
     prior_module: DihedralPriorModule | None = None
     prior_exponent: float = DEFAULT_PRIOR_EXPONENT
-    prior_decay: float = DEFAULT_PRIOR_DECAY
-    prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
     # Exact per-dihedral rotational symmetry orders (m_j in {1, 2, 3, 6});
     # each dihedral j has irreducible period 360 / m_j degrees.
     symmetry_orders: tuple[int, ...] | None = None
@@ -391,55 +341,6 @@ class OptimizationState:
                 )
         self._n = i + 1
         self.observed_atoms.append(atoms.copy())
-
-    def apply_run_options(
-        self,
-        opts: RunOptions,
-        *,
-        lengthscale_prior: str,
-        lowmode_prob: float,
-        category_prob: float,
-        category_groups: list | None,
-        seed: int,
-    ) -> None:
-        """Copy the resolved search/surrogate/move knobs from ``opts`` onto self.
-
-        The three ``auto``-resolved values (``lengthscale_prior``, ``lowmode_prob``,
-        ``category_prob``) are passed in already resolved (see the ``RunOptions.
-        resolve_*`` methods); every other field is a straight copy. Also seeds the
-        two collective-move RNGs when their move is enabled. Prior (PiBO) settings
-        are set by the caller since ``prior_module`` is not a ``RunOptions`` field.
-        """
-        self.grad_refit_dense_until = opts.grad_refit_dense_until
-        self.acq_num_restarts = opts.acq_num_restarts
-        self.acq_raw_samples = opts.acq_raw_samples
-        self.kernel_arm = opts.kernel_arm
-        self.gradient_window = opts.gradient_window
-        self.gradient_matrix_cap = opts.gradient_matrix_cap
-        self.gradient_window_min = opts.gradient_window_min
-        self.gradient_keep = opts.gradient_keep
-        self.lengthscale_prior = lengthscale_prior
-
-        # Phase 2.5 low-mode move. Its coin/direction RNG is offset from the global
-        # seed so it doesn't co-vary with the torch/numpy streams but stays
-        # reproducible (paired comparisons across arms at a fixed seed).
-        self.lowmode_prob = lowmode_prob
-        self.lowmode_warmup = opts.lowmode_warmup
-        self.lowmode_kick_deg = opts.lowmode_kick_deg
-        self.lowmode_modes = opts.lowmode_modes
-        self.lowmode_kick_dir = opts.lowmode_kick_dir
-        if lowmode_prob > 0:
-            self.lowmode_rng = np.random.default_rng(seed + 99991)
-
-        # Phase 3 category-tied move. Its RNG is a distinct offset stream (move coin
-        # + prior-seeded warmup draws). category_groups is the SMARTS partition built
-        # by the caller; only stored when the move is actually enabled.
-        self.category_prob = category_prob
-        self.category_warmup = opts.category_warmup
-        self.category_min_moves = opts.category_min_moves
-        if category_prob > 0:
-            self.category_groups = category_groups
-            self.category_rng = np.random.default_rng(seed + 88883)
 
 
 def _setup_initial_state(
@@ -878,14 +779,14 @@ def _log_improvement_geometry(
     the cumulative evaluation count); it defaults to the current observation count.
     Energies are relative eV (the e_e0 convention).
     """
-    if state.geom_log_path is None:
+    if state.opts.geom_log_path is None:
         return
     if n_calls is None:
         n_calls = len(state.observed_energies)
     if e_e0_eV is None:
         e_e0_eV = state.observed_energies.min().item()
     comment = f"n_calls={n_calls} e_e0_eV={e_e0_eV:.6f} kind={kind}"
-    append_xyz_frame(state.geom_log_path, atoms, comment)
+    append_xyz_frame(state.opts.geom_log_path, atoms, comment)
 
 
 def _run_optimization_loop(
@@ -920,11 +821,11 @@ def _run_optimization_loop(
     # hyperparameters drifts them and degrades the search. The opt-out
     # `dense_until=0` refits every step -- the slow full-gradient reference. See
     # _fit_gradient_gp.
-    dense_until = max(0, state.grad_refit_dense_until)
+    dense_until = max(0, state.opts.grad_refit_dense_until)
 
     # Geometry trail (benchmark): snapshot the best after the initial guesses, so a
     # global minimum already found in the init phase is captured before any BO step.
-    if state.geom_log_path is not None and len(state.observed_energies):
+    if state.opts.geom_log_path is not None and len(state.observed_energies):
         best_idx = state.observed_energies.argmin().item()
         _log_improvement_geometry(
             state,
@@ -958,7 +859,7 @@ def _run_optimization_loop(
         t_collective = 0.0
         if (
             state.category_prob > 0
-            and len(state.observed_energies) >= state.category_warmup
+            and len(state.observed_energies) >= state.opts.category_warmup
             and state.category_rng is not None
             and state.category_rng.random() < state.category_prob
         ):
@@ -973,7 +874,7 @@ def _run_optimization_loop(
         if (
             collective_result is None
             and state.lowmode_prob > 0
-            and len(state.observed_energies) >= state.lowmode_warmup
+            and len(state.observed_energies) >= state.opts.lowmode_warmup
             and state.lowmode_rng is not None
             and state.lowmode_rng.random() < state.lowmode_prob
         ):
@@ -1004,7 +905,7 @@ def _run_optimization_loop(
             next_coords = None
             cert_out = {} if state.cert_log is not None else None
             _t0 = time.perf_counter()
-            if state.gc_every > 0 and step >= state.gc_warmup and (step % state.gc_every == 0):
+            if state.gc_every > 0 and step >= state.opts.gc_warmup and (step % state.gc_every == 0):
                 next_coords = _propose_gc_crossover(state, dihedrals)
                 if next_coords is not None:
                     # No GP fit ran on a GC step, so cert_out keeps no posterior
@@ -1019,22 +920,22 @@ def _run_optimization_loop(
                     state.observed_energies,
                     prior_module=state.prior_module,
                     prior_exponent=state.prior_exponent,
-                    prior_exponent_floor=state.prior_exponent_floor,
+                    prior_exponent_floor=state.opts.prior_exponent_floor,
                     observed_gradients=state.observed_gradients,
                     use_gradients=state.use_gradients,
                     gp_frozen_hypers=frozen_hypers,
                     gp_hyper_out=hyper_out,
                     cert_out=cert_out,
-                    cert_betas=state.cert_betas,
-                    acq_num_restarts=state.acq_num_restarts,
-                    acq_raw_samples=state.acq_raw_samples,
-                    gradient_window=state.gradient_window,
-                    gradient_matrix_cap=state.gradient_matrix_cap,
-                    gradient_window_min=state.gradient_window_min,
-                    gradient_keep=state.gradient_keep,
+                    cert_betas=state.opts.cert_betas,
+                    acq_num_restarts=state.opts.acq_num_restarts,
+                    acq_raw_samples=state.opts.acq_raw_samples,
+                    gradient_window=state.opts.gradient_window,
+                    gradient_matrix_cap=state.opts.gradient_matrix_cap,
+                    gradient_window_min=state.opts.gradient_window_min,
+                    gradient_keep=state.opts.gradient_keep,
                     lengthscale_prior=state.lengthscale_prior,
                     feasible=state.clash_feasibility,
-                    kernel_arm=state.kernel_arm,
+                    kernel_arm=state.opts.kernel_arm,
                     feasible_seed_offset=seed + step * _FEASIBLE_MAX_CHUNKS,
                     symmetry_orders=state.symmetry_orders,
                 )
@@ -1094,7 +995,7 @@ def _run_optimization_loop(
 
         # Decay prior exponent
         if state.prior_module is not None:
-            state.prior_exponent *= state.prior_decay
+            state.prior_exponent *= state.opts.prior_exponent_decay
 
     if state.lowmode_prob > 0:
         logger.info(
@@ -1652,16 +1553,18 @@ def run_optimization(
         use_gradients=opts.use_gradients,
         structure_log_path=opts.structure_log_path,
     )
-    # Wire the resolved search/surrogate/move knobs onto the state and seed the
-    # collective-move RNGs (see OptimizationState.apply_run_options).
-    state.apply_run_options(
-        opts,
-        lengthscale_prior=lengthscale_prior,
-        lowmode_prob=lowmode_prob,
-        category_prob=category_prob,
-        category_groups=category_groups,
-        seed=seed,
-    )
+    # Attach the run settings and the values resolved from them. Each collective
+    # move's RNG is a fixed offset from the run seed: reproducible, and independent
+    # of the torch/numpy streams, so arms stay paired at a fixed seed.
+    state.opts = opts
+    state.lengthscale_prior = lengthscale_prior
+    state.lowmode_prob = lowmode_prob
+    if lowmode_prob > 0:
+        state.lowmode_rng = np.random.default_rng(seed + 99991)
+    state.category_prob = category_prob
+    if category_prob > 0:
+        state.category_groups = category_groups
+        state.category_rng = np.random.default_rng(seed + 88883)
     if category_prob > 0:
         logger.info(
             f"Phase 3 category move enabled: {len(state.category_groups)} categor(y/ies) "
@@ -1710,7 +1613,6 @@ def run_optimization(
         gc_cuts = build_graph_cuts(mol, dihedrals)
         if gc_cuts:
             state.gc_every = gc_every
-            state.gc_warmup = opts.gc_warmup
             state.gc_cuts = gc_cuts
             state.gc_mol = mol
             state.gc_rng = np.random.default_rng(seed + 77773)
@@ -1721,20 +1623,17 @@ def run_optimization(
 
     # Optional per-step stopping-rule certificate log (calibration benchmark).
     if opts.cert_log_path is not None:
-        state.cert_betas = tuple(opts.cert_betas)
-        state.cert_log = create_certificate_logger(opts.cert_log_path, state.cert_betas)
+        state.cert_log = create_certificate_logger(opts.cert_log_path, opts.cert_betas)
 
     # Optional geometry trail (benchmark): start a fresh file; frames are appended
     # at each best-so-far improvement (and the final relaxed best) for the offline
     # RMSD-identity / distinct-conformer analysis.
     if opts.geom_log_path is not None:
-        state.geom_log_path = start_xyz_trail(opts.geom_log_path)
+        start_xyz_trail(opts.geom_log_path)
 
     # Add prior settings to state
     state.prior_module = prior_module
     state.prior_exponent = opts.initial_prior_exponent
-    state.prior_decay = opts.prior_exponent_decay
-    state.prior_exponent_floor = opts.prior_exponent_floor
 
     # Evaluate initial guesses (conformers, prior peaks, or random)
     _evaluate_initial_guesses(

@@ -517,6 +517,7 @@ class RunOptions:
 
     def __post_init__(self):
         _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")
+        self.cert_betas = tuple(self.cert_betas)
         # Validated here so a bad value fails at configuration time rather than deep
         # in the search (e.g. a gradient window <= 0 would silently keep everything,
         # and an unknown kick direction would silently fall back to PCA).
