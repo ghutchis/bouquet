@@ -709,7 +709,6 @@ def cmd_report(args):
             print(f"  CREST LOWER than bouquet : {len(loss):3d}")
             if "cls" not in dbo.columns:
                 # ring-class stratification (reuses the benchmark's ring_class defn)
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
                 try:
                     from stop_rules import ring_class
 

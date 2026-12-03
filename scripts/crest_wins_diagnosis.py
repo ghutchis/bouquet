@@ -74,12 +74,11 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from ase import Atoms
 
 # scripts/ is importable as a flat dir when run from the repo root (reference.py sits
 # beside this file); reuse its GFN2 relaxation + CREST-cell + trail readers verbatim.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reference as ref  # noqa: E402  (_gfnff_calc, _optimize, _read_refined_xyz, _read_trail, KCAL)
+from ase import Atoms
 
 from bouquet.geometry import HAVE_IRMSD  # noqa: E402
 from bouquet.geometry import rmsd as full_irmsd  # noqa: E402  (iRMSD, Kabsch fallback)

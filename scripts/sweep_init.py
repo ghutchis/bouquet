@@ -12,7 +12,7 @@ method alone, not to a prior-guided search:
   peaks  : --init-method peaks --priors <file> --prior-exponent 0
            (systematic grid / weighted sampling from the prior peaks)
 
-Three phases (shared machinery lives in sweep_common.py):
+Three phases (shared machinery lives in scripts/_bench):
 
   # 1. Run the sweep (writes a summary CSV + a per-evaluation trajectory CSV):
   python scripts/sweep_init.py run --input mols.csv --output sweep_init.csv \
@@ -29,12 +29,10 @@ full budget, so the trajectory view is the primary comparison.
 """
 
 import argparse
-import sys
-from pathlib import Path
+
+from _bench import analysis, cli, manifest, runner
 
 # Shared sweep machinery (same directory).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
 
 CONFIG_NAMES = ["random", "peaks"]
 BASELINE_LABEL = "random"
@@ -64,7 +62,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the sweep")
-    sc.add_run_args(r, CONFIG_NAMES, gradients_default=True)
+    cli.add_run_args(r, CONFIG_NAMES, gradients_default=True)
     r.add_argument(
         "--max-dihedrals",
         type=int,
@@ -75,20 +73,20 @@ def main() -> None:
         "benchmark. Off by default.",
     )
     r.set_defaults(
-        func=lambda a: sc.run_sweep(
+        func=lambda a: runner.run_sweep(
             a,
             build_configurations(a.priors_file),
-            mol_skip_fn=sc.max_dihedral_skip(a.max_dihedrals),
+            mol_skip_fn=manifest.max_dihedral_skip(a.max_dihedrals),
         )
     )
 
     a = sub.add_parser("analyze", help="Summarize a sweep CSV")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
+    cli.add_analyze_args(a)
+    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
 
     t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
+    cli.add_traj_args(t)
+    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
 
     args = p.parse_args()
     args.func(args)

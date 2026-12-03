@@ -56,7 +56,7 @@ from __future__ import annotations
 import os
 
 # Pin the numerical libraries to one thread BEFORE numpy/xtb load, matching
-# sweep_common.single_threaded_env(). Every worker here runs its own xtb calls, and xtb's
+# _bench.runner.single_thread_env(). Every worker here runs its own xtb calls, and xtb's
 # OpenMP otherwise grabs every core per worker -- --workers 8 then oversubscribes the machine
 # by ~8x and thrashes it (this is not hypothetical; it took a laptop down). Set in the parent
 # so pool children inherit it under both fork and spawn.
@@ -67,12 +67,10 @@ os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
 import argparse  # noqa: E402
 import csv  # noqa: E402
-import sys  # noqa: E402
 import time  # noqa: E402
 from concurrent.futures import ProcessPoolExecutor  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crest_wins_diagnosis as C  # noqa: E402  (ring_rmsd, flexible_ring_atoms, _read_reference_min)
 import reference as ref  # noqa: E402  (_gfnff_calc, _optimize)
 

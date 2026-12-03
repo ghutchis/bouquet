@@ -33,11 +33,7 @@ folding matters and --auto's 195-step budget leaves ~145 steps after the 50-step
   python scripts/high_d_phaseC.py traj    phaseC_s*_traj.csv
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import cli
 
 # Phase A (shared by every arm): dim_scaled prior + 50-step bounded gradient acquisition.
 PHASE_A = ["--lengthscale-prior", "dim_scaled", "--use-gradients", "--gradient-steps", "50"]
@@ -96,6 +92,6 @@ def build_configurations() -> dict:
 
 if __name__ == "__main__":
     # Gradient Phase A needs energy == optimizer under --relax (single_surface).
-    sc.run_sweep_cli(
+    cli.run_sweep_cli(
         CONFIG_NAMES, build_configurations, BASELINE_LABEL, description=__doc__, single_surface=True
     )

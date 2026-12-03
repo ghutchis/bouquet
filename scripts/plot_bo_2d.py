@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import argparse
 import math
-import sys
 from pathlib import Path
 
 import matplotlib
@@ -65,7 +64,6 @@ from bouquet.surrogate import (
 
 # bo_slice_common is imported only on the --slice / --seeds paths that use it, so the
 # synthetic-surface default runs without it.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 torch.set_default_dtype(torch.float64)
 

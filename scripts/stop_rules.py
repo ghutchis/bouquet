@@ -826,7 +826,7 @@ def _load_ref_min(ref_dir: Path, mol_id: str):
 
 def _safe_filename(name: str) -> str:
     """Sanitize a molecule name to a filename component -- must match the form
-    sweep_common._safe_filename uses at write time, else the trail file isn't found."""
+    _bench.runner._safe_filename uses at write time, else the trail file isn't found."""
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("_") or "mol"
 
 

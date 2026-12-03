@@ -31,7 +31,7 @@ for 2 arms x 3 seeds. A matched budget also isolates the kernel at equal cost,
 and because the certificate logs e_best every step, one run yields the whole
 anytime curve, so the arms can be compared at every smaller budget too.
 
-Usage (mirrors stop_benchmark.py; shared machinery in sweep_common.py):
+Usage (mirrors stop_benchmark.py; shared machinery in scripts/_bench):
 
   python scripts/kernel_bench.py run --input smiles/stopbench-500.smi \\
       --output ab.csv --seeds 1 --num-steps 400 --workers 16
@@ -40,11 +40,8 @@ Usage (mirrors stop_benchmark.py; shared machinery in sweep_common.py):
 """
 
 import argparse
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import analysis, cli, runner
 
 CONFIG_NAMES = ["product", "ard"]
 BASELINE_LABEL = "product"
@@ -63,7 +60,7 @@ ARMS = {
 
 
 def run(args: argparse.Namespace) -> None:
-    sc.require_single_surface(args.energy, args.optimizer)
+    runner.require_single_surface(args.energy, args.optimizer)
     # The certificate is what makes the anytime comparison possible (e_best per
     # step); the geometry trail is what lets the RMSD-identity criterion score
     # against the CREST reference. Both are the point of the run, so force them on.
@@ -71,7 +68,7 @@ def run(args: argparse.Namespace) -> None:
     args.geometry = True
 
     steps = args.num_steps
-    sc.run_sweep(args, ARMS, num_steps_fn=lambda smiles: steps)
+    runner.run_sweep(args, ARMS, num_steps_fn=lambda smiles: steps)
 
 
 def main() -> None:
@@ -81,7 +78,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run both kernel arms, paired")
-    sc.add_run_args(r, CONFIG_NAMES)
+    cli.add_run_args(r, CONFIG_NAMES)
     # Score on the same surface as the CREST reference, as the stopping-rule work does.
     r.set_defaults(energy="gfn2", optimizer="gfn2")
     r.add_argument(
@@ -95,12 +92,12 @@ def main() -> None:
     r.set_defaults(func=run)
 
     a = sub.add_parser("analyze", help="Paired summary (shared view)")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
+    cli.add_analyze_args(a)
+    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
 
     t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
+    cli.add_traj_args(t)
+    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
 
     args = p.parse_args()
     args.func(args)

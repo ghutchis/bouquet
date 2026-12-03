@@ -34,7 +34,7 @@ margin so the high-d tail gets headroom:
     #  defaults margin=3, anchor=25, p=1.5:
     #  d=3 -> 75   d=5 -> 161   d=7 -> 267   d=10 -> 456   d=12 -> 600   d=20 -> 1290
 
-Usage (mirrors the other sweep drivers; shared machinery in sweep_common.py):
+Usage (mirrors the other sweep drivers; shared machinery in scripts/_bench):
 
   # Run (writes summary + trajectory + certificate CSVs; resumable):
   python scripts/stop_benchmark.py run --input smiles/platinum-50.smi \
@@ -49,12 +49,10 @@ certificate CSV (rules.py / analyze.py) is the next milestone.
 
 import argparse
 import math
-import sys
-from pathlib import Path
+
+from _bench import analysis, cli, runner
 
 # Shared sweep machinery (same directory).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
 
 CONFIG_NAMES = ["grad"]
 BASELINE_LABEL = "grad"
@@ -80,9 +78,9 @@ def dihedral_count(smiles: str):
 
 def run(args: argparse.Namespace) -> None:
     """Drive the certificate-logging sweep at the per-molecule ceiling C(d)."""
-    # Gradients need a single surface under --relax (sweep_common always relaxes);
+    # Gradients need a single surface under --relax (the sweep runner always relaxes);
     # both default to gfnff, so refuse a mismatched pair rather than crash later.
-    sc.require_single_surface(args.energy, args.optimizer)
+    runner.require_single_surface(args.energy, args.optimizer)
     # Certificate logging is the whole point of this driver -- force it on, along
     # with the geometry trail (needed for the RMSD-identity success criterion).
     args.certificate = True
@@ -117,7 +115,7 @@ def run(args: argparse.Namespace) -> None:
     # high d exactly as production does -- that auto behavior is what we are calibrating,
     # so we must NOT pin them here. Surface defaults to gfn2/gfn2 (see main()) to match
     # the CREST reference; --priors bare uses the bundled gfn2_priors.json.
-    sc.run_sweep(
+    runner.run_sweep(
         args,
         {"grad": ["--use-gradients", "--priors"]},
         num_steps_fn=num_steps_fn,
@@ -132,9 +130,9 @@ def main() -> None:
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the certificate sweep at the ceiling C(d)")
-    sc.add_run_args(r, CONFIG_NAMES)
+    cli.add_run_args(r, CONFIG_NAMES)
     # This benchmark scores against the GFN2 CREST reference, so the search must run on
-    # GFN2 too (minima on the same PES). Override sweep_common's gfnff default; still
+    # GFN2 too (minima on the same PES). Override the sweep runner's gfnff default; still
     # CLI-overridable and still a single surface (energy == optimizer under --relax).
     r.set_defaults(energy="gfn2", optimizer="gfn2")
     r.add_argument(
@@ -171,12 +169,12 @@ def main() -> None:
     r.set_defaults(func=run)
 
     a = sub.add_parser("analyze", help="Summarize a sweep CSV (shared view)")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
+    cli.add_analyze_args(a)
+    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
 
     t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
+    cli.add_traj_args(t)
+    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
 
     args = p.parse_args()
     args.func(args)

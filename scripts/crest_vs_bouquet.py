@@ -34,12 +34,9 @@ import numpy as np
 import pandas as pd
 
 matplotlib.use("Agg")
-import sys
 
 import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stop_rules import ring_class  # noqa: E402
 
 KCAL = 23.060541945

@@ -15,18 +15,16 @@ Three arms (paired by molecule+seed against noprior):
   - ideal   : smoke_priors/ideal_prior.json, a hand-crafted anti-dominant staggered
               backbone prior (the "obvious" prior).
 
-Reuses all sweep_common machinery (run/analyze/traj), so:
+Reuses all the scripts/_bench machinery (run/analyze/traj), so:
   python scripts/sweep_smoke.py run --input smoke_priors/mols.csv \
       --output smoke_priors/smoke.csv --seeds 1234,42,7 --workers 8
   python scripts/sweep_smoke.py analyze smoke_priors/smoke.csv
   python scripts/sweep_smoke.py traj    smoke_priors/smoke_traj.csv --plot-dir smoke_priors
 """
 
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import analysis, cli, runner
 
 REPO = Path(__file__).resolve().parent.parent
 GFN2 = str(REPO / "bouquet" / "data" / "gfn2_priors.json")
@@ -49,16 +47,16 @@ def main() -> None:
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the smoke sweep")
-    sc.add_run_args(r, list(CONFIGURATIONS), gradients_default=False)
-    r.set_defaults(func=lambda a: sc.run_sweep(a, CONFIGURATIONS))
+    cli.add_run_args(r, list(CONFIGURATIONS), gradients_default=False)
+    r.set_defaults(func=lambda a: runner.run_sweep(a, CONFIGURATIONS))
 
     a = sub.add_parser("analyze", help="Summarize a smoke CSV")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
+    cli.add_analyze_args(a)
+    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
 
     t = sub.add_parser("traj", help="Anytime curves")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
+    cli.add_traj_args(t)
+    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
 
     args = p.parse_args()
     args.func(args)

@@ -23,7 +23,7 @@ Single-surface requirement: --use-gradients with --relax needs --energy == --opt
 (the torsion gradient is dE*/dtheta only at a constrained minimum of the energy
 calculator); both default to gfnff and a mismatch is refused.
 
-Phases (shared machinery in sweep_common.py):
+Phases (shared machinery in scripts/_bench):
 
   # 1. Run (writes summary CSV + per-evaluation trajectory CSV):
   python scripts/high_d.py run --input smiles/high-d-ladder.csv \
@@ -34,11 +34,7 @@ Phases (shared machinery in sweep_common.py):
   python scripts/high_d.py traj high_d_traj.csv
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import cli
 
 S_VALUES = [50, 100, 150]
 CONFIG_NAMES = ["value"] + [f"grad_s{s}" for s in S_VALUES]
@@ -59,6 +55,6 @@ def build_configurations() -> dict:
 
 if __name__ == "__main__":
     # Gradient arms need energy == optimizer under --relax (single_surface).
-    sc.run_sweep_cli(
+    cli.run_sweep_cli(
         CONFIG_NAMES, build_configurations, BASELINE_LABEL, description=__doc__, single_surface=True
     )

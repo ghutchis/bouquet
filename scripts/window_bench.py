@@ -36,7 +36,7 @@ A windowed arm that is slightly worse per step but reaches 2138 while the baseli
 stalls at 1200 is the outcome that matters, and it is not visible from either
 question alone.
 
-Usage (mirrors kernel_bench.py; shared machinery in sweep_common.py):
+Usage (mirrors kernel_bench.py; shared machinery in scripts/_bench):
 
   python scripts/window_bench.py run --input smiles/stopbench-500.smi \\
       --output wb.csv --seeds 1 --num-steps 2138 --workers 25
@@ -45,11 +45,8 @@ Usage (mirrors kernel_bench.py; shared machinery in sweep_common.py):
 """
 
 import argparse
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import analysis, cli, runner
 
 CONFIG_NAMES = ["all", "w500", "w250", "w200", "w150", "w50"]
 BASELINE_LABEL = "all"
@@ -80,14 +77,14 @@ SUGGESTED_ARMS = {
 
 
 def run(args: argparse.Namespace) -> None:
-    sc.require_single_surface(args.energy, args.optimizer)
+    runner.require_single_surface(args.energy, args.optimizer)
     # The certificate is what makes the matched-step comparison possible once the
     # baseline censors; the geometry trail feeds the RMSD-identity criterion.
     args.certificate = True
     args.geometry = True
 
     steps = args.num_steps
-    sc.run_sweep(args, ARMS, num_steps_fn=lambda smiles: steps)
+    runner.run_sweep(args, ARMS, num_steps_fn=lambda smiles: steps)
 
 
 def main() -> None:
@@ -97,7 +94,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the gradient-window arms, paired")
-    sc.add_run_args(r, CONFIG_NAMES)
+    cli.add_run_args(r, CONFIG_NAMES)
     # Same surface as the CREST reference, matching the stopping-rule work.
     r.set_defaults(energy="gfn2", optimizer="gfn2")
     r.add_argument(
@@ -110,12 +107,12 @@ def main() -> None:
     r.set_defaults(func=run)
 
     a = sub.add_parser("analyze", help="Paired summary (shared view)")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
+    cli.add_analyze_args(a)
+    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
 
     t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
+    cli.add_traj_args(t)
+    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
 
     args = p.parse_args()
     args.func(args)

@@ -11,7 +11,7 @@ interleave rows (NFS append is not atomic, and the trajectory writer emits many
 rows per trial), so each task writes its own files and they are joined here.
 
 The merge is header-deduplicating row concatenation, with three safety checks:
-  - every input's columns must match sweep_common.FIELDNAMES (resp.
+  - every input's columns must match _bench.runner.FIELDNAMES (resp.
     TRAJ_FIELDNAMES) exactly, so a stale-schema file can't corrupt the merge;
   - duplicate (config, name, seed) keys -- two tasks that ran the same cell --
     are reported (fatal unless --allow-overlap, which keeps the first);
@@ -37,13 +37,12 @@ import sys
 from pathlib import Path
 
 # Reuse the canonical column definitions (same directory).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sweep_common import FIELDNAMES, TRAJ_FIELDNAMES  # noqa: E402
+from _bench.runner import FIELDNAMES, TRAJ_FIELDNAMES
 
 
 def traj_sibling(summary_path: Path) -> Path:
     """The ``<stem>_traj<suffix>`` path for a summary CSV (matches run_sweep's
-    default trajectory naming in sweep_common.run_sweep)."""
+    default trajectory naming in _bench.runner.run_sweep)."""
     return summary_path.with_name(f"{summary_path.stem}_traj{summary_path.suffix or '.csv'}")
 
 

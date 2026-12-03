@@ -28,11 +28,8 @@ wall-time-vs-size curves are directly comparable. Certificate output is always o
 """
 
 import argparse
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import analysis, cli, runner
 from high_d_phaseC import build_configurations  # noqa: E402
 
 CONFIG_NAMES = ["base", "cat_pca"]
@@ -42,7 +39,7 @@ DEFAULT_STEPS = 300
 
 def main() -> None:
     def _run(args: argparse.Namespace) -> None:
-        sc.require_single_surface(args.energy, args.optimizer)
+        runner.require_single_surface(args.energy, args.optimizer)
         configs = {k: v for k, v in build_configurations().items() if k in CONFIG_NAMES}
         # base is a PURE gradient-BO reference: pin the collective moves OFF so every
         # step is a standard logged step (bouquet otherwise auto-enables low-mode moves
@@ -54,15 +51,15 @@ def main() -> None:
         # Certificate logging is the whole point of this benchmark -- force it on.
         args.certificate = True
         n = args.num_steps
-        sc.run_sweep(args, configs, num_steps_fn=lambda _smiles: n)
+        runner.run_sweep(args, configs, num_steps_fn=lambda _smiles: n)
 
     def _analyze(args: argparse.Namespace) -> None:
-        args.input = sc.concat_sweep_csvs(args.input, drop_traj=True)
-        sc.analyze(args, BASELINE_LABEL)
+        args.input = cli.concat_sweep_csvs(args.input, drop_traj=True)
+        analysis.analyze(args, BASELINE_LABEL)
 
     def _traj(args: argparse.Namespace) -> None:
-        args.input = sc.concat_sweep_csvs(args.input, drop_traj=False)
-        sc.trajectory(args, BASELINE_LABEL)
+        args.input = cli.concat_sweep_csvs(args.input, drop_traj=False)
+        analysis.trajectory(args, BASELINE_LABEL)
 
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -70,7 +67,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the timing benchmark")
-    sc.add_run_args(r, CONFIG_NAMES)
+    cli.add_run_args(r, CONFIG_NAMES)
     r.add_argument(
         "--num-steps",
         type=int,
@@ -81,13 +78,13 @@ def main() -> None:
     r.set_defaults(func=_run)
 
     a = sub.add_parser("analyze", help="Summarize the timing sweep CSV(s)")
-    sc.add_analyze_args(a)
-    sc.accept_multi_input(a)
+    cli.add_analyze_args(a)
+    cli.accept_multi_input(a)
     a.set_defaults(func=_analyze)
 
     t = sub.add_parser("traj", help="Anytime curves + plots")
-    sc.add_traj_args(t)
-    sc.accept_multi_input(t)
+    cli.add_traj_args(t)
+    cli.accept_multi_input(t)
     t.set_defaults(func=_traj)
 
     args = p.parse_args()

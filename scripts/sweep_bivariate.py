@@ -53,12 +53,10 @@ the step count scales with the molecule, and check the captured fraction that
 """
 
 import argparse
-import sys
-from pathlib import Path
+
+from _bench import analysis, cli, runner
 
 # Shared sweep machinery (same directory).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
 
 # Concentration cap. MUST match the cap the bivariate priors were fitted under
 # (build_bivariate_priors.py --kappa-cap), and is applied to both prior arms so
@@ -107,7 +105,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Run the sweep")
-    sc.add_run_args(r, list(CONFIGURATIONS), gradients_default=True)
+    cli.add_run_args(r, list(CONFIGURATIONS), gradients_default=True)
     r.add_argument(
         "--bivariate-file",
         required=True,
@@ -116,16 +114,16 @@ def main() -> None:
         "--prior-max-concentration.",
     )
     r.set_defaults(
-        func=lambda a: sc.run_sweep(a, build_configurations(a.priors_file, a.bivariate_file))
+        func=lambda a: runner.run_sweep(a, build_configurations(a.priors_file, a.bivariate_file))
     )
 
     a = sub.add_parser("analyze", help="Summarize a sweep CSV")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
+    cli.add_analyze_args(a)
+    a.set_defaults(func=lambda a: analysis.analyze(a, BASELINE_LABEL))
 
     t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
+    cli.add_traj_args(t)
+    t.set_defaults(func=lambda a: analysis.trajectory(a, BASELINE_LABEL))
 
     args = p.parse_args()
     args.func(args)
