@@ -292,6 +292,61 @@ def test_max_concentration_clamps_bivariate_kappa():
     assert float(mixture.kappa2[0]) == pytest.approx(3.0)
 
 
+def test_max_concentration_clamps_bivariate_correlation():
+    """A large |correlation| is a near-delta ridge along phi - psi; cap it too."""
+    mixture = BivariateVonMisesMixture(
+        components=[
+            {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 1.0, "kappa2": 1.0, "correlation": 15000.0},
+            {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 1.0, "kappa2": 1.0, "correlation": -9000.0},
+        ],
+        weights=[0.5, 0.5],
+        max_concentration=500.0,
+    )
+    assert mixture.correlation.tolist() == pytest.approx([500.0, -500.0])
+
+
+# ---------------------------------------------------------------- weight underflow
+
+# A flat background plus one sharp peak, each holding half the mass. In the
+# unnormalised form w_k = pi_k / Z_k, and Z for kappa1 = kappa2 = 500 is ~e^995,
+# so the peak's linear weight is ~e^-995 relative to the background: 0.0 in
+# float64. This is what the bivariate fitter wrote before log_weights existed.
+_SHARP = [
+    {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": 0.0},
+    {"mu1_deg": 60.0, "mu2_deg": 300.0, "kappa1": 500.0, "kappa2": 500.0, "correlation": 0.0},
+]
+
+
+def _sharp_log_weights():
+    from bouquet.priors import _log_cosine_normalizer
+
+    log_z = _log_cosine_normalizer(
+        torch.tensor([0.0, 500.0], dtype=torch.float64),
+        torch.tensor([0.0, 500.0], dtype=torch.float64),
+        torch.tensor([0.0, 0.0], dtype=torch.float64),
+    )
+    return [math.log(0.5) - float(z) for z in log_z]
+
+
+def test_log_weights_survive_float64_underflow():
+    log_w = _sharp_log_weights()
+    linear = [math.exp(v - max(log_w)) for v in log_w]
+    assert linear[1] == 0.0  # the failure mode: linear weights lose the peak
+
+    mixture = BivariateVonMisesMixture(components=_SHARP, log_weights=log_w)
+    peak = torch.tensor([math.radians(60.0)], dtype=torch.float64)
+    peak2 = torch.tensor([math.radians(300.0)], dtype=torch.float64)
+    off = torch.tensor([math.radians(180.0)], dtype=torch.float64)
+    # Half the mass in a ~2.6 degree peak: its density is far above the flat part.
+    assert float(mixture.log_prob(peak, peak2) - mixture.log_prob(off, off)) > 5.0
+
+
+def test_mixture_proportions_are_not_unnormalised_weights():
+    """Peak seeding must rank by mass share, not by pi_k / Z_k."""
+    mixture = BivariateVonMisesMixture(components=_SHARP, log_weights=_sharp_log_weights())
+    assert mixture.mixture_proportions().tolist() == pytest.approx([0.5, 0.5], abs=1e-9)
+
+
 # ---------------------------------------------------------------- terminal offset
 
 
