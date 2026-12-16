@@ -120,7 +120,10 @@ def main() -> None:
             mh = Chem.AddHs(mol)
             if AllChem.EmbedMolecule(mh, randomSeed=a.seed) != 0:
                 continue
-            dihedrals = [tuple(d.chain) for d in detect_dihedrals(mh)]
+            # Count what bouquet searches: relax is on by default, so the pipeline
+            # drops trivial CH3/NH3+ tops (drop_h_c3=config.drop_h_c3 and relax).
+            # Counting them inflated num_dihedrals and diluted covered_frac.
+            dihedrals = [tuple(d.chain) for d in detect_dihedrals(mh, drop_h_c3=True)]
             nd = len(dihedrals)
             if not (a.min_dihedrals <= nd <= a.max_dihedrals):
                 continue
