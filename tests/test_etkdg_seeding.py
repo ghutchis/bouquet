@@ -120,3 +120,27 @@ def test_unified_pool_dedups_rings_and_reuses_conformers_without_reembedding(
     assert 1 <= len(pts) <= 5
     # Original mol conformer count was untouched (reused in place, no re-embed)
     assert mol.GetNumConformers() == 64
+
+
+def test_mmff_pool_keeps_rdkit_aromaticity():
+    """MMFF typing rewrites aromatic flags to MMFF's model (this fused
+    pyridone/tropolone system goes from 16 aromatic atoms to 6). The pipeline
+    matches dihedral priors on the pool's molecule, so the pool must keep
+    RDKit's aromaticity and change only coordinates."""
+    from rdkit import Chem
+
+    from bouquet.structure import get_initial_candidates
+
+    smiles = "CCOc1cc2c(-c3cc4-c(c(c(c(=O)c4)OCC)OCC)cn3CC2)cc1OCC"
+    fresh = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    _, mol = get_initial_candidates(smiles, seed=1, max_confs=1, pool_size=4)
+
+    assert mol.GetNumConformers() >= 1
+    assert [a.GetIsAromatic() for a in mol.GetAtoms()] == [
+        a.GetIsAromatic() for a in fresh.GetAtoms()
+    ]
+    assert [b.GetIsAromatic() for b in mol.GetBonds()] == [
+        b.GetIsAromatic() for b in fresh.GetBonds()
+    ]
+    # The force field still ran: every conformer carries its MMFF energy.
+    assert all(c.HasProp("ff_energy") for c in mol.GetConformers())
