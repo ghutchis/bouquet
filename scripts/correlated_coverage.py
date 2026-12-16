@@ -69,16 +69,29 @@ _MATCHER = None
 _SEED = 0xF00D
 
 
-def _init_worker(priors_path: str, seed: int) -> None:
+def _load_patterns(priors_path: Path) -> list:
+    """The bivariate SMARTS patterns, validated: fail before any output is touched."""
+    from bouquet.priors import load_bivariate_priors_from_json
+
+    if not priors_path.is_file():
+        sys.exit(f"priors file not found: {priors_path}")
+    try:
+        patterns = load_bivariate_priors_from_json(priors_path)["smarts"]
+    except (ValueError, KeyError) as exc:
+        sys.exit(f"could not load bivariate priors from {priors_path}: {exc}")
+    if not patterns:
+        sys.exit(f"no bivariate SMARTS patterns in {priors_path}")
+    return patterns
+
+
+def _init_worker(patterns: list, seed: int) -> None:
     global _MATCHER, _SEED
     from rdkit import RDLogger
 
-    from bouquet.priors import load_bivariate_priors_from_json
     from bouquet.torsion_types import DihedralPriorMatcher
 
     RDLogger.DisableLog("rdApp.*")
-    loaded = load_bivariate_priors_from_json(priors_path)
-    _MATCHER = DihedralPriorMatcher([], loaded["smarts"])
+    _MATCHER = DihedralPriorMatcher([], patterns)
     _SEED = seed
 
 
@@ -184,10 +197,13 @@ def census(a) -> None:
         items = items[: a.limit]
     print(f"{len(items)} molecules from {a.smiles} (shuffle seed {a.seed})", flush=True)
 
+    patterns = _load_patterns(a.priors)
+    print(f"{len(patterns)} bivariate patterns from {a.priors}", flush=True)
+
     n = 0
     with (
         a.out.open("w", newline="") as fh,
-        Pool(a.workers, initializer=_init_worker, initargs=(str(a.priors), a.seed)) as pool,
+        Pool(a.workers, initializer=_init_worker, initargs=(patterns, a.seed)) as pool,
     ):
         w = csv.DictWriter(fh, fieldnames=FIELDS)
         w.writeheader()
@@ -206,7 +222,14 @@ def _load_fractions(path: Path, column: str, min_dihedrals: int):
 
     rows = [r for r in csv.DictReader(path.open()) if r["status"] == "ok"]
     rows = [r for r in rows if int(r["n_dihedrals"]) >= min_dihedrals]
-    return np.array([float(r[column]) for r in rows])
+    # A molecule with no rotors has no fraction (blank); 0.0 is a real value.
+    x = np.array([float(r[column]) for r in rows if r[column].strip()])
+    if len(x) == 0:
+        sys.exit(
+            f"{path}: no molecules with status ok, n_dihedrals >= {min_dihedrals} "
+            f"and a defined {column}"
+        )
+    return x
 
 
 def plot(a) -> None:

@@ -347,6 +347,98 @@ def test_mixture_proportions_are_not_unnormalised_weights():
     assert mixture.mixture_proportions().tolist() == pytest.approx([0.5, 0.5], abs=1e-9)
 
 
+def test_mixture_proportions_include_the_correlation_normalizer():
+    """A correlation-only component's mass is checked against the closed form.
+
+    The integral of exp(lam cos(d1 - d2)) over the torus is (2 pi)^2 I0(lam), which
+    is independent of the grid sum; a normaliser that dropped the correlation term
+    would give this component (2 pi)^2 and a share far from one half.
+    """
+    lam = 5.0
+    log_z_flat = 2.0 * math.log(2.0 * math.pi)
+    log_z_corr = log_z_flat + math.log(
+        float(torch.special.i0(torch.tensor(lam, dtype=torch.float64)))
+    )
+    components = [
+        {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": 0.0},
+        {"mu1_deg": 40.0, "mu2_deg": 100.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": lam},
+    ]
+    mixture = BivariateVonMisesMixture(
+        components=components,
+        log_weights=[math.log(0.5) - log_z_flat, math.log(0.5) - log_z_corr],
+    )
+    assert mixture.mixture_proportions().tolist() == pytest.approx([0.5, 0.5], abs=1e-6)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_log_weights_reject_nan_and_positive_infinity(bad):
+    with pytest.raises(ValueError, match="log_weights"):
+        BivariateVonMisesMixture(components=_SHARP, log_weights=[0.0, bad])
+
+
+def test_log_weights_allow_negative_infinity_for_zero_mass():
+    mixture = BivariateVonMisesMixture(components=_SHARP, log_weights=[0.0, float("-inf")])
+    assert mixture.mixture_proportions().tolist() == pytest.approx([1.0, 0.0])
+
+
+def test_correlation_only_component_keeps_its_joint_seed():
+    """No marginal peak, but a preferred phi - psi: still a joint axis, not uniform."""
+    priors = {
+        "ridge": {
+            "components": [
+                {"mu1_deg": 30.0, "mu2_deg": 90.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": 4.0}
+            ],
+            "weights": [1.0],
+        }
+    }
+    module = DihedralPriorModule(
+        dim=2,
+        univariate_assignments={},
+        bivariate_assignments={(0, 1): "ridge"},
+        univariate_priors={},
+        bivariate_priors=priors,
+        max_concentration=None,
+    )
+    axes, uniform = module.peak_modes()
+    assert uniform == []
+    ((dims, candidates),) = axes
+    assert dims == (0, 1)
+    assert candidates[0][0] == pytest.approx((30.0, 90.0))
+
+
+def test_generic_type_entries_resolve_to_the_builtin(tmp_path):
+    """A fitted file may defer to a built-in generic; that must not become uniform."""
+    import json
+
+    from bouquet.priors import BUILTIN_UNIVARIATE_PRIORS, load_univariate_priors_from_json
+
+    path = tmp_path / "priors.json"
+    path.write_text(
+        json.dumps(
+            {
+                "52": {"smarts": "[*:1]~[PX3:2]!@[NX3:3]~[*:4]", "generic_type": "sp3_sp3"},
+                "7": {
+                    "smarts": "[*:1]~[CX3:2]!@[cX3:3]~[*:4]",
+                    "means_deg": [0.0, 180.0],
+                    "concentrations": [9.0, 9.0],
+                    "weights": [0.5, 0.5],
+                },
+                "9": {"smarts": "[*:1]~[SX2:2]!@[SX2:3]~[*:4]", "means_deg": []},
+            }
+        )
+    )
+    loaded = load_univariate_priors_from_json(path)
+    builtin = BUILTIN_UNIVARIATE_PRIORS["sp3_sp3"]
+    for field in ("means_deg", "concentrations", "weights"):
+        assert loaded["priors"][52][field] == builtin[field]
+    assert loaded["priors"][7]["means_deg"] == [0.0, 180.0]
+    assert loaded["priors"][9]["means_deg"] == []  # explicit uniform stays uniform
+    assert {p.prior_type for p in loaded["smarts"]} == {52, 7, 9}
+    assert next(p for p in loaded["smarts"] if p.prior_type == 52).smarts == (
+        "[*:1]~[PX3:2]!@[NX3:3]~[*:4]"
+    )
+
+
 # ---------------------------------------------------------------- terminal offset
 
 

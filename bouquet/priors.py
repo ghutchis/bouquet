@@ -135,8 +135,17 @@ class BivariateVonMisesMixture(nn.Module):
 
         if log_weights is not None:
             lw = torch.tensor(log_weights, dtype=torch.float64)
-            if len(lw) != len(components) or not torch.isfinite(lw).any():
-                raise ValueError("log_weights must have one finite entry per component")
+            # -inf is a legitimate zero-mass component; NaN or +inf is a broken file.
+            if (
+                len(lw) != len(components)
+                or torch.isnan(lw).any()
+                or torch.isposinf(lw).any()
+                or not torch.isfinite(lw).any()
+            ):
+                raise ValueError(
+                    "log_weights needs one entry per component, no NaN or +inf, "
+                    "and at least one finite value"
+                )
             lw = lw - torch.logsumexp(lw, dim=0)
             weights_t = torch.exp(lw)  # may underflow; log_weights is authoritative
         else:
@@ -177,9 +186,8 @@ class BivariateVonMisesMixture(nn.Module):
         Not ``weights``: those are pi_k / Z_k in the unnormalised form, which
         ranks a flat background far above every sharp peak.
         """
-        log_pi = self.log_weights + _log_cosine_normalizer(
-            self.kappa1, self.kappa2, self.correlation
-        )
+        log_z = _log_cosine_normalizer(self.kappa1, self.kappa2, self.correlation)
+        log_pi = self.log_weights + log_z.to(self.log_weights.device)
         return torch.softmax(log_pi, dim=0)
 
     def log_prob(self, phi: Tensor, psi: Tensor) -> Tensor:
@@ -556,9 +564,16 @@ class DihedralPriorModule(nn.Module):
             mu2 = dist.mu2.detach().cpu().numpy()
             # Rank by mixture proportion, not the unnormalised weights (which
             # would put the flat background first), and drop components with no
-            # concentration on either angle: they have no peak to seed at.
+            # angular preference at all. A correlation-only component has no
+            # marginal peak but does prefer phi - psi = mu1 - mu2, and (mu1, mu2)
+            # lies on that ridge, so it keeps its joint seed.
             probs = dist.mixture_proportions().detach().cpu().numpy()
-            peaked = ((dist.kappa1 > 1e-6) | (dist.kappa2 > 1e-6)).detach().cpu().numpy()
+            peaked = (
+                ((dist.kappa1 > 1e-6) | (dist.kappa2 > 1e-6) | (dist.correlation.abs() > 1e-6))
+                .detach()
+                .cpu()
+                .numpy()
+            )
             total = float(probs[peaked].sum())
             if total <= 0.0:
                 uniform_dims.extend([d1, d2])
@@ -648,6 +663,20 @@ def _load_prior_json(filepath: str | Path, kind: str) -> dict[str, Any]:
             "description": description,
             **{field: defn.get(field, []) for field in _PRIOR_FIELDS[kind]},
         }
+        # Patterns the fitter judged indistinguishable from a built-in generic carry
+        # only "generic_type"; without resolving it they had no means and silently
+        # became uniform priors.
+        generic = defn.get("generic_type")
+        if kind == "univariate" and generic is not None and not defn.get("means_deg"):
+            if generic in BUILTIN_UNIVARIATE_PRIORS:
+                builtin = BUILTIN_UNIVARIATE_PRIORS[generic]
+                for field in _PRIOR_FIELDS["univariate"]:
+                    result["priors"][type_key][field] = list(builtin[field])
+            else:
+                logger.warning(
+                    f"Prior {type_id} in {filepath}: unknown generic_type {generic!r}; "
+                    "treating it as uniform"
+                )
         # Exact log-space weights (see BivariateVonMisesMixture); preferred when present.
         if defn.get("log_weights") is not None:
             result["priors"][type_key]["log_weights"] = defn["log_weights"]
