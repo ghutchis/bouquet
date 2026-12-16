@@ -59,12 +59,17 @@ from _bench import cli, runner
 # the only difference between them is the correlated term.
 KAPPA_CAP = "500"
 
+# Everything else is pinned to the production defaults (config.py at the time of
+# writing) rather than left implicit, so the benchmark tests the prior that ships
+# and a later change to a default does not silently change what was measured.
 _BASE = [
     "--prior-max-concentration",
     KAPPA_CAP,
     "--prior-background-weight",
-    "0",
+    "0.05",
     "--prior-exponent",
+    "0.5",
+    "--prior-decay",
     "0.5",
 ]
 
