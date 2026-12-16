@@ -38,8 +38,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sweep_common import single_thread_env, subprocess_run  # noqa: E402
+from _bench.runner import single_thread_env, subprocess_run
 
 PANEL = [
     # (name, smiles); dihedral counts are from the stop-benchmark set.

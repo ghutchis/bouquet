@@ -37,7 +37,7 @@ import re  # noqa: E402
 import shutil  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-KCAL = 23.060541945
+from _bench.units import EV_TO_KCAL as KCAL
 
 
 def cip_from_graph(molh):

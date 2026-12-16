@@ -3,10 +3,11 @@
 Serializes a :class:`bouquet.rings.harvest.HarvestResult` into the seed file bouquet
 consumes, and reads it back into ASE structures. The one invariant that matters: ``coords``
 are in the molecule's input-atom order (RDKit ``AddHs`` order), because bouquet indexes its
-torsions off exactly that ordering. Note that ``run_optimization(initial_conformers=...)``
-uses only each seed's TORSIONS (applied to the one start geometry), so ring pucker does
-not enter the BO; to search from a ring state, make it the start structure (``--file``).
-See RING_MTD_BENCH section 9.17.
+torsions off exactly that ordering. Bouquet reads the file with ``--conformer-file`` (see
+:func:`bouquet.pipeline.load_initial_conformers`): each seed's TORSIONS become one initial
+guess on the single start geometry, so ring pucker does not enter the search, while the
+full geometries reach the ``--ensemble`` harvest. To search from a ring state, make it the
+start structure (``--file``).
 """
 
 from __future__ import annotations
@@ -108,7 +109,7 @@ def write_seeds(path, mol, systems, result, config, wall_seconds: float | None =
     d = seeds_to_dict(mol, systems, result, config, wall_seconds=wall_seconds)
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(d, indent=2))
+    out.write_text(json.dumps(d, indent=2), encoding="utf-8")
 
 
 @dataclass
@@ -152,19 +153,12 @@ class RingSeeds:
         ]
 
     def select(self, k: int, rule: str = "energy"):
-        """The ``k`` seed geometries to actually start a BO from, in selection order.
+        """The ``k`` seeds to use as initial-design points, in selection order.
 
-        Bouquet runs one BO per seed handed to it, and the metadynamics returns the product
-        of per-ring-system states -- up to ~100 seeds -- so the set has to be cut.
-
-        The default is plain energy rank, and that is an empirical result, not an oversight.
-        On the 166-molecule Stage-1 population the hit-carrying seed is the LOWEST-energy one
-        far more often than not (median energy rank 0; 77 of 81 hits inside a k=8 energy
-        prefix), so the geometry-aware rules displace good seeds and lose ground: `hybrid`
-        keeps 74/81 and `geometry` 73/81 where `energy` keeps 77/81. The opposite conclusion
-        from the Stage-0 hard core (RING_MTD_BENCH §9.10) did not generalize -- that subset
-        was selected for the very pathology that puts hits at deep energy ranks. See §9.12
-        and :func:`bouquet.rings.select.select_seeds`.
+        Every seed handed to bouquet costs one initial-design evaluation, and the
+        metadynamics returns the product of per-ring-system states -- up to ~100 seeds --
+        so the set has to be cut. The default, plain energy rank, is an empirical result;
+        see :mod:`bouquet.rings.select` for the comparison with the other rules.
         """
         from bouquet.rings.select import select_seeds
 
@@ -177,7 +171,7 @@ def read_seeds(path) -> RingSeeds:
     """Load a ring-seed JSON; warns on a schema-version mismatch but still parses."""
     import logging
 
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     got = data.get("schema_version")
     if got != SCHEMA_VERSION:
         logging.getLogger(__name__).warning(

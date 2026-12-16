@@ -455,3 +455,16 @@ def test_surrogate_settings_normalize_asymmetric_orders():
     assert SurrogateSettings(symmetry_orders=(1, 1, 1)).symmetry_orders is None
     assert SurrogateSettings(symmetry_orders=[1, 3]).symmetry_orders == (1, 3)
     assert SurrogateSettings().symmetry_orders is None
+
+
+def test_surrogate_settings_fields_come_from_run_options():
+    """from_run_options copies same-named RunOptions fields; a rename on either side
+    must not silently fall back to the library default."""
+    from dataclasses import fields
+
+    from bouquet.config import RunOptions
+
+    run_fields = {f.name for f in fields(RunOptions)}
+    resolved = {"lengthscale_prior", "symmetry_orders"}  # passed explicitly
+    missing = {f.name for f in fields(SurrogateSettings)} - resolved - run_fields
+    assert not missing, f"SurrogateSettings fields not on RunOptions: {missing}"

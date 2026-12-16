@@ -1,9 +1,9 @@
 """Gradient-enhanced periodic GP that exposes a function-*value* posterior.
 
-This is the integration layer for gradient-enhanced BO (see
-``docs/gradient_enhanced_bo.md``). It trains a GP on stacked ``[E, dE/dtheta]``
-observations using :class:`bouquet.periodic_grad_kernel.PeriodicKernelGrad`, but
-exposes only the marginal posterior over the function value ``E``. Acquisition
+This is the integration layer for gradient-enhanced BO. It trains a GP on stacked
+``[E, dE/dtheta]`` observations using
+:class:`bouquet.periodic_grad_kernel.PeriodicKernelGrad`, but exposes only the
+marginal posterior over the function value ``E``. Acquisition
 functions that expect a single-output model -- BoTorch's
 ``LogExpectedImprovement`` and the PiBO ``PriorGuidedAcquisitionFunction`` -- can
 therefore use it unchanged: they never see the derivative outputs, which exist
@@ -13,14 +13,14 @@ Conventions
 -----------
 The model is unit-agnostic: it takes inputs ``X`` (n x d), values ``Y`` (n x 1)
 and gradients ``dY/dX`` (n x d) that must all be expressed in the *same*
-coordinate system and scaling. The caller (the solver) is responsible for the
-``train_X / 360`` normalization, the maximization sign flip, and standardizing
-``Y`` (with the matching ``1/std`` factor on the gradients).
+coordinate system and scaling. The callers are responsible for that:
+:func:`bouquet.surrogate.select_next_point` folds torsions into the unit cube and
+standardizes ``Y``, and :func:`bouquet.surrogate.fit_gradient_gp` applies the
+maximization sign flip and the matching ``1/std`` factor to the gradients.
 
-Period note: for inputs normalized so that a full turn is 1.0 (the solver's
-``/360`` convention) the correct periodic ``period_length`` is ``1.0``, not the
-``360`` used by the value-only ``surrogate.make_covar_module`` -- see the
-module docstring of ``periodic_grad_kernel`` and the project notes.
+Inputs span one period per unit, so the periodic ``period_length`` is fixed at
+``1.0``. (The value-only kernel of :func:`bouquet.surrogate.make_covar_module` fixes
+it for symmetric rotors and otherwise centres its period prior there.)
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ class GradientEnhancedPeriodicGP(Model):
             grad_mask = torch.ones(n, dtype=torch.bool, device=train_X.device)
         self._grad_mask = grad_mask
         # Zero out excluded (possibly NaN) gradient rows so they can't poison the
-        # stack even though _keep drops them anyway.
+        # stack, even though the mask already drops them from the conditioning set.
         train_grad = torch.where(grad_mask.unsqueeze(-1), train_grad, 0.0)
         # Conditioning set, ordered [values of ALL points; gradients of the kept
         # points]. The old layout interleaved [y_i, g_i] per point and then indexed
@@ -139,7 +139,7 @@ class GradientEnhancedPeriodicGP(Model):
         self._L: torch.Tensor | None = None
         self._alpha: torch.Tensor | None = None
         if condition:
-            self._condition()
+            self.condition()
 
     # ---- hyperparameter accessors -------------------------------------------
     @property
@@ -196,7 +196,7 @@ class GradientEnhancedPeriodicGP(Model):
         return L, resid, alpha
 
     @torch.no_grad()
-    def _condition(self) -> None:
+    def condition(self) -> None:
         """Factorize the (kept) training covariance and cache L and alpha.
 
         The cache is a constant for prediction: no autograd graph is kept (the
@@ -214,7 +214,7 @@ class GradientEnhancedPeriodicGP(Model):
             nll = 0.5 * (resid * alpha).sum() + torch.log(torch.diagonal(L)).sum()
             nll.backward()
             opt.step()
-        self._condition()
+        self.condition()
         return self
 
     # ---- value posterior -----------------------------------------------------
@@ -238,7 +238,7 @@ class GradientEnhancedPeriodicGP(Model):
         if output_indices is not None:
             raise NotImplementedError("GradientEnhancedPeriodicGP has a single output.")
         if self._L is None or self._alpha is None:
-            self._condition()
+            self.condition()
         d = self._d
         # Acquisition optimizers may hand us inputs in a different dtype (e.g.
         # float32 bounds); compute in the training dtype to avoid mismatches.

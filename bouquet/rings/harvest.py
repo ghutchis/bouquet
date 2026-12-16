@@ -192,14 +192,14 @@ def coarse_prefilter(frames, ring_idx, coarse_tol: float, max_coarse: int = 0):
     ring + first shell INCLUDING H there. It therefore systematically understates the
     distance that actually decides a ring state, and the gap widens as the ring shrinks: a
     5-ring's envelope and twist forms barely move the heavy atoms while their substituents
-    swing right through axial/equatorial. Measured on m009_d01, whose frames sit a median
+    swing right through axial/equatorial. On one 5-ring molecule whose frames sit a median
     0.466 A apart *by the classifier*, a 0.5 A tolerance here kept 2 of 404 -- so the
-    molecule harvested ONE ring state and the metadynamics looked like it had failed
-    (RING_MTD_BENCH §9.7). Keep ``coarse_tol`` well below ``fine_tol``, never above it.
+    molecule harvested ONE ring state and the metadynamics looked like it had failed.
+    Keep ``coarse_tol`` well below ``fine_tol``, never above it.
 
     ``max_coarse`` is COST. A tolerance tight enough to be safe leaves hundreds of frames on
-    a floppy molecule and quench is the dominant expense (Stage-0 molecules ran up to 50
-    min). Farthest-point sampling then keeps the most geometrically spread frames, which is
+    a floppy molecule and quench is the dominant expense (hard benchmark molecules ran up
+    to 50 min). Farthest-point sampling then keeps the most geometrically spread frames, which is
     what the classifier needs, rather than an arbitrary prefix. 0 (or negative) disables
     the budget.
     """

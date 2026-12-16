@@ -28,49 +28,31 @@ wall-time-vs-size curves are directly comparable. Certificate output is always o
 """
 
 import argparse
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
-from high_d_phaseC import build_configurations  # noqa: E402
+from _bench import cli, runner
+from high_d_phaseC import build_configurations
 
 CONFIG_NAMES = ["base", "cat_pca"]
 BASELINE_LABEL = "base"
 DEFAULT_STEPS = 300
 
 
-def main() -> None:
-    def _run(args: argparse.Namespace) -> None:
-        sc.require_single_surface(args.energy, args.optimizer)
-        configs = {k: v for k, v in build_configurations().items() if k in CONFIG_NAMES}
-        # base is a PURE gradient-BO reference: pin the collective moves OFF so every
-        # step is a standard logged step (bouquet otherwise auto-enables low-mode moves
-        # at prob 0.5 for d >= 12 -- see solver.HIGH_D_DIHEDRAL_THRESHOLD -- whose time
-        # would then land only in the separate t_collective bucket). cat_pca keeps its
-        # own explicit --lowmode-prob/--category-prob, so it still exercises (and now
-        # logs) the collective moves.
-        configs["base"] = configs["base"] + ["--lowmode-prob", "0", "--category-prob", "0"]
-        # Certificate logging is the whole point of this benchmark -- force it on.
-        args.certificate = True
-        n = args.num_steps
-        sc.run_sweep(args, configs, num_steps_fn=lambda _smiles: n)
+def _run(args: argparse.Namespace) -> None:
+    configs = {k: v for k, v in build_configurations().items() if k in CONFIG_NAMES}
+    # base is a PURE gradient-BO reference: pin the collective moves OFF so every
+    # step is a standard logged step (bouquet otherwise auto-enables low-mode moves
+    # at prob 0.5 for d >= 12 -- see config.HIGH_D_DIHEDRAL_THRESHOLD -- whose time
+    # would then land only in the separate t_collective bucket). cat_pca keeps its
+    # own explicit --lowmode-prob/--category-prob, so it still exercises (and now
+    # logs) the collective moves.
+    configs["base"] = configs["base"] + ["--lowmode-prob", "0", "--category-prob", "0"]
+    # Certificate logging is the whole point of this benchmark -- force it on.
+    args.certificate = True
+    n = args.num_steps
+    runner.run_sweep(args, configs, num_steps_fn=lambda _smiles: n)
 
-    def _analyze(args: argparse.Namespace) -> None:
-        args.input = sc.concat_sweep_csvs(args.input, drop_traj=True)
-        sc.analyze(args, BASELINE_LABEL)
 
-    def _traj(args: argparse.Namespace) -> None:
-        args.input = sc.concat_sweep_csvs(args.input, drop_traj=False)
-        sc.trajectory(args, BASELINE_LABEL)
-
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run the timing benchmark")
-    sc.add_run_args(r, CONFIG_NAMES)
+def _configure_run(r) -> None:
     r.add_argument(
         "--num-steps",
         type=int,
@@ -78,21 +60,15 @@ def main() -> None:
         help=f"Fixed BO steps per molecule (default {DEFAULT_STEPS}); "
         "overrides --auto so every size runs the same budget.",
     )
-    r.set_defaults(func=_run)
-
-    a = sub.add_parser("analyze", help="Summarize the timing sweep CSV(s)")
-    sc.add_analyze_args(a)
-    sc.accept_multi_input(a)
-    a.set_defaults(func=_analyze)
-
-    t = sub.add_parser("traj", help="Anytime curves + plots")
-    sc.add_traj_args(t)
-    sc.accept_multi_input(t)
-    t.set_defaults(func=_traj)
-
-    args = p.parse_args()
-    args.func(args)
 
 
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        CONFIG_NAMES,
+        BASELINE_LABEL,
+        description=__doc__,
+        configure_run=_configure_run,
+        run=_run,
+        run_help="Run the timing benchmark",
+        single_surface=True,
+    )

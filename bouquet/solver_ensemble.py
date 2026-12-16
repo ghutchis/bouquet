@@ -213,8 +213,8 @@ def perform_ensemble_relaxation(
     ``None`` to accept) -- e.g. connectivity vs. the start structure and retained
     stereochemistry, which the per-candidate pre/post bond check cannot see.
 
-    TODO(longer-term): systematically enumerate ring conformers rather than relying
-    on whatever ETKDG happened to embed -- see the ensemble ring-coverage plan.
+    Ring coverage is therefore limited to what ETKDG happened to embed; enumerating
+    ring conformers systematically would extend it.
     """
     window_eV = ENSEMBLE_WINDOW_KCAL * KCAL_TO_EV
     sigma_floor_eV = ENSEMBLE_SIGMA_FLOOR_KCAL * KCAL_TO_EV

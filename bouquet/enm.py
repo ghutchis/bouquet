@@ -1,11 +1,11 @@
 """Elastic-network-model (ANM) soft modes projected into torsion space.
 
-Data-*independent* kick directions for the low-mode conformer search. The
-fold diagnostics (D1) found that data-derived modes (PCA of low-energy positions, the
-gradient-covariance active subspace) miss the fold direction because the fold basin was
-never sampled. The Anisotropic Network Model reads the global bend/compaction motions
-off the molecular geometry + connectivity alone, so its softest modes should capture the
-fold direction regardless of what the search has sampled.
+Data-*independent* kick directions for the low-mode conformer search. Data-derived
+modes (PCA of low-energy positions, the gradient-covariance active subspace) can only
+point toward basins the search has already sampled. The Anisotropic Network Model reads
+the global bend/compaction motions off the molecular geometry + connectivity alone, so
+its softest modes do not depend on what the search has sampled. In benchmarking it
+lost to PCA, so it is off by default (``--lowmode-kick-dir enm``).
 
 Pipeline: build the ANM Hessian at a Cartesian geometry, take its softest *non-trivial*
 modes (the global collective motions, after the 6 rigid translation/rotation zero
@@ -43,7 +43,8 @@ def dihedral_bmatrix(positions: np.ndarray, chains) -> np.ndarray:
     for i, chain in enumerate(chains):
         idx = list(chain)
         p = torch.tensor(positions[idx], dtype=torch.float64, requires_grad=True)
-        _dihedral_rad(p).backward()
+        with torch.enable_grad():  # callers may be inside torch.no_grad()
+            _dihedral_rad(p).backward()
         g = p.grad.numpy()  # (4, 3)
         # A degenerate (near-collinear) dihedral gives a NaN/Inf autograd gradient
         # (atan2's 0/0 gradient); leave that row zero so it can't poison the ANM

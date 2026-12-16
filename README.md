@@ -11,7 +11,7 @@ Conformers define the different geometries with the same molecular bonding graph
 Finding the lowest-energy conformation is a common task in molecular modeling, and one that often requires significant time to solve.
 We implement optimal experimental design techniques to solve this problem
 following [recent](https://jcheminf.biomedcentral.com/articles/10.1186/s13321-019-0354-7) [work](https://pubs.acs.org/doi/full/10.1021/acs.jctc.0c00648)
-that uses Bayesian optimization find optimize dihedral angles.
+that uses Bayesian optimization to optimize dihedral angles.
 
 ## Installation
 
@@ -57,7 +57,7 @@ Call `bouquet --help` for the full list. The most useful flags:
 | --- | --- | --- |
 | `--auto` | off | Scale the number of steps to the number of detected dihedrals |
 | `--num-steps` | `32` | Number of Bayesian-optimization steps |
-| `--init-steps` | `5` | Number of initial guesses before optimization begins |
+| `--init-steps` | auto | Number of initial guesses before optimization begins (default `min(12, max(5, d + 2))` for `d` active dihedrals) |
 | `--ensemble` | off | Harvest and tightly optimize a Boltzmann conformer ensemble (`ensemble_final.xyz` + `ensemble.csv`) |
 | `--use-gradients` | off | Use analytic torsion gradients (`dE/dtheta`) in the GP surrogate |
 | `--priors` | off | Enable PiBO torsion priors (bare flag uses bundled `gfn2_priors.json`, or pass a custom JSON) |

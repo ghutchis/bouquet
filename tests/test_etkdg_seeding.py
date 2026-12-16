@@ -1,4 +1,4 @@
-"""Tests for Phase 4 dimension-scaled ETKDGv3 + MMFF94 cluster seeding."""
+"""Tests for the dimension-scaled ETKDGv3 + MMFF94 cluster seeding."""
 
 from __future__ import annotations
 

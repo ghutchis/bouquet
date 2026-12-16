@@ -5,7 +5,7 @@
 completes but its data is tainted (e.g. the wrong git branch was checked out
 mid-run), it is recorded ``success=1`` and the retry path leaves it in place.
 This tool removes rows matching a (name[, config][, seed]) selector from BOTH
-CSVs -- keeping them consistent the way ``sweep_common.drop_failed`` does -- so a
+CSVs -- keeping them consistent the way ``_bench.runner.drop_failed`` does -- so a
 subsequent ``run ... --resume`` re-runs exactly the removed (config, name, seed)
 keys.
 
@@ -20,12 +20,10 @@ for a molecule). Use --dry-run first to see what would be removed.
 
 import argparse
 import csv
-import sys
 from pathlib import Path
 
 # Reuse the sweep's column schemas so the rewritten files stay canonical.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import runner
 
 
 def _rewrite(path: Path, fieldnames: list, match) -> tuple[int, int]:
@@ -83,7 +81,10 @@ def main() -> None:
         sel += f", seed={args.seed}"
 
     if args.dry_run:
-        for path, _fields in ((args.output, sc.FIELDNAMES), (traj_path, sc.TRAJ_FIELDNAMES)):
+        for path, _fields in (
+            (args.output, runner.FIELDNAMES),
+            (traj_path, runner.TRAJ_FIELDNAMES),
+        ):
             if not path.exists():
                 print(f"{path}: (missing)")
                 continue
@@ -95,8 +96,8 @@ def main() -> None:
         print(f"\nDry run only ({sel}); nothing written.")
         return
 
-    n_sum, t_sum = _rewrite(args.output, sc.FIELDNAMES, match)
-    n_traj, t_traj = _rewrite(traj_path, sc.TRAJ_FIELDNAMES, match)
+    n_sum, t_sum = _rewrite(args.output, runner.FIELDNAMES, match)
+    n_traj, t_traj = _rewrite(traj_path, runner.TRAJ_FIELDNAMES, match)
     print(f"Removed {n_sum}/{t_sum} summary rows from {args.output}")
     print(f"Removed {n_traj}/{t_traj} trajectory rows from {traj_path}")
     if n_sum or n_traj:

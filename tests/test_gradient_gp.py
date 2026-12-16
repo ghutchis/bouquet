@@ -38,7 +38,7 @@ def _set_hypers(model, outputscale, lengthscale, period, value_noise, grad_noise
     model.raw_value_noise.data = torch.tensor(_softplus_inv(value_noise))
     model.raw_grad_noise.data = torch.tensor(_softplus_inv(grad_noise))
     model.mean_const.data = torch.tensor(float(mean))
-    model._condition()
+    model.condition()
 
 
 def _reference_value_posterior(X, y, g, Xs, s, ell, p, nv, ng, mu, mask=None):

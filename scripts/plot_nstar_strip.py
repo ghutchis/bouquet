@@ -35,8 +35,6 @@ import pandas as pd
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stop_rules import RHOS, fit_scaling, km_quantiles, ring_class  # noqa: E402
 
 # Legacy AUTO_STEPS staircase (the overlay below is currently disabled). The shipped

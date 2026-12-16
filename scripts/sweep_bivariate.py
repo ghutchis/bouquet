@@ -52,13 +52,7 @@ the step count scales with the molecule, and check the captured fraction that
 ``traj`` prints before drawing any conclusion.
 """
 
-import argparse
-import sys
-from pathlib import Path
-
-# Shared sweep machinery (same directory).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import cli, runner
 
 # Concentration cap. MUST match the cap the bivariate priors were fitted under
 # (build_bivariate_priors.py --kappa-cap), and is applied to both prior arms so
@@ -100,14 +94,7 @@ def build_configurations(priors_file: str, bivariate_file: str) -> dict:
     return out
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run the sweep")
-    sc.add_run_args(r, list(CONFIGURATIONS), gradients_default=True)
+def _configure_run(r) -> None:
     r.add_argument(
         "--bivariate-file",
         required=True,
@@ -115,21 +102,14 @@ def main() -> None:
         "Fit it at the same cap passed to "
         "--prior-max-concentration.",
     )
-    r.set_defaults(
-        func=lambda a: sc.run_sweep(a, build_configurations(a.priors_file, a.bivariate_file))
-    )
-
-    a = sub.add_parser("analyze", help="Summarize a sweep CSV")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
-
-    t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
-
-    args = p.parse_args()
-    args.func(args)
 
 
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        list(CONFIGURATIONS),
+        BASELINE_LABEL,
+        description=__doc__,
+        gradients_default=True,
+        configure_run=_configure_run,
+        run=lambda a: runner.run_sweep(a, build_configurations(a.priors_file, a.bivariate_file)),
+    )

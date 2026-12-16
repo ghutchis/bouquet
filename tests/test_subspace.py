@@ -1,4 +1,4 @@
-"""Tests for bouquet.subspace.LowEnergySubspace (Phase 2/3 collective-coordinate
+"""Tests for bouquet.subspace.LowEnergySubspace (collective-coordinate
 extraction). Uses a synthetic quadratic valley whose soft direction is known."""
 
 import numpy as np

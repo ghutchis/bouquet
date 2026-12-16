@@ -39,7 +39,7 @@ Usage
 import os
 
 # NODE_DIAG_THREADS=k tests whether giving a trial k BLAS/torch threads helps
-# (production pins 1 for bit-reproducibility; see sweep_common.pinned_env).
+# (production pins 1 for bit-reproducibility; see _bench.runner.single_thread_env).
 THREADS = int(os.environ.get("NODE_DIAG_THREADS", "1"))
 for _v in (
     "OMP_NUM_THREADS",

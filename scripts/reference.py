@@ -61,8 +61,9 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+from _bench.units import EV_TO_KCAL as KCAL
+
 EV = 1.0
-KCAL = 23.060541945  # eV -> kcal/mol
 
 
 # ---------------------------------------------------------------------------
@@ -646,12 +647,9 @@ def cmd_build(args):
 
 def cmd_report(args):
     import numpy as np
+    from _bench.refset import ReferenceSet
 
-    rows = []
-    for f in sorted(glob.glob(str(args.ref_dir / "*.json"))):
-        o = json.loads(Path(f).read_text())
-        if o.get("ok"):
-            rows.append(o)
+    rows = ReferenceSet.load(args.ref_dir).records
     if not rows:
         sys.exit("no successful references found")
     import pandas as pd
@@ -709,7 +707,6 @@ def cmd_report(args):
             print(f"  CREST LOWER than bouquet : {len(loss):3d}")
             if "cls" not in dbo.columns:
                 # ring-class stratification (reuses the benchmark's ring_class defn)
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
                 try:
                     from stop_rules import ring_class
 

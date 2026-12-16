@@ -461,14 +461,10 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
         try:
             rdDetermineBonds.DetermineBonds(mol)
         except Exception as e:
-            logger.warning(f"Bond determination failed: {e}. Trying with charge=0")
-            try:
-                rdDetermineBonds.DetermineBonds(mol, charge=0)
-            except Exception as exc:
-                raise ValueError(
-                    f"Could not perceive bonds in {filepath}: {str(exc).rstrip('.')}. "
-                    f"{_shortest_contact_hint(mol)}"
-                ) from exc
+            raise ValueError(
+                f"Could not determine bonds for {filepath}: {str(e).rstrip('.')}. "
+                f"{_shortest_contact_hint(mol)}"
+            ) from e
 
     elif ext in _MOL_READERS:
         reader, resanitize = _MOL_READERS[ext]
@@ -570,7 +566,6 @@ def get_conformers_from_file(filename: str, max_conformers: int = 0) -> list[Ato
     if len(conformers) == 0:
         raise ValueError(f"No conformers found in file: {filepath}")
 
-    logger.info(f"Read {len(conformers)} conformers from {filepath}")
     return conformers
 
 

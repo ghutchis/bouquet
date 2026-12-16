@@ -7,7 +7,7 @@ batch.py: ``--auto --relax``) and records, per trial, a tidy summary row plus a
 per-evaluation trajectory (running best-so-far). Runs are resumable at
 (config, name, seed) granularity and can be parallelized.
 
-Three phases (shared machinery lives in sweep_common.py):
+Three phases (shared machinery lives in scripts/_bench):
 
   # 1. Run the sweep (writes a summary CSV + a per-evaluation trajectory CSV):
   python scripts/sweep_priors.py run --input mols.csv --output sweep.csv \
@@ -28,13 +28,7 @@ share their randomness, so the paired-by-(molecule, seed) comparison cancels the
 shared Bayesian-optimization noise and isolates each prior setting's effect.
 """
 
-import argparse
-import sys
-from pathlib import Path
-
-# Shared sweep machinery (same directory).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import sweep_common as sc  # noqa: E402
+from _bench import cli, runner
 
 # ---------------------------------------------------------------------------
 # Configurations to sweep. Each maps a label to the extra CLI args (beyond
@@ -82,27 +76,11 @@ def build_configurations(priors_file: str) -> dict:
     return out
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-
-    r = sub.add_parser("run", help="Run the sweep")
-    sc.add_run_args(r, list(CONFIGURATIONS), gradients_default=True)
-    r.set_defaults(func=lambda a: sc.run_sweep(a, build_configurations(a.priors_file)))
-
-    a = sub.add_parser("analyze", help="Summarize a sweep CSV")
-    sc.add_analyze_args(a)
-    a.set_defaults(func=lambda a: sc.analyze(a, BASELINE_LABEL))
-
-    t = sub.add_parser("traj", help="Anytime best-energy-vs-budget curves + plots")
-    sc.add_traj_args(t)
-    t.set_defaults(func=lambda a: sc.trajectory(a, BASELINE_LABEL))
-
-    args = p.parse_args()
-    args.func(args)
-
-
 if __name__ == "__main__":
-    main()
+    cli.run_sweep_cli(
+        list(CONFIGURATIONS),
+        BASELINE_LABEL,
+        description=__doc__,
+        gradients_default=True,
+        run=lambda a: runner.run_sweep(a, build_configurations(a.priors_file)),
+    )
