@@ -15,7 +15,7 @@ import math
 from collections.abc import Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import torch
 import torch.nn as nn
@@ -147,6 +147,17 @@ class BivariateVonMisesMixture(nn.Module):
 # ============================================================================
 
 
+T = TypeVar("T")
+
+
+def remap_dims(mapping: dict[int, T] | None, indices: Sequence[int]) -> dict[int, T] | None:
+    """Restrict a ``{dihedral_index: value}`` map to ``indices``, renumbered
+    ``0..len(indices)-1`` in ``indices`` order (``None`` passes through)."""
+    if mapping is None:
+        return None
+    return {new: mapping[old] for new, old in enumerate(indices) if old in mapping}
+
+
 class DihedralPriorModule(nn.Module):
     """
     Combined prior module for PiBO optimization.
@@ -254,6 +265,35 @@ class DihedralPriorModule(nn.Module):
         """
         n_uni = sum(1 for dist in self.univariate_dists.values() if dist is not None)
         return n_uni + 2 * len(self.bivariate_dists)
+
+    def subset(self, indices: Sequence[int]) -> DihedralPriorModule:
+        """Return a new :class:`DihedralPriorModule` restricted to ``indices``.
+
+        Remaps univariate assignments to ``0..len(indices)-1`` and keeps any
+        bivariate pair whose two dimensions both lie in ``indices`` (preserving
+        their angular offsets). Used by Stage 1 of ``--core-first`` so PiBO
+        priors match the reduced core dihedral space.
+        """
+        old_to_new = {old: new for new, old in enumerate(indices)}
+        uni = remap_dims(self.univariate_assignments, indices)
+        biv = {
+            (old_to_new[d1], old_to_new[d2]): BivariateAssignment(
+                ptype, *self.bivariate_offsets[(d1, d2)]
+            )
+            for (d1, d2), ptype in self.bivariate_assignments.items()
+            if d1 in old_to_new and d2 in old_to_new
+        }
+        return DihedralPriorModule(
+            dim=len(indices),
+            univariate_assignments=uni,
+            bivariate_assignments=biv,
+            univariate_priors=self.univariate_priors,
+            bivariate_priors=self.bivariate_priors,
+            fallback_type=self.fallback_type,
+            input_in_degrees=self.input_in_degrees,
+            max_concentration=self.max_concentration,
+            background_weight=self.background_weight,
+        )
 
     def _build_univariate(self):
         """Build 1D von Mises mixture distributions."""

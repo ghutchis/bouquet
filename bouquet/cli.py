@@ -416,6 +416,19 @@ def build_parser() -> ArgumentParser:
         "disable or a positive integer to force at any d >= 2).",
     )
     run_option(
+        "--core-first",
+        dest="core_first",
+        action="store_true",
+        help="Two-stage expanding search for large/branched molecules and oligomers: "
+        "Stage 1 optimizes only internal ('core') dihedrals while leaving peripheral "
+        "rotors unconstrained during relaxation, then Stage 2 expands to all dihedrals "
+        "seeded from the top distinct Stage 1 folds. Falls back to standard BO if "
+        "no core/peripheral split exists.",
+    )
+    run_option("--core-min-heavy", dest="core_min_heavy", type=int, hidden=True)
+    run_option("--core-fraction", dest="core_fraction", type=float, hidden=True)
+    run_option("--core-seeds", dest="core_seeds", type=int, hidden=True)
+    run_option(
         "--ring-grafts",
         dest="ring_grafts",
         type=int,

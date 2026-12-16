@@ -237,6 +237,26 @@ def connectivity_changed(atoms: Atoms, mol: Chem.Mol, tol: float = 1.3) -> bool:
     return bonds_broken(atoms, mol_bond_set(mol), tol)
 
 
+def extra_perceived_bonds(
+    atoms: Atoms, mol: Chem.Mol, tol: float = 1.3
+) -> list[tuple[int, int, float]]:
+    """Non-bonded atom pairs in ``atoms`` close enough to be perceived as covalent
+    bonds (``dist < tol * (r_cov[i] + r_cov[j])``) despite being absent from
+    ``mol``'s bond table.
+
+    Returns ``(i, j, dist_angstrom)`` sorted by distance ascending. An unrelaxed
+    input file with atomic overlaps produces extra perceived bonds: distance-based
+    force fields such as GFN-FF bake those overlaps into their bond topology, and
+    the final-relaxation connectivity guard may revert once the clashes relieve.
+    """
+    pos = atoms.get_positions()
+    extra = geometry_bond_set(atoms, tol) - mol_bond_set(mol)
+    return sorted(
+        ((i, j, float(np.linalg.norm(pos[i] - pos[j]))) for i, j in extra),
+        key=lambda item: item[2],
+    )
+
+
 def get_dihedral_info(
     mol: Chem.Mol, bond: tuple[int, int], backbone_atoms: set[int]
 ) -> DihedralInfo | None:
@@ -492,6 +512,41 @@ def heavy_atom_indices(mol: Chem.Mol) -> list[int]:
     """Heavy-atom indices of ``mol`` for RMSD comparisons (all atoms if < 3 heavy)."""
     heavy_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
     return heavy_idx if len(heavy_idx) >= 3 else list(range(mol.GetNumAtoms()))
+
+
+def dihedral_heavy_split(
+    mol: Chem.Mol,
+    dihedral: DihedralInfo,
+    heavy_atoms: set[int] | None = None,
+) -> int:
+    """Count of heavy atoms on the smaller side of ``dihedral``'s rotatable bond.
+
+    Large values mark central backbone rotors; small values mark terminal or
+    pendant side-chain rotors (e.g. ``-OH`` = 1, ``-OMe`` = 2, phenyl / hexyl = 6).
+    """
+    if heavy_atoms is None:
+        heavy_atoms = {a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
+    moving = len(dihedral.group & heavy_atoms)
+    return min(moving, len(heavy_atoms) - moving)
+
+
+def partition_core_dihedrals(
+    mol: Chem.Mol,
+    dihedrals: Sequence[DihedralInfo],
+    min_heavy_split: int = 7,
+) -> tuple[list[int], list[int]]:
+    """Split ``dihedrals`` into internal ("core") and peripheral ("external") indices.
+
+    A dihedral index ``i`` is placed in ``core`` iff its smaller heavy-atom side
+    has at least ``min_heavy_split`` heavy atoms (default 7, excluding common
+    pendant groups such as phenyl/hexyl <= 6, tBu = 4, OMe = 2, OH/NH2 = 1).
+    Original dihedral order is preserved in both returned index lists.
+    """
+    heavy_atoms = {a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
+    is_core = [dihedral_heavy_split(mol, di, heavy_atoms) >= min_heavy_split for di in dihedrals]
+    core_idx = [i for i, core in enumerate(is_core) if core]
+    ext_idx = [i for i, core in enumerate(is_core) if not core]
+    return core_idx, ext_idx
 
 
 def flex_ring_heavy_indices(mol) -> list[int]:

@@ -98,6 +98,7 @@ def prepare(config: Configuration) -> PreparedRun:
     from rdkit import Chem
 
     from bouquet.structure import (
+        FILE_BOND_TABLE_FORMATS,
         align_conformers_to_mol,
         apply_charge_spin,
         default_multiplicity,
@@ -106,7 +107,11 @@ def prepare(config: Configuration) -> PreparedRun:
         initial_pool_size,
         select_initial_structure,
     )
-    from bouquet.topology import detect_dihedrals
+    from bouquet.topology import (
+        BOND_FORMATION_TOL,
+        detect_dihedrals,
+        extra_perceived_bonds,
+    )
 
     if config.input_file is None:
         # Embed one ETKDGv3 + MMFF94 pool shared by the start-structure choice
@@ -135,6 +140,28 @@ def prepare(config: Configuration) -> PreparedRun:
         # this will just read the geometry from the file (single candidate)
         init_atoms, mol = get_initial_structure_from_file(str(config.input_file))
         candidates = [init_atoms]
+        # Only a bond table read from the file is independent of the coordinates;
+        # where RDKit perceives bonds from them (.xyz, .pdb), an overlap is
+        # already in the bond table and this comparison cannot see it.
+        has_bond_table = config.input_file.suffix.lower() in FILE_BOND_TABLE_FORMATS
+        extra = extra_perceived_bonds(init_atoms, mol) if has_bond_table else []
+        if extra:
+            n_severe = len(extra_perceived_bonds(init_atoms, mol, tol=BOND_FORMATION_TOL))
+            syms = init_atoms.get_chemical_symbols()
+            examples = ", ".join(f"{syms[i]}{i}-{syms[j]}{j} ({d:.2f} A)" for i, j, d in extra[:3])
+            uses_gfnff = "gfnff" in (config.energy_method, config.optimizer_method)
+            gfnff_note = (
+                " GFN-FF builds its covalent topology from these coordinates and will "
+                "lock overlapping atoms into spurious bonds;"
+                if uses_gfnff
+                else ""
+            )
+            logger.warning(
+                f"Input structure {config.input_file} has {len(extra)} non-bonded contact(s) "
+                f"within covalent bond-perception range ({n_severe} inside {BOND_FORMATION_TOL:.1f}x "
+                f"sum(r_cov); shortest: {examples}).{gfnff_note} Pre-relaxing the input with a "
+                "bond-table force field (e.g. RDKit MMFF94) is recommended before searching."
+            )
     logger.info(f"Determined initial structure with {len(candidates[0])} atoms")
 
     # Charge + spin. psi4 reads them from its constructor (via config); xtb reads

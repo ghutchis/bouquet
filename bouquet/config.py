@@ -119,6 +119,25 @@ GC_D_THRESHOLD = 6
 DEFAULT_GC_EVERY = 5
 DEFAULT_GC_WARMUP = 5
 
+# Two-stage core-first expanding search (--core-first; opt-in prototype for
+# large/branched molecules and oligomers). Stage 1 runs BO only on "core"
+# (internal/backbone) rotors whose smaller heavy-atom side has at least
+# DEFAULT_CORE_MIN_HEAVY atoms -- excluding typical pendant groups (phenyl = 6,
+# hexyl = 6, tBu = 4, OMe = 2, OH/NH2 = 1, Ser -CH2OH = 2) while leaving them
+# UNCONSTRAINED during relaxation so side chains adapt to the fold. Stage 2
+# expands to all dihedrals, seeded from up to DEFAULT_CORE_SEEDS distinct
+# low-energy Stage 1 folds: distinct means a symmetry-wrapped RMS core-torsion
+# separation >= DEFAULT_CORE_SEED_SEP_DEG (one 120-degree rotamer flip clears it
+# for up to ~36 core rotors), so side-chain motion alone never counts as a new
+# fold. Stage 1's BO step budget is bounded by both
+# DEFAULT_CORE_FRACTION of the total BO steps and auto_total_budget(d_core) so
+# a small core never starves Stage 2.
+DEFAULT_CORE_FIRST = False
+DEFAULT_CORE_MIN_HEAVY = 7
+DEFAULT_CORE_FRACTION = 0.5
+DEFAULT_CORE_SEEDS = 4
+DEFAULT_CORE_SEED_SEP_DEG = 20.0
+
 # Post-BO ring-exocyclic grafting: on flexible-ring molecules,
 # graft BO's top distinct exocyclic torsion states onto alternate ring puckers
 # already stored in mol's unified ETKDG pool, clash-screen + MMFF-quench, and
@@ -468,6 +487,15 @@ class RunOptions:
     gc_every: int | None = None
     gc_warmup: int = DEFAULT_GC_WARMUP
 
+    # Two-stage core-first expanding search (--core-first). Stage 1 optimizes
+    # only internal/core dihedrals (smaller heavy-atom side >= core_min_heavy),
+    # leaving peripheral rotors unconstrained during relaxation; Stage 2 expands
+    # to all dihedrals seeded with up to core_seeds distinct Stage 1 conformers.
+    core_first: bool = DEFAULT_CORE_FIRST
+    core_min_heavy: int = DEFAULT_CORE_MIN_HEAVY
+    core_fraction: float = DEFAULT_CORE_FRACTION
+    core_seeds: int = DEFAULT_CORE_SEEDS
+
     # Post-BO alternate-ring x best-exocyclic grafting on flexible-ring molecules
     # (0 = off; >0 = max distinct MMFF-screened grafts to relax after BO).
     ring_grafts: int = DEFAULT_RING_GRAFTS
@@ -546,6 +574,12 @@ class RunOptions:
         _check_prob("category_prob", self.category_prob)
         _check_min("gc_every", self.gc_every, 0, note="0 = off, None = auto", allow_none=True)
         _check_min("gc_warmup", self.gc_warmup, 0)
+        _check_min("core_min_heavy", self.core_min_heavy, 1)
+        if not 0.0 < self.core_fraction < 1.0:
+            raise ValueError(
+                f"core_fraction must be strictly between 0 and 1, got {self.core_fraction!r}."
+            )
+        _check_min("core_seeds", self.core_seeds, 1)
         _check_min("ring_grafts", self.ring_grafts, 0, note="0 = off")
         _check_min("lowmode_modes", self.lowmode_modes, 1)
         _check_min("lowmode_warmup", self.lowmode_warmup, 0)
@@ -625,6 +659,22 @@ class RunOptions:
         if self.gc_every is not None:
             return self.gc_every
         return DEFAULT_GC_EVERY if n_dihedrals >= GC_D_THRESHOLD else 0
+
+    def resolve_core_stage1_steps(self, n_steps: int, n_core: int, init_count: int = 0) -> int:
+        """BO step budget for Stage 1 of ``--core-first``.
+
+        Bounded by both ``core_fraction * n_steps`` and the calibrated
+        ``auto_total_budget(n_core)`` (minus initial guesses), so a small core
+        (e.g. 3 backbone rotors on a 14-rotor alkylated oligomer) converges
+        without over-spending Stage 1 budget. Leaves at least one BO step for
+        Stage 2; returns 0 when ``n_steps < 2`` or ``n_core < 1`` (skip Stage 1).
+        """
+        if n_steps < 2 or n_core < 1:
+            return 0
+        frac_cap = max(1, round(n_steps * self.core_fraction))
+        # Same budget-minus-init rule as Configuration.compute_auto_steps.
+        core_cap = max(1, auto_total_budget(n_core) - init_count)
+        return min(frac_cap, core_cap, n_steps - 1)
 
 
 @dataclass(slots=True)
