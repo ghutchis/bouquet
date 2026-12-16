@@ -18,7 +18,7 @@ import itertools
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import InitVar, dataclass, field
+from dataclasses import InitVar, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,6 +36,7 @@ from bouquet.assess import (
 )
 from bouquet.clash import build_feasibility
 from bouquet.config import (
+    DEFAULT_CORE_SEED_RMSD,
     DEFAULT_PRIOR_EXPONENT,
     DEFAULT_RELAXATION_STEPS,
     FAILURE_ENERGY_EV,
@@ -47,6 +48,7 @@ from bouquet.config import (
     RunOptions,
 )
 from bouquet.evaluation import GuardStats, evaluate_point
+from bouquet.geometry import greedy_distinct, kabsch_rmsd, periodic_torsion_rms_deg
 from bouquet.io import (
     append_xyz_frame,
     create_certificate_logger,
@@ -63,6 +65,8 @@ from bouquet.topology import (
     dihedral_angles,
     dihedral_periods,
     geometry_bond_set,
+    heavy_atom_indices,
+    partition_core_dihedrals,
 )
 
 if TYPE_CHECKING:
@@ -960,6 +964,7 @@ def _write_run_result(
     ensemble: list | None,
     t_start: float,
     start_energy: float | None = None,
+    core_first_meta: dict | None = None,
 ) -> None:
     """Write ``out_dir/result.json``: the run's outcome in machine-readable form.
 
@@ -987,6 +992,7 @@ def _write_run_result(
         else {"best_step": None, "low_step": None, "good_step": None}
     )
     e_e0_constrained = state.e_e0_constrained if searched else None
+    stage1_calls = int(core_first_meta["stage1_calls"]) if core_first_meta is not None else 0
     result = {
         "schema": RUN_RESULT_SCHEMA,
         "n_dihedrals": n_dihedrals,
@@ -995,7 +1001,7 @@ def _write_run_result(
         "e_e0_final_eV": float(e_e0_final),
         "e_e0_constrained_eV": None if e_e0_constrained is None else float(e_e0_constrained),
         "ensemble_size": len(ensemble) if ensemble is not None else None,
-        "n_calls": len(state.observed_energies) if searched else 1,
+        "n_calls": (len(state.observed_energies) if searched else 1) + stage1_calls,
         "init_steps": state.init_steps if searched else 0,
         **milestones,
         "moves": {
@@ -1012,6 +1018,8 @@ def _write_run_result(
         },
         "wall_s": time.perf_counter() - t_start,
     }
+    if core_first_meta is not None:
+        result["core_first"] = core_first_meta
     write_run_result(out_dir, result)
 
 
@@ -1290,6 +1298,167 @@ def _rotamer_polish(
     return best_atoms, best_e_e0
 
 
+def _harvest_distinct_atoms(
+    state: OptimizationState,
+    mol: Chem.Mol,
+    max_k: int,
+    rmsd_thresh: float = DEFAULT_CORE_SEED_RMSD,
+) -> list[Atoms]:
+    """Select up to ``max_k`` heavy-atom-distinct low-energy geometries from ``state``,
+    lowest energy first (so index 0 is always the valid incumbent)."""
+    valid = state.valid_indices().detach().cpu().numpy()
+    if valid.size == 0:
+        return [state.start_atoms.copy()]
+    energies = state.observed_energies.detach().cpu().numpy()
+    order = valid[np.argsort(energies[valid])]
+    heavy_idx = heavy_atom_indices(mol)
+    positions = [state.observed_atoms[int(i)].get_positions()[heavy_idx] for i in order]
+    keep = greedy_distinct(positions, rmsd_thresh, kabsch_rmsd, max_keep=max_k)
+    return [state.observed_atoms[int(order[k])].copy() for k in keep]
+
+
+def _run_core_stage1(
+    atoms: Atoms,
+    dihedrals: list[DihedralInfo],
+    n_steps: int,
+    calc: Calculator,
+    relax_calc: Calculator,
+    init_steps: int,
+    *,
+    relax: bool,
+    seed: int,
+    initial_conformers: list[Atoms] | None,
+    initial_dihedrals: np.ndarray | None,
+    prior_module: DihedralPriorModule | None,
+    category_assignments: dict | None,
+    mol: Chem.Mol | None,
+    opts: RunOptions,
+) -> tuple[list[Atoms], dict] | None:
+    """Stage 1 of ``--core-first``: optimize internal ('core') dihedrals only,
+    leaving peripheral rotors unconstrained during relaxation, then return the
+    top distinct low-energy folds to seed Stage 2's full-dihedral search.
+
+    Returns ``None`` (clean fallback to standard single-stage BO) when ``mol``
+    is unavailable, no non-trivial core/peripheral split exists, or the budget
+    is too small for two stages.
+    """
+    if mol is None:
+        logger.info("Core-first requested without an RDKit mol; falling back to standard BO.")
+        return None
+    if len(dihedrals) < 2 or n_steps < 2:
+        return None
+
+    core_idx, ext_idx = partition_core_dihedrals(
+        mol, dihedrals, min_heavy_split=opts.core_min_heavy
+    )
+    if not core_idx or not ext_idx:
+        logger.info(
+            f"Core-first: no core/external split at min_heavy_split={opts.core_min_heavy} "
+            f"({len(core_idx)} core, {len(ext_idx)} external); falling back to standard BO."
+        )
+        return None
+
+    core_dihedrals = [dihedrals[i] for i in core_idx]
+    core_periods = dihedral_periods(core_dihedrals)
+
+    # Slice and deduplicate any planned initial dihedrals onto the core subset so
+    # Stage 1 does not waste evaluations on conformers differing only in side chains.
+    s1_initial_dihedrals = None
+    if initial_conformers is None and initial_dihedrals is not None and len(initial_dihedrals) > 0:
+        sliced = np.asarray(initial_dihedrals, dtype=float)[:, core_idx] % core_periods
+        keep = greedy_distinct(
+            list(sliced),
+            10.0,
+            lambda a, b: periodic_torsion_rms_deg(a, b, core_periods),
+        )
+        s1_initial_dihedrals = sliced[keep]
+
+    if initial_conformers is not None:
+        init_count = len(initial_conformers)
+    elif s1_initial_dihedrals is not None:
+        init_count = len(s1_initial_dihedrals)
+    else:
+        init_count = init_steps
+
+    s1_steps = opts.resolve_core_stage1_steps(n_steps, len(core_dihedrals), init_count)
+    if s1_steps <= 0:
+        return None
+
+    core_cats = (
+        {
+            new_i: category_assignments[old_i]
+            for new_i, old_i in enumerate(core_idx)
+            if old_i in category_assignments
+        }
+        if category_assignments is not None
+        else None
+    )
+    core_prior = prior_module.subset(core_idx) if prior_module is not None else None
+    # Stage 1 runs silently with respect to Stage 2's file/trail outputs (different
+    # dihedral dimension) and never recurses into core_first.
+    s1_opts = replace(
+        opts,
+        core_first=False,
+        cert_log_path=None,
+        geom_log_path=None,
+        structure_log_path=None,
+    )
+
+    logger.info(
+        f"Core-first Stage 1: optimizing {len(core_dihedrals)}/{len(dihedrals)} internal "
+        f"dihedral(s) ({len(ext_idx)} peripheral rotor(s) unconstrained during relaxation) "
+        f"for {s1_steps} BO step(s) (min_heavy_split={opts.core_min_heavy})."
+    )
+    s1_state = _initialize_run_state(
+        atoms,
+        core_dihedrals,
+        calc,
+        relax_calc,
+        None,
+        relax=relax,
+        seed=seed,
+        prior_module=core_prior,
+        category_assignments=core_cats,
+        mol=mol,
+        opts=s1_opts,
+    )
+    _evaluate_initial_guesses(
+        s1_state,
+        core_dihedrals,
+        calc,
+        relax_calc,
+        relax,
+        init_steps,
+        seed,
+        initial_conformers,
+        s1_initial_dihedrals,
+    )
+    _run_optimization_loop(
+        s1_state, s1_steps, core_dihedrals, calc, relax_calc, relax, None, seed=seed
+    )
+    _log_guard_summary(s1_state)
+
+    seeds = _harvest_distinct_atoms(s1_state, mol, max_k=opts.core_seeds)
+    s1_best_abs = s1_state.start_energy + s1_state.best_energy
+    s1_calls = int(len(s1_state.observed_energies))
+    logger.info(
+        f"Core-first Stage 1 done ({s1_calls} eval(s), best E={s1_best_abs:.6f} eV, "
+        f"E-E0={s1_state.best_energy:.6f} eV); harvested {len(seeds)} distinct seed(s) "
+        f"for Stage 2 full-{len(dihedrals)}D expansion."
+    )
+    meta = {
+        "n_core": len(core_dihedrals),
+        "n_external": len(ext_idx),
+        "min_heavy_split": opts.core_min_heavy,
+        "stage1_steps": s1_steps,
+        "stage1_calls": s1_calls,
+        "stage1_seeds": len(seeds),
+        "stage1_start_energy_eV": float(s1_state.start_energy),
+        "stage1_best_energy_eV": float(s1_best_abs),
+    }
+    return seeds, meta
+
+
 def run_optimization(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],
@@ -1371,6 +1540,53 @@ def run_optimization(
             t_start=t_start,
         )
 
+    # Optional two-stage core-first expanding search: optimize internal/core
+    # dihedrals first (peripheral rotors unconstrained during relaxation), then
+    # expand to all dihedrals seeded from the top distinct Stage 1 folds.
+    core_first_meta: dict | None = None
+    run_seed = seed
+    if opts.core_first:
+        stage1 = _run_core_stage1(
+            atoms,
+            dihedrals,
+            n_steps,
+            calc,
+            relax_calc,
+            init_steps,
+            relax=relax,
+            seed=seed,
+            initial_conformers=initial_conformers,
+            initial_dihedrals=initial_dihedrals,
+            prior_module=prior_module,
+            category_assignments=category_assignments,
+            mol=mol,
+            opts=opts,
+        )
+        if stage1 is not None:
+            s1_seeds, core_first_meta = stage1
+            atoms = s1_seeds[0]
+            extra_seeds = s1_seeds[1:]
+            rem_steps = max(1, n_steps - core_first_meta["stage1_steps"])
+            if extra_seeds:
+                initial_conformers = extra_seeds
+                initial_dihedrals = None
+                init_steps = len(extra_seeds)
+                n_steps = max(1, rem_steps - len(extra_seeds))
+            else:
+                initial_conformers = None
+                initial_dihedrals = None
+                init_steps = min(3, max(1, rem_steps // 4)) if rem_steps >= 2 else 0
+                n_steps = max(1, rem_steps - init_steps)
+            if return_ensemble:
+                ensemble_seed_geometries = list(ensemble_seed_geometries or []) + list(s1_seeds)
+            # Distinct deterministic RNG stream so Stage 2 Sobol/move draws
+            # don't mirror Stage 1's sequence.
+            run_seed = seed + 100003
+            logger.info(
+                f"Core-first Stage 2: expanding to all {len(dihedrals)} dihedrals "
+                f"({init_steps} seed eval(s) + {n_steps} BO step(s))."
+            )
+
     state = _initialize_run_state(
         atoms,
         dihedrals,
@@ -1378,7 +1594,7 @@ def run_optimization(
         relax_calc,
         out_dir,
         relax=relax,
-        seed=seed,
+        seed=run_seed,
         prior_module=prior_module,
         category_assignments=category_assignments,
         mol=mol,
@@ -1391,11 +1607,13 @@ def run_optimization(
         relax_calc,
         relax,
         init_steps,
-        seed,
+        run_seed,
         initial_conformers,
         initial_dihedrals,
     )
-    _run_optimization_loop(state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=seed)
+    _run_optimization_loop(
+        state, n_steps, dihedrals, calc, relax_calc, relax, out_dir, seed=run_seed
+    )
     _log_guard_summary(state)
 
     best_atoms, best_e_e0, ensemble = _finish_search(
@@ -1404,7 +1622,7 @@ def run_optimization(
         calc,
         relax_calc,
         relax=relax,
-        seed=seed,
+        seed=run_seed,
         mol=mol,
         return_ensemble=return_ensemble,
         ensemble_seed_geometries=ensemble_seed_geometries,
@@ -1417,6 +1635,7 @@ def run_optimization(
         e_e0_final=best_e_e0,
         ensemble=ensemble,
         t_start=t_start,
+        core_first_meta=core_first_meta,
     )
     return (best_atoms, ensemble) if return_ensemble else best_atoms
 

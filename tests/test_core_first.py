@@ -1,0 +1,345 @@
+"""Tests for the two-stage --core-first expanding conformer search."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+import torch
+from rdkit import Chem
+
+from bouquet.calc_rdkit import RDKitMMFFCalculator
+from bouquet.cli import build_parser, config_from_args
+from bouquet.config import (
+    DEFAULT_CORE_FIRST,
+    DEFAULT_CORE_FRACTION,
+    DEFAULT_CORE_MIN_HEAVY,
+    DEFAULT_CORE_SEEDS,
+    RunOptions,
+    auto_total_budget,
+)
+from bouquet.priors import create_prior_module
+from bouquet.solver import run_optimization
+from bouquet.structure import get_initial_structure
+from bouquet.topology import (
+    detect_dihedrals,
+    dihedral_heavy_split,
+    extra_perceived_bonds,
+    partition_core_dihedrals,
+)
+from bouquet.torsion_types import assign_categories
+
+# Conjugated thiophene-vinyl-thiophene + 4 butyl side chains (d=15: 3 core + 12 external).
+_ALKYLATED_OLIGOMER = "s1c(c(c(c1/C=C/c1scc(c1CCCC)CCCC)CCCC)CCCC)C(=C(C#N)C#N)C#N"
+# 4-mer Huc quinoline oligoamide foldamer (d=16: 9 core + 7 methoxy/end external).
+_HUC4 = (
+    "NC(=O)c(nc1c2)cc(OC)c1ccc2"
+    "NC(=O)c(nc1c2)cc(OC)c1ccc2"
+    "NC(=O)c(nc1c2)cc(OC)c1ccc2"
+    "NC(=O)c(nc1c2)cc(OC)c1ccc2N"
+)
+
+
+def test_partition_core_dihedrals_oligomers_and_small_mol():
+    mol = Chem.AddHs(Chem.MolFromSmiles(_ALKYLATED_OLIGOMER))
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    core_idx, ext_idx = partition_core_dihedrals(mol, dihs)
+    assert len(dihs) == 15
+    assert len(core_idx) == 3
+    assert len(ext_idx) == 12
+    assert sorted(core_idx + ext_idx) == list(range(len(dihs)))
+    assert core_idx == sorted(core_idx) and ext_idx == sorted(ext_idx)
+    assert all(dihedral_heavy_split(mol, dihs[i]) >= DEFAULT_CORE_MIN_HEAVY for i in core_idx)
+    assert all(dihedral_heavy_split(mol, dihs[i]) < DEFAULT_CORE_MIN_HEAVY for i in ext_idx)
+
+    mol_huc = Chem.AddHs(Chem.MolFromSmiles(_HUC4))
+    dihs_huc = detect_dihedrals(mol_huc, drop_h_c3=True)
+    core_huc, ext_huc = partition_core_dihedrals(mol_huc, dihs_huc)
+    assert (len(core_huc), len(ext_huc)) == (9, 7)
+
+    # Small molecule: no bond has >= 7 heavy atoms on both sides -> empty core
+    mol_small = Chem.AddHs(Chem.MolFromSmiles("CCCC"))
+    dihs_small = detect_dihedrals(mol_small, drop_h_c3=True)
+    core_s, ext_s = partition_core_dihedrals(mol_small, dihs_small)
+    assert core_s == [] and ext_s == [0]
+
+
+def test_run_options_core_first_validation_and_budget_scaling():
+    opts = RunOptions()
+    assert opts.core_first is DEFAULT_CORE_FIRST
+    assert opts.core_min_heavy == DEFAULT_CORE_MIN_HEAVY
+    assert opts.core_fraction == DEFAULT_CORE_FRACTION
+    assert opts.core_seeds == DEFAULT_CORE_SEEDS
+
+    with pytest.raises(ValueError, match="core_min_heavy"):
+        RunOptions(core_min_heavy=0)
+    with pytest.raises(ValueError, match="core_fraction"):
+        RunOptions(core_fraction=0.0)
+    with pytest.raises(ValueError, match="core_fraction"):
+        RunOptions(core_fraction=1.0)
+    with pytest.raises(ValueError, match="core_seeds"):
+        RunOptions(core_seeds=0)
+
+    # Large core: bounded by core_fraction * n_steps
+    assert opts.resolve_core_stage1_steps(n_steps=200, n_core=21, init_count=12) == 100
+    # Small core on large total budget: capped by auto_total_budget(n_core) - init_count
+    expected_small = auto_total_budget(3) - 8
+    assert opts.resolve_core_stage1_steps(n_steps=500, n_core=3, init_count=8) == expected_small
+    # Always leaves >= 1 BO step for Stage 2; skips when n_steps < 2 or n_core < 1
+    assert opts.resolve_core_stage1_steps(n_steps=2, n_core=10, init_count=0) == 1
+    assert opts.resolve_core_stage1_steps(n_steps=1, n_core=10, init_count=0) == 0
+    assert opts.resolve_core_stage1_steps(n_steps=50, n_core=0, init_count=0) == 0
+
+
+def test_cli_core_first_flags():
+    parser = build_parser()
+    cfg_default = config_from_args(parser, parser.parse_args(["--smiles", "CCCC", "--seed", "1"]))
+    assert cfg_default.run.core_first is False
+
+    cfg = config_from_args(
+        parser,
+        parser.parse_args(
+            [
+                "--smiles",
+                "CCCC",
+                "--seed",
+                "1",
+                "--core-first",
+                "--core-min-heavy",
+                "5",
+                "--core-fraction",
+                "0.4",
+                "--core-seeds",
+                "3",
+            ]
+        ),
+    )
+    assert cfg.run.core_first is True
+    assert cfg.run.core_min_heavy == 5
+    assert cfg.run.core_fraction == pytest.approx(0.4)
+    assert cfg.run.core_seeds == 3
+
+
+def test_prior_module_subset_remaps_and_evaluates():
+    mol = Chem.AddHs(Chem.MolFromSmiles(_ALKYLATED_OLIGOMER))
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    core_idx, _ = partition_core_dihedrals(mol, dihs)
+    pm = create_prior_module(mol=mol, dihedrals=[d.chain for d in dihs])
+    sub = pm.subset(core_idx)
+    assert sub.dim == len(core_idx)
+    x = torch.full((2, 1, sub.dim), 0.5, dtype=torch.float64)
+    out = sub(x)
+    assert out.shape == (2, 1)
+    assert torch.isfinite(out).all()
+
+
+def test_core_first_with_ensemble(tmp_path):
+    atoms, mol = get_initial_structure(_ALKYLATED_OLIGOMER, seed=2)
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    calc = RDKitMMFFCalculator(mol)
+    best_atoms, ensemble = run_optimization(
+        atoms,
+        dihs,
+        n_steps=6,
+        calc=calc,
+        relax_calc=calc,
+        init_steps=3,
+        out_dir=tmp_path,
+        relax=True,
+        seed=2,
+        return_ensemble=True,
+        mol=mol,
+        opts=RunOptions(
+            core_first=True,
+            rotamer_polish=False,
+            ring_grafts=0,
+            ensemble_steps=0,
+            acq_num_restarts=4,
+            acq_raw_samples=4,
+        ),
+    )
+    assert len(best_atoms) == len(atoms)
+    assert len(ensemble) >= 1
+    res = json.loads((tmp_path / "result.json").read_text())
+    assert "core_first" in res
+    assert res["ensemble_size"] == len(ensemble)
+
+
+def test_core_first_end_to_end_with_gradients_priors_and_result_json(tmp_path):
+    atoms, mol = get_initial_structure(_ALKYLATED_OLIGOMER, seed=1)
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    calc = RDKitMMFFCalculator(mol)
+    cats = assign_categories(mol, [d.chain for d in dihs])
+    prior_module = create_prior_module(mol=mol, dihedrals=[d.chain for d in dihs])
+
+    # Include planned initial dihedrals to verify core-slicing & deduplication
+    rng = np.random.default_rng(7)
+    init_dihs = rng.uniform(0.0, 360.0, size=(4, len(dihs)))
+
+    final_atoms = run_optimization(
+        atoms,
+        dihs,
+        n_steps=8,
+        calc=calc,
+        relax_calc=calc,
+        init_steps=4,
+        out_dir=tmp_path,
+        relax=True,
+        seed=1,
+        initial_dihedrals=init_dihs,
+        prior_module=prior_module,
+        category_assignments=cats,
+        mol=mol,
+        opts=RunOptions(
+            core_first=True,
+            use_gradients=True,
+            rotamer_polish=False,
+            ring_grafts=0,
+            acq_num_restarts=4,
+            acq_raw_samples=4,
+        ),
+    )
+    assert len(final_atoms) == len(atoms)
+    res = json.loads((tmp_path / "result.json").read_text())
+    assert "core_first" in res
+    cf = res["core_first"]
+    assert (cf["n_core"], cf["n_external"]) == (3, 12)
+    assert cf["stage1_steps"] == 4
+    assert cf["stage1_calls"] >= 2
+    assert 1 <= cf["stage1_seeds"] <= DEFAULT_CORE_SEEDS
+    assert res["n_dihedrals"] == 15
+    assert res["n_calls"] > cf["stage1_calls"]
+    assert res["final_energy_eV"] == pytest.approx(res["start_energy_eV"] + res["e_e0_final_eV"])
+
+
+def test_core_first_fallback_when_no_split_or_no_mol(tmp_path):
+    # Butane has no bond with >= 7 heavy atoms on both sides -> clean fallback
+    atoms, mol = get_initial_structure("CCCC", seed=1)
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    calc = RDKitMMFFCalculator(mol)
+    out_small = tmp_path / "small"
+    out_small.mkdir()
+    run_optimization(
+        atoms,
+        dihs,
+        n_steps=4,
+        calc=calc,
+        relax_calc=calc,
+        init_steps=2,
+        out_dir=out_small,
+        relax=True,
+        seed=1,
+        mol=mol,
+        opts=RunOptions(core_first=True, rotamer_polish=False, ring_grafts=0),
+    )
+    res_small = json.loads((out_small / "result.json").read_text())
+    assert "core_first" not in res_small
+
+    # mol=None -> clean fallback
+    out_nomol = tmp_path / "nomol"
+    out_nomol.mkdir()
+    run_optimization(
+        atoms,
+        dihs,
+        n_steps=4,
+        calc=calc,
+        relax_calc=calc,
+        init_steps=2,
+        out_dir=out_nomol,
+        relax=True,
+        seed=1,
+        mol=None,
+        opts=RunOptions(core_first=True, rotamer_polish=False, ring_grafts=0),
+    )
+    res_nomol = json.loads((out_nomol / "result.json").read_text())
+    assert "core_first" not in res_nomol
+
+
+def test_extra_perceived_bonds_and_pipeline_warning(tmp_path, caplog, monkeypatch):
+    import logging
+
+    from rdkit.Geometry import Point3D
+
+    from bouquet.calculator import CalculatorFactory
+    from bouquet.config import Configuration
+    from bouquet.pipeline import prepare
+
+    # Clean butane geometry has zero extra perceived bonds and emits no warning.
+    atoms, mol = get_initial_structure("CCCC", seed=1)
+    assert extra_perceived_bonds(atoms, mol) == []
+
+    clean_sdf = tmp_path / "clean.sdf"
+    w = Chem.SDWriter(str(clean_sdf))
+    w.write(mol)
+    w.close()
+
+    with caplog.at_level(logging.WARNING, logger="bouquet.pipeline"):
+        prepare(
+            Configuration(
+                input_file=clean_sdf,
+                energy_method="mmff",
+                optimizer_method="mmff",
+                num_steps=2,
+                init_steps=2,
+                init_method="random",
+                seed=1,
+            )
+        )
+    assert not any("non-bonded contact" in rec.message for rec in caplog.records)
+
+    # Push terminal C0 and C3 on top of each other (0.9 A) -> extra perceived bond.
+    clashed = Chem.Mol(mol)
+    conf = clashed.GetConformer()
+    p0 = conf.GetAtomPosition(0)
+    conf.SetAtomPosition(3, Point3D(p0.x + 0.9, p0.y, p0.z))
+    clashed_atoms = atoms.copy()
+    clashed_atoms.positions[3] = [p0.x + 0.9, p0.y, p0.z]
+
+    extra = extra_perceived_bonds(clashed_atoms, clashed)
+    assert any(i == 0 and j == 3 and d == pytest.approx(0.9, abs=1e-4) for i, j, d in extra)
+
+    clashed_sdf = tmp_path / "clashed.sdf"
+    w = Chem.SDWriter(str(clashed_sdf))
+    w.write(clashed)
+    w.close()
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="bouquet.pipeline"):
+        prepare(
+            Configuration(
+                input_file=clashed_sdf,
+                energy_method="mmff",
+                optimizer_method="mmff",
+                num_steps=2,
+                init_steps=2,
+                init_method="random",
+                seed=1,
+            )
+        )
+    msgs = [rec.message for rec in caplog.records if "non-bonded contact" in rec.message]
+    assert len(msgs) == 1
+    assert "MMFF94" in msgs[0]
+    assert "GFN-FF" not in msgs[0]
+
+    # When gfnff is selected, the warning explicitly calls out GFN-FF topology locking.
+    mmff_calc = RDKitMMFFCalculator(clashed)
+    monkeypatch.setattr(
+        CalculatorFactory, "from_config", classmethod(lambda cls, *a, **k: mmff_calc)
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="bouquet.pipeline"):
+        prepare(
+            Configuration(
+                input_file=clashed_sdf,
+                energy_method="gfnff",
+                optimizer_method="gfnff",
+                num_steps=2,
+                init_steps=2,
+                init_method="random",
+                seed=1,
+            )
+        )
+    msgs_gfn = [rec.message for rec in caplog.records if "non-bonded contact" in rec.message]
+    assert len(msgs_gfn) == 1
+    assert "GFN-FF" in msgs_gfn[0]
