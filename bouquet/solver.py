@@ -36,7 +36,7 @@ from bouquet.assess import (
 )
 from bouquet.clash import build_feasibility
 from bouquet.config import (
-    DEFAULT_CORE_SEED_RMSD,
+    DEFAULT_CORE_SEED_SEP_DEG,
     DEFAULT_PRIOR_EXPONENT,
     DEFAULT_RELAXATION_STEPS,
     FAILURE_ENERGY_EV,
@@ -48,7 +48,7 @@ from bouquet.config import (
     RunOptions,
 )
 from bouquet.evaluation import GuardStats, evaluate_point
-from bouquet.geometry import greedy_distinct, kabsch_rmsd, periodic_torsion_rms_deg
+from bouquet.geometry import greedy_distinct, periodic_torsion_rms_deg
 from bouquet.io import (
     append_xyz_frame,
     create_certificate_logger,
@@ -58,14 +58,13 @@ from bouquet.io import (
     start_xyz_trail,
     write_run_result,
 )
-from bouquet.priors import DihedralPriorModule
+from bouquet.priors import DihedralPriorModule, remap_dims
 from bouquet.topology import (
     DihedralInfo,
     bonds_broken,
     dihedral_angles,
     dihedral_periods,
     geometry_bond_set,
-    heavy_atom_indices,
     partition_core_dihedrals,
 )
 
@@ -135,6 +134,9 @@ class OptimizationState:
     observed_atoms: list[Atoms] = field(default_factory=list)
     device: torch.device = field(default_factory=_get_device)
     init_steps: int = 0
+    # Energy evaluations an earlier stage of the same run already spent (Stage 1 of
+    # --core-first); every reported call count (n_calls) includes them.
+    call_offset: int = 0
     # 0-based BO step of the last best-so-far improvement; None until the BO loop
     # improves on the initial observations (including when it runs no steps).
     best_step: int | None = None
@@ -225,6 +227,11 @@ class OptimizationState:
     def observed_gradients(self) -> torch.Tensor | None:
         """Observed dE/dtheta (n_observations, n_dihedrals), or None if unrecorded."""
         return None if self._grads_buf is None else self._grads_buf[: self._n]
+
+    @property
+    def n_calls(self) -> int:
+        """Cumulative energy evaluations of the run, earlier stages included."""
+        return self.call_offset + self._n
 
     @property
     def use_gradients(self) -> bool:
@@ -346,6 +353,7 @@ def _setup_initial_state(
     relax: bool,
     out_dir: Path | None,
     opts: RunOptions | None = None,
+    e0: float | None = None,
 ) -> OptimizationState:
     """Perform initial relaxation, evaluate starting point, and set up logging.
 
@@ -359,6 +367,9 @@ def _setup_initial_state(
         opts: The run's settings (default ``RunOptions()``). With
             ``opts.use_gradients`` the start also records dE/dtheta, so it
             contributes a gradient observation like every other point.
+        e0: Reference energy (eV) of an earlier stage this run continues (Stage 2
+            of ``--core-first``). Every E-E0 is then measured from it rather than
+            from ``atoms``, and ``relaxed.xyz`` keeps the earlier stage's start.
 
     Returns:
         OptimizationState with initial values
@@ -368,7 +379,7 @@ def _setup_initial_state(
     if relax:
         logger.info("Initial relaxation")
         _, init_atoms = relax_structure(atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS)
-        if out_dir is not None:
+        if out_dir is not None and e0 is None:
             save_structure(out_dir, init_atoms, "relaxed.xyz")
     else:
         init_atoms = atoms
@@ -389,6 +400,9 @@ def _setup_initial_state(
         )
         start_gradient = np.full(len(start_coords), np.nan, dtype=float)
     logger.info(f"Computed initial energy: {start_energy}")
+    start_eval = start_energy
+    if e0 is not None:
+        start_energy = e0
 
     # Set up logging if an output directory (or an explicit structure-log path,
     # used by the kernel benchmarks to collect every trial's trail) is provided.
@@ -396,7 +410,7 @@ def _setup_initial_state(
     if out_dir is not None or opts.structure_log_path is not None:
         log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
         add_entry = create_structure_logger(log_path, ens_path, start_energy)
-        add_entry(start_coords, start_atoms, start_energy)
+        add_entry(start_coords, start_atoms, start_eval)
 
     device = _get_device()
     symmetry_orders = tuple(d.symmetry_order for d in dihedrals)
@@ -406,7 +420,9 @@ def _setup_initial_state(
         start_energy=start_energy,
         init_steps=0,
         initial_coords=torch.tensor(np.asarray([start_coords]), dtype=torch.float64, device=device),
-        initial_energies=torch.tensor([0.0], dtype=torch.float64, device=device),
+        initial_energies=torch.tensor(
+            [start_eval - start_energy], dtype=torch.float64, device=device
+        ),
         # Start-point gradient (real dE/dtheta when use_gradients, else NaN),
         # index-aligned with the energy/coord tensors.
         initial_gradients=torch.tensor(
@@ -747,7 +763,7 @@ def _log_improvement_geometry(
     if state.opts.geom_log_path is None:
         return
     if n_calls is None:
-        n_calls = len(state.observed_energies)
+        n_calls = state.n_calls
     if e_e0_eV is None:
         e_e0_eV = state.best_energy
     comment = f"n_calls={n_calls} e_e0_eV={e_e0_eV:.6f} kind={kind}"
@@ -796,7 +812,7 @@ def _run_optimization_loop(
             state,
             state.observed_atoms[best_idx],
             "init_best",
-            n_calls=best_idx + 1,
+            n_calls=state.call_offset + best_idx + 1,
             e_e0_eV=state.observed_energies[best_idx].item(),
         )
 
@@ -921,7 +937,7 @@ def _run_optimization_loop(
                 state,
                 cur_atoms,
                 "improvement",
-                n_calls=len(state.observed_energies) + 1,
+                n_calls=state.n_calls + 1,
                 e_e0_eV=rel_energy,
             )
 
@@ -937,7 +953,7 @@ def _run_optimization_loop(
                 step,
                 rel_energy,
                 state.best_energy,
-                len(state.observed_energies),
+                state.n_calls,
                 time.perf_counter() - loop_start,
                 cert_out,
             )
@@ -972,6 +988,10 @@ def _write_run_result(
     in eV; ``e_e0_*`` are relative to the relaxed start structure. ``state`` is None
     on the zero-rotor path, which has no search to report and passes its
     ``start_energy`` explicitly; otherwise it comes from ``state``.
+
+    With ``--core-first``, ``start_energy_eV``/``e_e0_*`` stay relative to the
+    relaxed input and ``n_calls`` counts both stages, while ``init_steps`` and the
+    step milestones are Stage 2's BO steps (``core_first`` describes Stage 1).
     """
     if out_dir is None:
         return
@@ -992,7 +1012,6 @@ def _write_run_result(
         else {"best_step": None, "low_step": None, "good_step": None}
     )
     e_e0_constrained = state.e_e0_constrained if searched else None
-    stage1_calls = int(core_first_meta["stage1_calls"]) if core_first_meta is not None else 0
     result = {
         "schema": RUN_RESULT_SCHEMA,
         "n_dihedrals": n_dihedrals,
@@ -1001,7 +1020,7 @@ def _write_run_result(
         "e_e0_final_eV": float(e_e0_final),
         "e_e0_constrained_eV": None if e_e0_constrained is None else float(e_e0_constrained),
         "ensemble_size": len(ensemble) if ensemble is not None else None,
-        "n_calls": (len(state.observed_energies) if searched else 1) + stage1_calls,
+        "n_calls": state.n_calls if searched else 1,
         "init_steps": state.init_steps if searched else 0,
         **milestones,
         "moves": {
@@ -1298,23 +1317,52 @@ def _rotamer_polish(
     return best_atoms, best_e_e0
 
 
+# --core-first: wrapped-RMS torsion separation (deg) for deduplicating planned
+# initial guesses once sliced onto the core subset, and the seed offset that gives
+# Stage 2 its own deterministic Sobol/move stream (cf. the +99991-style offsets).
+_CORE_INIT_SEP_DEG = 10.0
+_CORE_STAGE2_SEED_OFFSET = 100003
+
+
 def _harvest_distinct_atoms(
-    state: OptimizationState,
-    mol: Chem.Mol,
-    max_k: int,
-    rmsd_thresh: float = DEFAULT_CORE_SEED_RMSD,
+    state: OptimizationState, dihedrals: list[DihedralInfo], max_k: int
 ) -> list[Atoms]:
-    """Select up to ``max_k`` heavy-atom-distinct low-energy geometries from ``state``,
-    lowest energy first (so index 0 is always the valid incumbent)."""
+    """Select up to ``max_k`` low-energy geometries from ``state`` that are distinct
+    in its searched ``dihedrals``, lowest energy first (so index 0 is always the
+    valid incumbent).
+
+    Distinctness is measured on the observed torsions, not on Cartesian RMSD: in
+    Stage 1 those are the constrained core torsions, so geometries differing only
+    in their free peripheral rotors (a swung hexyl or phenyl) are one fold.
+    """
     valid = state.valid_indices().detach().cpu().numpy()
-    if valid.size == 0:
+    if valid.size == 0:  # every evaluation failed: the start is all there is
         return [state.start_atoms.copy()]
     energies = state.observed_energies.detach().cpu().numpy()
     order = valid[np.argsort(energies[valid])]
-    heavy_idx = heavy_atom_indices(mol)
-    positions = [state.observed_atoms[int(i)].get_positions()[heavy_idx] for i in order]
-    keep = greedy_distinct(positions, rmsd_thresh, kabsch_rmsd, max_keep=max_k)
-    return [state.observed_atoms[int(order[k])].copy() for k in keep]
+    periods = dihedral_periods(dihedrals)
+    coords = state.observed_coords.detach().cpu().numpy()[order]
+    keep = greedy_distinct(
+        coords,
+        DEFAULT_CORE_SEED_SEP_DEG,
+        lambda a, b: periodic_torsion_rms_deg(a, b, periods),
+        max_keep=max_k,
+    )
+    return [state.observed_atoms[order[k]].copy() for k in keep]
+
+
+@dataclass(slots=True)
+class _CoreFirstPlan:
+    """Stage 1 of ``--core-first``'s output: Stage 2's inputs plus run metadata."""
+
+    atoms: Atoms  # Stage 2 start: the Stage 1 incumbent
+    initial_conformers: list[Atoms] | None  # the other distinct Stage 1 folds
+    init_steps: int
+    n_steps: int
+    seeds: list[Atoms]  # every harvested fold (incumbent first)
+    e0: float  # Stage 1's reference: the relaxed input structure's energy (eV)
+    calls: int  # energy evaluations Stage 1 spent
+    meta: dict
 
 
 def _run_core_stage1(
@@ -1324,6 +1372,7 @@ def _run_core_stage1(
     calc: Calculator,
     relax_calc: Calculator,
     init_steps: int,
+    out_dir: Path | None,
     *,
     relax: bool,
     seed: int,
@@ -1333,10 +1382,10 @@ def _run_core_stage1(
     category_assignments: dict | None,
     mol: Chem.Mol | None,
     opts: RunOptions,
-) -> tuple[list[Atoms], dict] | None:
+) -> _CoreFirstPlan | None:
     """Stage 1 of ``--core-first``: optimize internal ('core') dihedrals only,
-    leaving peripheral rotors unconstrained during relaxation, then return the
-    top distinct low-energy folds to seed Stage 2's full-dihedral search.
+    leaving peripheral rotors unconstrained during relaxation, then plan Stage 2's
+    full-dihedral search seeded from the top distinct low-energy folds.
 
     Returns ``None`` (clean fallback to standard single-stage BO) when ``mol``
     is unavailable, no non-trivial core/peripheral split exists, or the budget
@@ -1344,8 +1393,6 @@ def _run_core_stage1(
     """
     if mol is None:
         logger.info("Core-first requested without an RDKit mol; falling back to standard BO.")
-        return None
-    if len(dihedrals) < 2 or n_steps < 2:
         return None
 
     core_idx, ext_idx = partition_core_dihedrals(
@@ -1364,35 +1411,22 @@ def _run_core_stage1(
     # Slice and deduplicate any planned initial dihedrals onto the core subset so
     # Stage 1 does not waste evaluations on conformers differing only in side chains.
     s1_initial_dihedrals = None
+    init_count = len(initial_conformers) if initial_conformers is not None else init_steps
     if initial_conformers is None and initial_dihedrals is not None and len(initial_dihedrals) > 0:
         sliced = np.asarray(initial_dihedrals, dtype=float)[:, core_idx] % core_periods
         keep = greedy_distinct(
-            list(sliced),
-            10.0,
+            sliced,
+            _CORE_INIT_SEP_DEG,
             lambda a, b: periodic_torsion_rms_deg(a, b, core_periods),
         )
         s1_initial_dihedrals = sliced[keep]
-
-    if initial_conformers is not None:
-        init_count = len(initial_conformers)
-    elif s1_initial_dihedrals is not None:
         init_count = len(s1_initial_dihedrals)
-    else:
-        init_count = init_steps
 
     s1_steps = opts.resolve_core_stage1_steps(n_steps, len(core_dihedrals), init_count)
     if s1_steps <= 0:
         return None
 
-    core_cats = (
-        {
-            new_i: category_assignments[old_i]
-            for new_i, old_i in enumerate(core_idx)
-            if old_i in category_assignments
-        }
-        if category_assignments is not None
-        else None
-    )
+    core_cats = remap_dims(category_assignments, core_idx)
     core_prior = prior_module.subset(core_idx) if prior_module is not None else None
     # Stage 1 runs silently with respect to Stage 2's file/trail outputs (different
     # dihedral dimension) and never recurses into core_first.
@@ -1422,6 +1456,10 @@ def _run_core_stage1(
         mol=mol,
         opts=s1_opts,
     )
+    # Stage 1 writes no logs (out_dir=None above), but its relaxed start is the
+    # run's reference structure, which Stage 2 measures E-E0 from.
+    if relax and out_dir is not None:
+        save_structure(out_dir, s1_state.start_atoms, "relaxed.xyz")
     _evaluate_initial_guesses(
         s1_state,
         core_dihedrals,
@@ -1438,9 +1476,9 @@ def _run_core_stage1(
     )
     _log_guard_summary(s1_state)
 
-    seeds = _harvest_distinct_atoms(s1_state, mol, max_k=opts.core_seeds)
+    seeds = _harvest_distinct_atoms(s1_state, core_dihedrals, max_k=opts.core_seeds)
     s1_best_abs = s1_state.start_energy + s1_state.best_energy
-    s1_calls = int(len(s1_state.observed_energies))
+    s1_calls = len(s1_state.observed_energies)
     logger.info(
         f"Core-first Stage 1 done ({s1_calls} eval(s), best E={s1_best_abs:.6f} eV, "
         f"E-E0={s1_state.best_energy:.6f} eV); harvested {len(seeds)} distinct seed(s) "
@@ -1456,7 +1494,25 @@ def _run_core_stage1(
         "stage1_start_energy_eV": float(s1_state.start_energy),
         "stage1_best_energy_eV": float(s1_best_abs),
     }
-    return seeds, meta
+
+    # Stage 2 budget: the extra folds are evaluated as initial conformers and paid
+    # for out of the remaining BO steps; with no extra fold, a few random guesses.
+    rem_steps = n_steps - s1_steps  # >= 1: resolve_core_stage1_steps leaves one
+    extra_seeds = seeds[1:]
+    if extra_seeds:
+        s2_init = len(extra_seeds)
+    else:
+        s2_init = min(3, max(1, rem_steps // 4)) if rem_steps >= 2 else 0
+    return _CoreFirstPlan(
+        atoms=seeds[0],
+        initial_conformers=extra_seeds or None,
+        init_steps=s2_init,
+        n_steps=max(1, rem_steps - s2_init),
+        seeds=seeds,
+        e0=s1_state.start_energy,
+        calls=s1_calls,
+        meta=meta,
+    )
 
 
 def run_optimization(
@@ -1545,14 +1601,17 @@ def run_optimization(
     # expand to all dihedrals seeded from the top distinct Stage 1 folds.
     core_first_meta: dict | None = None
     run_seed = seed
+    e0: float | None = None
+    call_offset = 0
     if opts.core_first:
-        stage1 = _run_core_stage1(
+        plan = _run_core_stage1(
             atoms,
             dihedrals,
             n_steps,
             calc,
             relax_calc,
             init_steps,
+            out_dir,
             relax=relax,
             seed=seed,
             initial_conformers=initial_conformers,
@@ -1562,26 +1621,15 @@ def run_optimization(
             mol=mol,
             opts=opts,
         )
-        if stage1 is not None:
-            s1_seeds, core_first_meta = stage1
-            atoms = s1_seeds[0]
-            extra_seeds = s1_seeds[1:]
-            rem_steps = max(1, n_steps - core_first_meta["stage1_steps"])
-            if extra_seeds:
-                initial_conformers = extra_seeds
-                initial_dihedrals = None
-                init_steps = len(extra_seeds)
-                n_steps = max(1, rem_steps - len(extra_seeds))
-            else:
-                initial_conformers = None
-                initial_dihedrals = None
-                init_steps = min(3, max(1, rem_steps // 4)) if rem_steps >= 2 else 0
-                n_steps = max(1, rem_steps - init_steps)
+        if plan is not None:
+            atoms, initial_conformers = plan.atoms, plan.initial_conformers
+            init_steps, n_steps = plan.init_steps, plan.n_steps
+            initial_dihedrals = None
+            core_first_meta = plan.meta
+            e0, call_offset = plan.e0, plan.calls
             if return_ensemble:
-                ensemble_seed_geometries = list(ensemble_seed_geometries or []) + list(s1_seeds)
-            # Distinct deterministic RNG stream so Stage 2 Sobol/move draws
-            # don't mirror Stage 1's sequence.
-            run_seed = seed + 100003
+                ensemble_seed_geometries = [*(ensemble_seed_geometries or []), *plan.seeds]
+            run_seed = seed + _CORE_STAGE2_SEED_OFFSET
             logger.info(
                 f"Core-first Stage 2: expanding to all {len(dihedrals)} dihedrals "
                 f"({init_steps} seed eval(s) + {n_steps} BO step(s))."
@@ -1599,6 +1647,8 @@ def run_optimization(
         category_assignments=category_assignments,
         mol=mol,
         opts=opts,
+        e0=e0,
+        call_offset=call_offset,
     )
     _evaluate_initial_guesses(
         state,
@@ -1737,9 +1787,14 @@ def _initialize_run_state(
     category_assignments: dict | None,
     mol: Chem.Mol | None,
     opts: RunOptions,
+    e0: float | None = None,
+    call_offset: int = 0,
 ) -> OptimizationState:
     """Resolve the run's automatic settings, seed the RNGs, evaluate the start
-    structure and attach everything the search loop reads to a new state."""
+    structure and attach everything the search loop reads to a new state.
+
+    ``e0`` and ``call_offset`` continue an earlier stage of the same run (Stage 2
+    of ``--core-first``): its reference energy and the evaluations it spent."""
     n_dihedrals = len(dihedrals)
     # Resolve the "auto"/None search knobs now that the dihedral count is known
     # (the detailed high-d rules live on the RunOptions.resolve_* methods). The
@@ -1792,7 +1847,8 @@ def _initialize_run_state(
     # Relax and evaluate the start, then attach the values resolved from opts. Each
     # collective move's RNG is a fixed offset from the run seed: reproducible, and
     # independent of the torch/numpy streams, so arms stay paired at a fixed seed.
-    state = _setup_initial_state(atoms, dihedrals, calc, relax_calc, relax, out_dir, opts)
+    state = _setup_initial_state(atoms, dihedrals, calc, relax_calc, relax, out_dir, opts, e0)
+    state.call_offset = call_offset
     state.lowmode.prob = lowmode_prob
     if lowmode_prob > 0:
         state.lowmode.rng = np.random.default_rng(seed + 99991)

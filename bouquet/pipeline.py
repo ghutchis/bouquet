@@ -98,6 +98,7 @@ def prepare(config: Configuration) -> PreparedRun:
     from rdkit import Chem
 
     from bouquet.structure import (
+        FILE_BOND_TABLE_FORMATS,
         align_conformers_to_mol,
         apply_charge_spin,
         default_multiplicity,
@@ -139,7 +140,11 @@ def prepare(config: Configuration) -> PreparedRun:
         # this will just read the geometry from the file (single candidate)
         init_atoms, mol = get_initial_structure_from_file(str(config.input_file))
         candidates = [init_atoms]
-        extra = extra_perceived_bonds(init_atoms, mol)
+        # Only a bond table read from the file is independent of the coordinates;
+        # where RDKit perceives bonds from them (.xyz, .pdb), an overlap is
+        # already in the bond table and this comparison cannot see it.
+        has_bond_table = config.input_file.suffix.lower() in FILE_BOND_TABLE_FORMATS
+        extra = extra_perceived_bonds(init_atoms, mol) if has_bond_table else []
         if extra:
             n_severe = len(extra_perceived_bonds(init_atoms, mol, tol=BOND_FORMATION_TOL))
             syms = init_atoms.get_chemical_symbols()

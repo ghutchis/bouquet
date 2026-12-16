@@ -15,7 +15,7 @@ import math
 from collections.abc import Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import torch
 import torch.nn as nn
@@ -147,6 +147,17 @@ class BivariateVonMisesMixture(nn.Module):
 # ============================================================================
 
 
+T = TypeVar("T")
+
+
+def remap_dims(mapping: dict[int, T] | None, indices: Sequence[int]) -> dict[int, T] | None:
+    """Restrict a ``{dihedral_index: value}`` map to ``indices``, renumbered
+    ``0..len(indices)-1`` in ``indices`` order (``None`` passes through)."""
+    if mapping is None:
+        return None
+    return {new: mapping[old] for new, old in enumerate(indices) if old in mapping}
+
+
 class DihedralPriorModule(nn.Module):
     """
     Combined prior module for PiBO optimization.
@@ -263,12 +274,8 @@ class DihedralPriorModule(nn.Module):
         their angular offsets). Used by Stage 1 of ``--core-first`` so PiBO
         priors match the reduced core dihedral space.
         """
-        old_to_new = {int(old): new for new, old in enumerate(indices)}
-        uni = {
-            new: self.univariate_assignments[int(old)]
-            for new, old in enumerate(indices)
-            if int(old) in self.univariate_assignments
-        }
+        old_to_new = {old: new for new, old in enumerate(indices)}
+        uni = remap_dims(self.univariate_assignments, indices)
         biv = {
             (old_to_new[d1], old_to_new[d2]): BivariateAssignment(
                 ptype, *self.bivariate_offsets[(d1, d2)]

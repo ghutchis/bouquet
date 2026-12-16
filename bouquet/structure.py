@@ -376,6 +376,12 @@ def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple
 
 # RDKit reader per extension, and whether to retry sanitizing after a failed
 # sanitized read (MOL/SDF only; MOL2/PDB keep the unsanitized molecule).
+# Formats whose bond table is read from the file. For .xyz the bonds are perceived
+# from the coordinates (rdDetermineBonds), and RDKit's PDB reader adds proximity
+# bonds even when CONECT records are present, so in those formats an atomic overlap
+# is baked into the bond table rather than detectable against it.
+FILE_BOND_TABLE_FORMATS = frozenset({".mol", ".sdf", ".mdl", ".mol2"})
+
 _MOL_READERS = {
     ".mol": (Chem.MolFromMolFile, True),
     ".sdf": (Chem.MolFromMolFile, True),
@@ -406,6 +412,28 @@ def stamp_neutral(conformers: list[Atoms]) -> None:
         atoms.set_initial_charges([0] * len(atoms))
 
 
+def _shortest_contact_hint(mol: Chem.Mol) -> str:
+    """Name the shortest interatomic contact relative to its summed covalent radii:
+    bonds perceived from coordinates fail most often on an unrelaxed input whose
+    atoms overlap (real bonds sit near 1x; a severe overlap far below it)."""
+    from ase.data import covalent_radii
+
+    pos = mol.GetConformer().GetPositions()
+    z = np.array([a.GetAtomicNum() for a in mol.GetAtoms()])
+    if len(z) < 2:
+        return ""
+    dist = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=-1)
+    ratio = dist / (covalent_radii[z][:, None] + covalent_radii[z][None, :])
+    np.fill_diagonal(ratio, np.inf)
+    i, j = np.unravel_index(np.argmin(ratio), ratio.shape)
+    sym = [a.GetSymbol() for a in mol.GetAtoms()]
+    return (
+        f"Shortest contact: {sym[i]}{i}-{sym[j]}{j} at {dist[i, j]:.2f} A "
+        f"({ratio[i, j]:.2f}x the summed covalent radii). If atoms overlap, "
+        "pre-relax the input with a force field (e.g. RDKit MMFF94) first."
+    )
+
+
 def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
     """Generate an initial molecular structure from a file.
 
@@ -434,7 +462,13 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
             rdDetermineBonds.DetermineBonds(mol)
         except Exception as e:
             logger.warning(f"Bond determination failed: {e}. Trying with charge=0")
-            rdDetermineBonds.DetermineBonds(mol, charge=0)
+            try:
+                rdDetermineBonds.DetermineBonds(mol, charge=0)
+            except Exception as exc:
+                raise ValueError(
+                    f"Could not perceive bonds in {filepath}: {str(exc).rstrip('.')}. "
+                    f"{_shortest_contact_hint(mol)}"
+                ) from exc
 
     elif ext in _MOL_READERS:
         reader, resanitize = _MOL_READERS[ext]

@@ -126,15 +126,17 @@ DEFAULT_GC_WARMUP = 5
 # hexyl = 6, tBu = 4, OMe = 2, OH/NH2 = 1, Ser -CH2OH = 2) while leaving them
 # UNCONSTRAINED during relaxation so side chains adapt to the fold. Stage 2
 # expands to all dihedrals, seeded from up to DEFAULT_CORE_SEEDS distinct
-# low-energy conformers harvested from Stage 1 (heavy-atom RMSD >=
-# DEFAULT_CORE_SEED_RMSD). Stage 1's BO step budget is bounded by both
+# low-energy Stage 1 folds: distinct means a symmetry-wrapped RMS core-torsion
+# separation >= DEFAULT_CORE_SEED_SEP_DEG (one 120-degree rotamer flip clears it
+# for up to ~36 core rotors), so side-chain motion alone never counts as a new
+# fold. Stage 1's BO step budget is bounded by both
 # DEFAULT_CORE_FRACTION of the total BO steps and auto_total_budget(d_core) so
 # a small core never starves Stage 2.
 DEFAULT_CORE_FIRST = False
 DEFAULT_CORE_MIN_HEAVY = 7
 DEFAULT_CORE_FRACTION = 0.5
 DEFAULT_CORE_SEEDS = 4
-DEFAULT_CORE_SEED_RMSD = 0.5
+DEFAULT_CORE_SEED_SEP_DEG = 20.0
 
 # Post-BO ring-exocyclic grafting: on flexible-ring molecules,
 # graft BO's top distinct exocyclic torsion states onto alternate ring puckers
@@ -661,8 +663,9 @@ class RunOptions:
         """
         if n_steps < 2 or n_core < 1:
             return 0
-        frac_cap = max(1, int(round(n_steps * self.core_fraction)))
-        core_cap = max(1, auto_total_budget(n_core) - max(0, int(init_count)))
+        frac_cap = max(1, round(n_steps * self.core_fraction))
+        # Same budget-minus-init rule as Configuration.compute_auto_steps.
+        core_cap = max(1, auto_total_budget(n_core) - init_count)
         return min(frac_cap, core_cap, n_steps - 1)
 
 

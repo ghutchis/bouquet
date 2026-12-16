@@ -249,13 +249,12 @@ def extra_perceived_bonds(
     force fields such as GFN-FF bake those overlaps into their bond topology, and
     the final-relaxation connectivity guard may revert once the clashes relieve.
     """
-    extra = geometry_bond_set(atoms, tol) - mol_bond_set(mol)
-    if not extra:
-        return []
     pos = atoms.get_positions()
-    out = [(i, j, float(np.linalg.norm(pos[i] - pos[j]))) for i, j in extra]
-    out.sort(key=lambda item: item[2])
-    return out
+    extra = geometry_bond_set(atoms, tol) - mol_bond_set(mol)
+    return sorted(
+        ((i, j, float(np.linalg.norm(pos[i] - pos[j]))) for i, j in extra),
+        key=lambda item: item[2],
+    )
 
 
 def get_dihedral_info(
@@ -522,17 +521,13 @@ def dihedral_heavy_split(
 ) -> int:
     """Count of heavy atoms on the smaller side of ``dihedral``'s rotatable bond.
 
-    Because every rotatable bond is a bridge in the molecular graph, its exact
-    unweighted heavy-atom edge betweenness is ``2 * h_min * (N - h_min) /
-    (N * (N - 1))``, which is strictly monotonic in ``h_min``. Large values
-    mark central backbone rotors; small values mark terminal or pendant
-    side-chain rotors (e.g. ``-OH`` = 1, ``-OMe`` = 2, phenyl / hexyl = 6).
+    Large values mark central backbone rotors; small values mark terminal or
+    pendant side-chain rotors (e.g. ``-OH`` = 1, ``-OMe`` = 2, phenyl / hexyl = 6).
     """
     if heavy_atoms is None:
         heavy_atoms = {a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
-    n_heavy = len(heavy_atoms)
-    right = len(dihedral.group & heavy_atoms)
-    return min(right, n_heavy - right)
+    moving = len(dihedral.group & heavy_atoms)
+    return min(moving, len(heavy_atoms) - moving)
 
 
 def partition_core_dihedrals(
@@ -548,13 +543,9 @@ def partition_core_dihedrals(
     Original dihedral order is preserved in both returned index lists.
     """
     heavy_atoms = {a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
-    core_idx: list[int] = []
-    ext_idx: list[int] = []
-    for i, di in enumerate(dihedrals):
-        if dihedral_heavy_split(mol, di, heavy_atoms) >= min_heavy_split:
-            core_idx.append(i)
-        else:
-            ext_idx.append(i)
+    is_core = [dihedral_heavy_split(mol, di, heavy_atoms) >= min_heavy_split for di in dihedrals]
+    core_idx = [i for i, core in enumerate(is_core) if core]
+    ext_idx = [i for i, core in enumerate(is_core) if not core]
     return core_idx, ext_idx
 
 

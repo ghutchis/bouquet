@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -20,8 +22,8 @@ from bouquet.config import (
     auto_total_budget,
 )
 from bouquet.priors import create_prior_module
-from bouquet.solver import run_optimization
-from bouquet.structure import get_initial_structure
+from bouquet.solver import OptimizationState, _harvest_distinct_atoms, run_optimization
+from bouquet.structure import get_initial_structure, get_initial_structure_from_file
 from bouquet.topology import (
     detect_dihedrals,
     dihedral_heavy_split,
@@ -198,6 +200,8 @@ def test_core_first_end_to_end_with_gradients_priors_and_result_json(tmp_path):
             ring_grafts=0,
             acq_num_restarts=4,
             acq_raw_samples=4,
+            cert_log_path=tmp_path / "cert.csv",
+            geom_log_path=tmp_path / "trail.xyz",
         ),
     )
     assert len(final_atoms) == len(atoms)
@@ -211,6 +215,50 @@ def test_core_first_end_to_end_with_gradients_priors_and_result_json(tmp_path):
     assert res["n_dihedrals"] == 15
     assert res["n_calls"] > cf["stage1_calls"]
     assert res["final_energy_eV"] == pytest.approx(res["start_energy_eV"] + res["e_e0_final_eV"])
+
+    # E0 stays the relaxed INPUT's energy across both stages (not Stage 1's best),
+    # and relaxed.xyz is that input, written once by Stage 1.
+    assert res["start_energy_eV"] == pytest.approx(cf["stage1_start_energy_eV"])
+    assert (tmp_path / "relaxed.xyz").exists()
+    # Every call count (certificate CSV, geometry trail, result.json) includes
+    # Stage 1's evaluations.
+    with (tmp_path / "cert.csv").open() as fp:
+        cert_calls = [int(row["n_calls"]) for row in csv.DictReader(fp)]
+    assert cert_calls and min(cert_calls) > cf["stage1_calls"]
+    assert max(cert_calls) == res["n_calls"]
+    trail_calls = [
+        int(line.split("n_calls=")[1].split()[0])
+        for line in (tmp_path / "trail.xyz").read_text().splitlines()
+        if "n_calls=" in line
+    ]
+    assert trail_calls and min(trail_calls) > cf["stage1_calls"]
+
+
+def test_harvest_distinct_atoms_dedups_on_searched_torsions():
+    # Four observations over two (period-360) torsions in two wells: {0, 1} near
+    # (0, 0) and {2, 3} near (120, 0). Only the torsions decide whether two
+    # observations are the same fold; Cartesian positions are never compared.
+    atoms, _ = get_initial_structure("CCCC", seed=1)
+    dihs = [SimpleNamespace(period_deg=360.0), SimpleNamespace(period_deg=360.0)]
+    coords = [[0.0, 0.0], [5.0, 5.0], [120.0, 0.0], [121.0, 2.0]]
+    energies = [0.0, -0.1, -0.05, -0.2]
+    state = OptimizationState(
+        start_atoms=atoms,
+        start_coords=np.zeros(2),
+        start_energy=0.0,
+        initial_coords=torch.tensor(coords, dtype=torch.float64),
+        initial_energies=torch.tensor(energies, dtype=torch.float64),
+        device=torch.device("cpu"),
+    )
+    for k in range(4):
+        tagged = atoms.copy()
+        tagged.info["k"] = k
+        state.observed_atoms.append(tagged)
+
+    seeds = _harvest_distinct_atoms(state, dihs, max_k=4)
+    # Lowest energy per well, best first: 3 (-0.2, well B) then 1 (-0.1, well A).
+    assert [a.info["k"] for a in seeds] == [3, 1]
+    assert [a.info["k"] for a in _harvest_distinct_atoms(state, dihs, max_k=1)] == [3]
 
 
 def test_core_first_fallback_when_no_split_or_no_mol(tmp_path):
@@ -254,6 +302,24 @@ def test_core_first_fallback_when_no_split_or_no_mol(tmp_path):
     )
     res_nomol = json.loads((out_nomol / "result.json").read_text())
     assert "core_first" not in res_nomol
+
+
+def test_xyz_bond_perception_failure_names_the_overlap(tmp_path):
+    # An .xyz input's bonds come from its coordinates, so an overlap cannot be
+    # flagged against the bond table; when perception fails, the error says why.
+    atoms, _ = get_initial_structure("CCCC", seed=1)
+    pos = atoms.get_positions()
+    pos[3] = pos[0] + [0.9, 0.0, 0.0]
+    xyz = tmp_path / "clashed.xyz"
+    xyz.write_text(
+        f"{len(atoms)}\n\n"
+        + "".join(
+            f"{s} {x:.6f} {y:.6f} {z:.6f}\n"
+            for s, (x, y, z) in zip(atoms.get_chemical_symbols(), pos, strict=True)
+        )
+    )
+    with pytest.raises(ValueError, match=r"Shortest contact: C0-C3 at 0\.90 A"):
+        get_initial_structure_from_file(str(xyz))
 
 
 def test_extra_perceived_bonds_and_pipeline_warning(tmp_path, caplog, monkeypatch):
