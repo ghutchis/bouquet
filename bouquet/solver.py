@@ -62,6 +62,7 @@ from bouquet.priors import DihedralPriorModule, remap_dims
 from bouquet.topology import (
     DihedralInfo,
     bonds_broken,
+    bonds_formed,
     dihedral_angles,
     dihedral_periods,
     geometry_bond_set,
@@ -345,6 +346,28 @@ class OptimizationState:
         self.observed_atoms.append(atoms.copy())
 
 
+@dataclass(frozen=True, slots=True)
+class _StageContinuation:
+    """What a later stage of one run (Stage 2 of ``--core-first``) inherits from
+    the stage before it, so the run keeps one reference structure and one record."""
+
+    e0: float  # the run's reference energy: the relaxed input structure (eV)
+    calls: int  # energy evaluations the earlier stage already spent
+    start_energy: float  # absolute energy (eV) of the start geometry handed over
+    reference_bonds: set  # the run's connectivity reference (from the relaxed input)
+
+    def admits(self, atoms: Atoms, energy: float) -> bool:
+        """Whether a re-relaxed start may replace the handed-over one: the
+        relaxation succeeded, kept the reference connectivity and did not raise
+        the energy."""
+        return (
+            not is_failed(energy)
+            and energy <= self.start_energy
+            and not bonds_formed(atoms, self.reference_bonds)
+            and not bonds_broken(atoms, self.reference_bonds)
+        )
+
+
 def _setup_initial_state(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],
@@ -353,7 +376,8 @@ def _setup_initial_state(
     relax: bool,
     out_dir: Path | None,
     opts: RunOptions | None = None,
-    e0: float | None = None,
+    continuation: _StageContinuation | None = None,
+    log_coords: Callable[[np.ndarray, Atoms], np.ndarray] | None = None,
 ) -> OptimizationState:
     """Perform initial relaxation, evaluate starting point, and set up logging.
 
@@ -367,9 +391,15 @@ def _setup_initial_state(
         opts: The run's settings (default ``RunOptions()``). With
             ``opts.use_gradients`` the start also records dE/dtheta, so it
             contributes a gradient observation like every other point.
-        e0: Reference energy (eV) of an earlier stage this run continues (Stage 2
-            of ``--core-first``). Every E-E0 is then measured from it rather than
-            from ``atoms``, and ``relaxed.xyz`` keeps the earlier stage's start.
+        continuation: The earlier stage this run continues (Stage 2 of
+            ``--core-first``). Every E-E0 is then measured from its ``e0`` rather
+            than from ``atoms``, ``relaxed.xyz`` keeps the earlier stage's start,
+            and the start relaxation is kept only if ``continuation.admits`` it.
+            The structure log is appended to rather than started afresh.
+        log_coords: Maps a searched point ``(coords, atoms)`` to the coordinates
+            written to the structure log. Stage 1 of ``--core-first`` searches a
+            subset of the dihedrals but logs all of them, so its rows line up with
+            Stage 2's; ``None`` logs the searched coordinates.
 
     Returns:
         OptimizationState with initial values
@@ -378,9 +408,18 @@ def _setup_initial_state(
     use_gradients = opts.use_gradients
     if relax:
         logger.info("Initial relaxation")
-        _, init_atoms = relax_structure(atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS)
-        if out_dir is not None and e0 is None:
-            save_structure(out_dir, init_atoms, "relaxed.xyz")
+        relaxed_energy, init_atoms = relax_structure(
+            atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS
+        )
+        if continuation is None:
+            if out_dir is not None:
+                save_structure(out_dir, init_atoms, "relaxed.xyz")
+        elif not continuation.admits(init_atoms, relaxed_energy):
+            # A failed, connectivity-changing or uphill relaxation must not replace
+            # the earlier stage's incumbent (and may have poisoned the calculator).
+            logger.info("Continuation relaxation rejected; keeping the incumbent as is.")
+            reset_calculators(calc, relax_calc)
+            init_atoms = atoms
     else:
         init_atoms = atoms
 
@@ -401,15 +440,23 @@ def _setup_initial_state(
         start_gradient = np.full(len(start_coords), np.nan, dtype=float)
     logger.info(f"Computed initial energy: {start_energy}")
     start_eval = start_energy
-    if e0 is not None:
-        start_energy = e0
+    if continuation is not None:
+        start_energy = continuation.e0
 
     # Set up logging if an output directory (or an explicit structure-log path,
     # used by the kernel benchmarks to collect every trial's trail) is provided.
     add_entry = None
     if out_dir is not None or opts.structure_log_path is not None:
-        log_path, ens_path = initialize_structure_log(out_dir, opts.structure_log_path)
+        log_path, ens_path = initialize_structure_log(
+            out_dir, opts.structure_log_path, append=continuation is not None
+        )
         add_entry = create_structure_logger(log_path, ens_path, start_energy)
+        if log_coords is not None:
+            log_entry = add_entry
+
+            def add_entry(coords, atoms: Atoms, energy: float) -> None:
+                log_entry(log_coords(coords, atoms), atoms, energy)
+
         add_entry(start_coords, start_atoms, start_eval)
 
     device = _get_device()
@@ -1360,8 +1407,7 @@ class _CoreFirstPlan:
     init_steps: int
     n_steps: int
     seeds: list[Atoms]  # every harvested fold (incumbent first)
-    e0: float  # Stage 1's reference: the relaxed input structure's energy (eV)
-    calls: int  # energy evaluations Stage 1 spent
+    continuation: _StageContinuation
     meta: dict
 
 
@@ -1428,14 +1474,19 @@ def _run_core_stage1(
 
     core_cats = remap_dims(category_assignments, core_idx)
     core_prior = prior_module.subset(core_idx) if prior_module is not None else None
-    # Stage 1 runs silently with respect to Stage 2's file/trail outputs (different
-    # dihedral dimension) and never recurses into core_first.
+    # Stage 1 never recurses into core_first.
+    # The category move needs category assignments among the core dihedrals (the
+    # same fallback to the prior's as _initialize_run_state); without any, an
+    # explicit --category-prob would make Stage 1 fail, so it is off there.
+    core_has_cats = bool(
+        core_cats
+        if core_cats is not None
+        else core_prior is not None and core_prior.univariate_assignments
+    )
     s1_opts = replace(
         opts,
         core_first=False,
-        cert_log_path=None,
-        geom_log_path=None,
-        structure_log_path=None,
+        category_prob=opts.category_prob if core_has_cats else 0.0,
     )
 
     logger.info(
@@ -1443,23 +1494,30 @@ def _run_core_stage1(
         f"dihedral(s) ({len(ext_idx)} peripheral rotor(s) unconstrained during relaxation) "
         f"for {s1_steps} BO step(s) (min_heavy_split={opts.core_min_heavy})."
     )
+
+    def full_coords(coords: np.ndarray, atoms: Atoms) -> np.ndarray:
+        """Every dihedral, for the structure log: the searched core angles as set,
+        the peripheral ones (free during relaxation) as measured on ``atoms``."""
+        full = dihedral_angles(atoms, dihedrals)
+        full[core_idx] = coords
+        return full
+
+    # Stage 1 owns the run's start: it writes relaxed.xyz and opens the structure
+    # log, certificate and geometry trail, which Stage 2 then appends to.
     s1_state = _initialize_run_state(
         atoms,
         core_dihedrals,
         calc,
         relax_calc,
-        None,
+        out_dir,
         relax=relax,
         seed=seed,
         prior_module=core_prior,
         category_assignments=core_cats,
         mol=mol,
         opts=s1_opts,
+        log_coords=full_coords,
     )
-    # Stage 1 writes no logs (out_dir=None above), but its relaxed start is the
-    # run's reference structure, which Stage 2 measures E-E0 from.
-    if relax and out_dir is not None:
-        save_structure(out_dir, s1_state.start_atoms, "relaxed.xyz")
     _evaluate_initial_guesses(
         s1_state,
         core_dihedrals,
@@ -1497,8 +1555,9 @@ def _run_core_stage1(
 
     # Stage 2 budget: the extra folds are evaluated as initial conformers and paid
     # for out of the remaining BO steps; with no extra fold, a few random guesses.
+    # At most rem_steps - 1 extra folds, so Stage 2's one BO step stays in budget.
     rem_steps = n_steps - s1_steps  # >= 1: resolve_core_stage1_steps leaves one
-    extra_seeds = seeds[1:]
+    extra_seeds = seeds[1:rem_steps]
     if extra_seeds:
         s2_init = len(extra_seeds)
     else:
@@ -1507,10 +1566,14 @@ def _run_core_stage1(
         atoms=seeds[0],
         initial_conformers=extra_seeds or None,
         init_steps=s2_init,
-        n_steps=max(1, rem_steps - s2_init),
+        n_steps=rem_steps - s2_init,
         seeds=seeds,
-        e0=s1_state.start_energy,
-        calls=s1_calls,
+        continuation=_StageContinuation(
+            e0=s1_state.start_energy,
+            calls=s1_calls,
+            start_energy=s1_best_abs,
+            reference_bonds=geometry_bond_set(s1_state.start_atoms),
+        ),
         meta=meta,
     )
 
@@ -1601,8 +1664,7 @@ def run_optimization(
     # expand to all dihedrals seeded from the top distinct Stage 1 folds.
     core_first_meta: dict | None = None
     run_seed = seed
-    e0: float | None = None
-    call_offset = 0
+    continuation: _StageContinuation | None = None
     if opts.core_first:
         plan = _run_core_stage1(
             atoms,
@@ -1626,7 +1688,7 @@ def run_optimization(
             init_steps, n_steps = plan.init_steps, plan.n_steps
             initial_dihedrals = None
             core_first_meta = plan.meta
-            e0, call_offset = plan.e0, plan.calls
+            continuation = plan.continuation
             if return_ensemble:
                 ensemble_seed_geometries = [*(ensemble_seed_geometries or []), *plan.seeds]
             run_seed = seed + _CORE_STAGE2_SEED_OFFSET
@@ -1647,8 +1709,7 @@ def run_optimization(
         category_assignments=category_assignments,
         mol=mol,
         opts=opts,
-        e0=e0,
-        call_offset=call_offset,
+        continuation=continuation,
     )
     _evaluate_initial_guesses(
         state,
@@ -1787,14 +1848,16 @@ def _initialize_run_state(
     category_assignments: dict | None,
     mol: Chem.Mol | None,
     opts: RunOptions,
-    e0: float | None = None,
-    call_offset: int = 0,
+    continuation: _StageContinuation | None = None,
+    log_coords: Callable[[np.ndarray, Atoms], np.ndarray] | None = None,
 ) -> OptimizationState:
     """Resolve the run's automatic settings, seed the RNGs, evaluate the start
     structure and attach everything the search loop reads to a new state.
 
-    ``e0`` and ``call_offset`` continue an earlier stage of the same run (Stage 2
-    of ``--core-first``): its reference energy and the evaluations it spent."""
+    ``continuation`` continues an earlier stage of the same run (Stage 2 of
+    ``--core-first``): its reference energy and connectivity, the evaluations it
+    spent, and its certificate/geometry-trail/structure-log files, which are
+    appended to. ``log_coords`` is passed to :func:`_setup_initial_state`."""
     n_dihedrals = len(dihedrals)
     # Resolve the "auto"/None search knobs now that the dihedral count is known
     # (the detailed high-d rules live on the RunOptions.resolve_* methods). The
@@ -1847,8 +1910,11 @@ def _initialize_run_state(
     # Relax and evaluate the start, then attach the values resolved from opts. Each
     # collective move's RNG is a fixed offset from the run seed: reproducible, and
     # independent of the torch/numpy streams, so arms stay paired at a fixed seed.
-    state = _setup_initial_state(atoms, dihedrals, calc, relax_calc, relax, out_dir, opts, e0)
-    state.call_offset = call_offset
+    state = _setup_initial_state(
+        atoms, dihedrals, calc, relax_calc, relax, out_dir, opts, continuation, log_coords
+    )
+    if continuation is not None:
+        state.call_offset = continuation.calls
     state.lowmode.prob = lowmode_prob
     if lowmode_prob > 0:
         state.lowmode.rng = np.random.default_rng(seed + 99991)
@@ -1864,12 +1930,17 @@ def _initialize_run_state(
 
     # Species guard: adopt the (relaxed) start structure's covalent bond set as the
     # reference every later evaluation is compared against. The start is computed
-    # inside _setup_initial_state above and defines the molecule's connectivity.
+    # inside _setup_initial_state above and defines the molecule's connectivity; a
+    # continued stage keeps the run's original reference instead of re-deriving it.
     # The bond-formation half runs by default; --retain-bonds adds the breaking half.
     state.check_bond_forms = opts.species_guard
     state.check_bond_breaks = opts.retain_bonds
     if state.check_bond_forms or state.check_bond_breaks:
-        state.required_bonds = geometry_bond_set(state.start_atoms)
+        state.required_bonds = (
+            continuation.reference_bonds
+            if continuation is not None
+            else geometry_bond_set(state.start_atoms)
+        )
 
     # Steric-clash feasibility region for the acquisition optimizer. Needs the
     # RDKit mol for exact topological distances and polar-H perception; callers
@@ -1912,13 +1983,17 @@ def _initialize_run_state(
             )
 
     # Optional per-step stopping-rule certificate log (calibration benchmark).
+    # A continued stage appends to the earlier stage's file, so the record covers
+    # the whole run (rows are ordered by the run-wide n_calls).
     if opts.cert_log_path is not None:
-        state.cert_log = create_certificate_logger(opts.cert_log_path, opts.cert_betas)
+        state.cert_log = create_certificate_logger(
+            opts.cert_log_path, opts.cert_betas, append=continuation is not None
+        )
 
-    # Optional geometry trail (benchmark): start a fresh file; frames are appended
-    # at each best-so-far improvement (and the final relaxed best) for the offline
-    # RMSD-identity / distinct-conformer analysis.
-    if opts.geom_log_path is not None:
+    # Optional geometry trail (benchmark): start a fresh file (or continue the
+    # earlier stage's); frames are appended at each best-so-far improvement (and the
+    # final relaxed best) for the offline RMSD-identity / distinct-conformer analysis.
+    if opts.geom_log_path is not None and continuation is None:
         start_xyz_trail(opts.geom_log_path)
 
     # Add prior settings to state

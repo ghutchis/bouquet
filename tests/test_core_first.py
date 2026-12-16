@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import csv
 import json
+from io import StringIO
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
+from ase.io import read
 from rdkit import Chem
 
 from bouquet.calc_rdkit import RDKitMMFFCalculator
@@ -22,12 +24,19 @@ from bouquet.config import (
     auto_total_budget,
 )
 from bouquet.priors import create_prior_module
-from bouquet.solver import OptimizationState, _harvest_distinct_atoms, run_optimization
+from bouquet.solver import (
+    OptimizationState,
+    _harvest_distinct_atoms,
+    _StageContinuation,
+    run_optimization,
+)
 from bouquet.structure import get_initial_structure, get_initial_structure_from_file
 from bouquet.topology import (
     detect_dihedrals,
+    dihedral_angles,
     dihedral_heavy_split,
     extra_perceived_bonds,
+    geometry_bond_set,
     partition_core_dihedrals,
 )
 from bouquet.torsion_types import assign_categories
@@ -220,18 +229,86 @@ def test_core_first_end_to_end_with_gradients_priors_and_result_json(tmp_path):
     # and relaxed.xyz is that input, written once by Stage 1.
     assert res["start_energy_eV"] == pytest.approx(cf["stage1_start_energy_eV"])
     assert (tmp_path / "relaxed.xyz").exists()
-    # Every call count (certificate CSV, geometry trail, result.json) includes
-    # Stage 1's evaluations.
+    # The certificate CSV and geometry trail cover the whole run: Stage 1's rows
+    # and frames first, then Stage 2's, on one run-wide n_calls axis.
     with (tmp_path / "cert.csv").open() as fp:
         cert_calls = [int(row["n_calls"]) for row in csv.DictReader(fp)]
-    assert cert_calls and min(cert_calls) > cf["stage1_calls"]
-    assert max(cert_calls) == res["n_calls"]
+    assert cert_calls == sorted(cert_calls)
+    assert min(cert_calls) <= cf["stage1_calls"] < max(cert_calls) == res["n_calls"]
     trail_calls = [
         int(line.split("n_calls=")[1].split()[0])
         for line in (tmp_path / "trail.xyz").read_text().splitlines()
         if "n_calls=" in line
     ]
-    assert trail_calls and min(trail_calls) > cf["stage1_calls"]
+    assert min(trail_calls) <= cf["stage1_calls"] < max(trail_calls)
+
+    # The structure log covers both stages with ALL dihedrals in every row (Stage 1
+    # logs its free peripheral rotors as measured), on the run's one E0, and each
+    # row's logged angles replay onto its own logged geometry.
+    with (tmp_path / "structures.csv").open() as fp:
+        rows = list(csv.DictReader(fp))
+    assert len(rows) >= res["n_calls"]
+    periods = np.array([d.period_deg for d in dihs])
+    for row in rows:
+        logged = np.array(json.loads(row["coords"]))
+        assert logged.shape == (len(dihs),)
+        assert float(row["ediff"]) == pytest.approx(float(row["energy"]) - res["start_energy_eV"])
+        measured = dihedral_angles(read(StringIO(row["xyz"]), format="xyz"), dihs)
+        diff = np.abs(logged - measured) % periods
+        assert np.all(np.minimum(diff, periods - diff) < 1.0)
+
+
+def test_core_first_stage2_stays_in_budget_and_category_move_needs_core_cats(tmp_path):
+    # Tiny budget: Stage 1 takes 2 of 4 BO steps, leaving 2 for Stage 2, so at
+    # most one extra fold may be evaluated before Stage 2's single BO step.
+    atoms, mol = get_initial_structure(_ALKYLATED_OLIGOMER, seed=3)
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    calc = RDKitMMFFCalculator(mol)
+    _, ext_idx = partition_core_dihedrals(mol, dihs)
+    run_optimization(
+        atoms,
+        dihs,
+        n_steps=4,
+        calc=calc,
+        relax_calc=calc,
+        init_steps=4,
+        out_dir=tmp_path,
+        relax=True,
+        seed=3,
+        # Categories only on peripheral rotors: Stage 1 has none to tie, so an
+        # explicit category_prob must not make it fail.
+        category_assignments={i: 1 for i in ext_idx},
+        mol=mol,
+        opts=RunOptions(
+            core_first=True,
+            core_seeds=4,
+            category_prob=0.5,
+            clash_constraint=False,
+            rotamer_polish=False,
+            ring_grafts=0,
+            acq_num_restarts=4,
+            acq_raw_samples=4,
+        ),
+    )
+    res = json.loads((tmp_path / "result.json").read_text())
+    cf = res["core_first"]
+    rem_steps = 4 - cf["stage1_steps"]
+    # Stage 2 = its start evaluation + initial folds/guesses + BO steps = 1 + rem.
+    assert res["n_calls"] == cf["stage1_calls"] + 1 + rem_steps
+
+
+def test_stage_continuation_admits_only_valid_downhill_relaxations():
+    atoms, _ = get_initial_structure("CCCC", seed=1)
+    cont = _StageContinuation(
+        e0=-1.0, calls=5, start_energy=-2.0, reference_bonds=geometry_bond_set(atoms)
+    )
+    assert cont.admits(atoms, -2.1)
+    assert cont.admits(atoms, -2.0)
+    assert not cont.admits(atoms, -1.9)  # uphill
+    assert not cont.admits(atoms, 1000.0)  # failed relaxation
+    clashed = atoms.copy()
+    clashed.positions[3] = clashed.positions[0] + [0.9, 0.0, 0.0]
+    assert not cont.admits(clashed, -3.0)  # connectivity changed
 
 
 def test_harvest_distinct_atoms_dedups_on_searched_torsions():

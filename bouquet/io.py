@@ -181,7 +181,9 @@ def atoms_to_xyz_string(atoms: Atoms) -> str:
 STRUCTURE_LOG_FIELDNAMES = ["time", "coords", "xyz", "energy", "ediff"]
 
 
-def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tuple[Path, Path]:
+def initialize_structure_log(
+    out_dir: Path, log_path: Path | None = None, append: bool = False
+) -> tuple[Path, Path]:
     """Initialize the structure logging files.
 
     Creates the CSV log file with headers and returns paths for logging.
@@ -193,6 +195,8 @@ def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tup
             trial's (coords, energy) trail into one place instead of hunting
             through per-run solution directories; the ensemble XYZ stays beside
             it. Parent directories are created.
+        append: Continue existing files (a later stage of the same run) instead
+            of starting them afresh.
 
     Returns:
         Tuple of (log_path, ensemble_path)
@@ -205,6 +209,8 @@ def initialize_structure_log(out_dir: Path, log_path: Path | None = None) -> tup
         log_path = out_dir / "structures.csv"
         ens_path = out_dir / "ensemble.xyz"
 
+    if append:
+        return log_path, ens_path
     with log_path.open("w", newline="") as fp:
         writer = DictWriter(fp, STRUCTURE_LOG_FIELDNAMES)
         writer.writeheader()
@@ -287,7 +293,9 @@ def certificate_lb_column(beta: float) -> str:
     return f"lb_b{beta:g}"
 
 
-def create_certificate_logger(log_path: Path, betas: tuple[float, ...]) -> Callable[..., None]:
+def create_certificate_logger(
+    log_path: Path, betas: tuple[float, ...], append: bool = False
+) -> Callable[..., None]:
     """Create a per-BO-step logger for the stopping-rule certificate.
 
     Writes the header to ``log_path`` (base columns + one ``lb_b<beta>`` column
@@ -300,15 +308,18 @@ def create_certificate_logger(log_path: Path, betas: tuple[float, ...]) -> Calla
         log_path: Path to the certificate CSV (overwritten with a fresh header).
         betas: Confidence multipliers whose lower bounds were logged, in the same
             order ``cert["lb"]`` is produced.
+        append: Continue an existing log with the same columns (a later stage of
+            the same run) instead of starting a fresh one.
 
     Returns:
         Callable that appends one certificate row per step.
     """
     lb_cols = [certificate_lb_column(b) for b in betas]
     fieldnames = CERTIFICATE_BASE_FIELDNAMES + lb_cols + CERTIFICATE_DIAG_FIELDNAMES
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("w", newline="") as fp:
-        DictWriter(fp, fieldnames).writeheader()
+    if not append:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("w", newline="") as fp:
+            DictWriter(fp, fieldnames).writeheader()
 
     def add_cert(
         step: int,
