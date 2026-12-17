@@ -19,8 +19,7 @@ standardizes ``Y``, and :func:`bouquet.surrogate.fit_gradient_gp` applies the
 maximization sign flip and the matching ``1/std`` factor to the gradients.
 
 Inputs span one period per unit, so the periodic ``period_length`` is fixed at
-``1.0``. (The value-only kernel of :func:`bouquet.surrogate.make_covar_module` fixes
-it for symmetric rotors and otherwise centres its period prior there.)
+``1.0``, as in the value-only kernel of :func:`bouquet.surrogate.make_covar_module`.
 """
 
 from __future__ import annotations
@@ -33,8 +32,12 @@ from botorch.models.model import Model
 from botorch.posteriors.gpytorch import GPyTorchPosterior
 from gpytorch.distributions import MultivariateNormal
 
-from bouquet.config import KERNEL_ARMS, check_choice
-from bouquet.periodic_grad_kernel import PeriodicKernelGrad
+from bouquet.config import (
+    DEFAULT_HIERARCHICAL_LENGTHSCALE_STD,
+    KERNEL_ARMS,
+    check_choice,
+)
+from bouquet.periodic_grad_kernel import PeriodicKernelGrad, lengthscale_kwargs
 
 _JITTER = 1e-6
 
@@ -73,6 +76,7 @@ class GradientEnhancedPeriodicGP(Model):
         kernel_arm: str = "product",
         condition: bool = True,
         symmetry_orders: Sequence[int] | None = None,
+        hierarchical_std: float = DEFAULT_HIERARCHICAL_LENGTHSCALE_STD,
     ) -> None:
         super().__init__()
         train_Y = train_Y.reshape(-1, 1)
@@ -107,17 +111,18 @@ class GradientEnhancedPeriodicGP(Model):
             dim=0,
         )
 
-        # Covariance arm: "product" shares one lengthscale across every torsion,
-        # "ard" gives each its own. See surrogate.make_covar_module for what else was tried.
+        # Covariance arm: "product" shares one lengthscale, "ard" gives each
+        # torsion its own, "hierarchical" pools per-torsion log-deviations around
+        # a shared baseline. See surrogate.make_covar_module for details.
         check_choice("kernel_arm", kernel_arm, KERNEL_ARMS)
         self.kernel_arm = kernel_arm
-        use_ard = kernel_arm == "ard"
-        # gpytorch's PeriodicKernel can't take ard_num_dims=None (it sizes the period
-        # from kwargs.get("ard_num_dims", 1)), so the shared case must omit it.
-        ard_kwargs = {"ard_num_dims": d} if use_ard else {}
-        self.kernel = PeriodicKernelGrad(symmetry_orders=symmetry_orders, **ard_kwargs).to(train_X)
-        self.kernel.period_length = torch.full((1, 1), float(period)).to(train_X)
-        self.kernel.lengthscale = torch.full((1, d if use_ard else 1), 1.0).to(train_X)
+        kernel_kwargs = lengthscale_kwargs(kernel_arm, d, hierarchical_std)
+        n_ls = kernel_kwargs.get("ard_num_dims", 1)
+        self.kernel = PeriodicKernelGrad(symmetry_orders=symmetry_orders, **kernel_kwargs).to(
+            train_X
+        )
+        self.kernel.period_length = torch.full((1, n_ls), float(period)).to(train_X)
+        self.kernel.lengthscale = torch.full((1, n_ls), 1.0).to(train_X)
         # The /360 input normalization fixes the period exactly (full turn = 1.0), and
         # the gradient unit-scaling in the solver assumes it, so the period is a
         # structural constant, not a fitted hyperparameter.
@@ -212,6 +217,10 @@ class GradientEnhancedPeriodicGP(Model):
             opt.zero_grad()
             L, resid, alpha = self._factorize()
             nll = 0.5 * (resid * alpha).sum() + torch.log(torch.diagonal(L)).sum()
+            # MAP: add the kernel's registered priors, as ExactMarginalLogLikelihood
+            # does for the value GP (only the hierarchical arm registers one).
+            for _, module, prior, closure, _ in self.kernel.named_priors():
+                nll = nll - prior.log_prob(closure(module)).sum()
             nll.backward()
             opt.step()
         self.condition()

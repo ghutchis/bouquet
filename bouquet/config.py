@@ -32,7 +32,12 @@ TIGHT_MAX_STEPS = 500
 
 # Supported GP covariance arms (declared here so CLI parsing stays lightweight
 # without importing torch/gpytorch/botorch).
-KERNEL_ARMS = ("product", "ard")
+KERNEL_ARMS = ("product", "ard", "hierarchical")
+# Prior std on per-dimension log-lengthscale deviations delta_j in the
+# "hierarchical" (partially-pooled ARD) kernel: l_j = l_0 * exp(delta_j),
+# delta_j ~ Normal(0, sigma^2). At sigma=0.75, +/-2 sigma spans a ~20x range of
+# lengthscales while keeping sparse/early fits pooled near the shared baseline.
+DEFAULT_HIERARCHICAL_LENGTHSCALE_STD = 0.75
 
 # Auto-scaling of the --auto evaluation budget with dihedral count d. Calibrated as
 # n*_95 -- the budget at which 95% of BO-reachable (acyclic/aromatic) molecules reach
@@ -160,15 +165,6 @@ ROTAMER_POLISH_ENSEMBLE_MEMBERS = 5
 
 # Energy clipping for Bayesian optimization
 ENERGY_CLIP_OFFSET = 2.0
-
-# Gaussian process settings.
-# The acquisition/ensemble GPs operate on dihedral inputs normalized by /360
-# (see solver.py), so a full turn is 1.0 and the periodic kernel period is
-# exactly 1.0. (A period of 360 on [0, 1] inputs makes the kernel argument
-# pi*dx/360 tiny for all pairs -> near-degenerate, near-constant covariance,
-# e.g. k(0deg, 180deg) ~= 1.)
-GP_PERIOD_LENGTH_MEAN = 1.0
-GP_PERIOD_LENGTH_STD = 0.1
 
 # Acquisition function optimization. acq24 (24 restarts / 24 raw samples) is the
 # validated default: a paired sweep vs the old 64/64 showed no quality change at
@@ -448,9 +444,8 @@ class RunOptions:
     acq_raw_samples: int = ACQ_RAW_SAMPLES
 
     # GP covariance arm (--kernel; see surrogate.make_covar_module). "product" is the shipped
-    # kernel; "ard" gives each torsion its own lengthscale. ARD was never worse than
-    # product end-to-end but was not significant either (scripts/kernel_bench.py),
-    # so it stays opt-in rather than becoming the default on a tie.
+    # kernel (one shared lengthscale); "ard" gives each torsion its own; "hierarchical"
+    # pools per-torsion deviations around a shared baseline via a Normal prior in log space.
     kernel_arm: str = "product"
 
     # Value-only-GP periodic-lengthscale prior (--lengthscale-prior): "none" is a free

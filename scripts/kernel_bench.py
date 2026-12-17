@@ -1,13 +1,17 @@
 #!/usr/bin/env python
 """End-to-end A/B of GP covariance arms: does a kernel change find better conformers?
 
-Compares the shipped product kernel (one shared lengthscale) against its ARD
-variant (a lengthscale per torsion), paired on the same code, molecules and seeds:
+Compares the shipped product kernel (one shared lengthscale) against two
+per-torsion variants, paired on the same code, molecules and seeds:
 
-    product   the shipped kernel
-    ard       per-torsion lengthscales
+    product        the shipped kernel
+    ard            per-torsion lengthscales
+    hierarchical   per-torsion log-deviations shrunk toward a shared baseline
 
-WHY ONLY THESE TWO. A first-order additive component and two pairwise ("trellis")
+Every arm uses the gradient GP by default; --no-use-gradients runs the value-only
+GP everywhere, and --core-first runs every arm through the two-stage search.
+
+WHY NOT ADDITIVE OR PAIRWISE. A first-order additive component and two pairwise ("trellis")
 variants were also built and run through this harness. The additive term won
 held-out prediction decisively -- +0.25 to +0.30 nats on 93% of 509 trials,
 uniform across d=5-12 and n=50-200 -- and then LOST end-to-end, finishing +0.41
@@ -27,9 +31,9 @@ under test.
 
 Budget is a FIXED matched number of BO steps rather than the production --auto
 table. --auto reaches 2000 steps by d=11, which measures out at ~8400 CPU-hours
-for 2 arms x 3 seeds. A matched budget also isolates the kernel at equal cost,
-and because the certificate logs e_best every step, one run yields the whole
-anytime curve, so the arms can be compared at every smaller budget too.
+for 2 arms x 3 seeds (~4200 per arm). A matched budget also isolates the kernel
+at equal cost, and because the certificate logs e_best every step, one run yields
+the whole anytime curve, so the arms can be compared at every smaller budget too.
 
 Usage (mirrors stop_benchmark.py; shared machinery in scripts/_bench):
 
@@ -43,19 +47,22 @@ import argparse
 
 from _bench import cli, runner
 
-CONFIG_NAMES = ["product", "ard"]
+CONFIG_NAMES = ["product", "ard", "hierarchical"]
 BASELINE_LABEL = "product"
 
-# The two arms differ by exactly one flag. Everything else -- surface, gradients,
-# priors, collective-move autodefaults, clash constraint, species guard -- is held
-# identical, which is the entire point of the paired design.
+# The arms differ by exactly one flag (--kernel). Everything else -- surface,
+# gradients (appended by the harness unless --no-use-gradients), priors, collective-move autodefaults, clash constraint, species guard --
+# is held identical, which is the entire point of the paired design.
 ARMS = {
     # the shipped kernel: product of per-torsion periodic kernels, ONE lengthscale
-    "product": ["--use-gradients", "--priors", "--kernel", "product"],
+    "product": ["--priors", "--kernel", "product"],
     # per-torsion lengthscales; identical to product at initialization, so the
     # differentiation has to be learned -- the arm most exposed to overfitting at
     # small budgets.
-    "ard": ["--use-gradients", "--priors", "--kernel", "ard"],
+    "ard": ["--priors", "--kernel", "ard"],
+    # partially-pooled ARD: shared baseline l_0 + Normal(0, 0.75) shrunk per-torsion
+    # log-deviations; behaves like product when data is sparse and splits where supported.
+    "hierarchical": ["--priors", "--kernel", "hierarchical"],
 }
 
 
@@ -66,8 +73,10 @@ def run(args: argparse.Namespace) -> None:
     args.certificate = True
     args.geometry = True
 
+    extra = ["--core-first"] if args.core_first else []
+    arms = {k: v + extra for k, v in ARMS.items()}
     steps = args.num_steps
-    runner.run_sweep(args, ARMS, num_steps_fn=lambda smiles: steps)
+    runner.run_sweep(args, arms, num_steps_fn=lambda smiles: steps)
 
 
 def _configure_run(r) -> None:
@@ -77,9 +86,14 @@ def _configure_run(r) -> None:
         "--num-steps",
         type=int,
         default=400,
-        help="Fixed BO-step budget for BOTH arms (default 400). Matched "
+        help="Fixed BO-step budget for EVERY arm (default 400). Matched "
         "budget is the comparison; the certificate still yields the "
         "anytime curve below it.",
+    )
+    r.add_argument(
+        "--core-first",
+        action="store_true",
+        help="Pass --core-first to every arm (two-stage core/external search).",
     )
 
 
@@ -90,6 +104,6 @@ if __name__ == "__main__":
         description=__doc__,
         configure_run=_configure_run,
         run=run,
-        run_help="Run both kernel arms, paired",
-        single_surface=True,
+        run_help="Run kernel arms, paired",
+        gradients_default=True,
     )
