@@ -177,7 +177,8 @@ def test_core_first_with_ensemble(tmp_path):
     assert res["ensemble_size"] == len(ensemble)
 
 
-def test_core_first_end_to_end_with_gradients_priors_and_result_json(tmp_path):
+@pytest.mark.parametrize("kernel_arm", ["product", "hierarchical"])
+def test_core_first_end_to_end_with_gradients_priors_and_result_json(tmp_path, kernel_arm):
     atoms, mol = get_initial_structure(_ALKYLATED_OLIGOMER, seed=1)
     dihs = detect_dihedrals(mol, drop_h_c3=True)
     calc = RDKitMMFFCalculator(mol)
@@ -205,6 +206,7 @@ def test_core_first_end_to_end_with_gradients_priors_and_result_json(tmp_path):
         opts=RunOptions(
             core_first=True,
             use_gradients=True,
+            kernel_arm=kernel_arm,
             rotamer_polish=False,
             ring_grafts=0,
             acq_num_restarts=4,
@@ -486,3 +488,16 @@ def test_extra_perceived_bonds_and_pipeline_warning(tmp_path, caplog, monkeypatc
     msgs_gfn = [rec.message for rec in caplog.records if "non-bonded contact" in rec.message]
     assert len(msgs_gfn) == 1
     assert "GFN-FF" in msgs_gfn[0]
+
+
+def test_evaluate_energy_releases_dihedral_constraints():
+    """Evaluated geometries are stored and reused (Stage 2 seeds, ring-graft scaffolds,
+    the final release), so evaluate_energy must not hand back its FixInternals pins."""
+    from bouquet.assess import evaluate_energy, is_failed
+
+    atoms, mol = get_initial_structure("CCCCCC", seed=1)
+    dihs = detect_dihedrals(mol, drop_h_c3=True)
+    calc = RDKitMMFFCalculator(mol)
+    energy, relaxed = evaluate_energy([180.0] * len(dihs), atoms, dihs, calc, calc, relax=True)
+    assert not is_failed(energy)
+    assert not relaxed.constraints

@@ -41,6 +41,7 @@ from collections.abc import Sequence
 
 import torch
 from gpytorch.kernels.periodic_kernel import PeriodicKernel
+from gpytorch.priors import NormalPrior
 
 from bouquet.topology import has_symmetric_rotor
 
@@ -57,36 +58,114 @@ def _shuffle_index(n: int, d: int, device) -> torch.Tensor:
     return torch.arange(n * (d + 1), device=device).view(d + 1, n).t().reshape(n * (d + 1))
 
 
-class PeriodicKernelGrad(PeriodicKernel):
+def lengthscale_kwargs(arm: str, num_dims: int, hierarchical_std: float) -> dict:
+    """Kernel constructor kwargs selecting the lengthscale structure of a covariance arm.
+
+    ``"product"`` shares one lengthscale (no kwargs), ``"ard"`` gives each torsion its
+    own (``ard_num_dims``), and ``"hierarchical"`` adds pooled per-torsion
+    log-deviations (``hierarchical_std`` + ``num_dims``). With a single torsion every
+    arm is the shared kernel. ``ard_num_dims`` is omitted rather than set to None
+    because gpytorch's PeriodicKernel sizes its period from
+    ``kwargs.get("ard_num_dims", 1)``.
+    """
+    if num_dims < 2 or arm == "product":
+        return {}
+    if arm == "ard":
+        return {"ard_num_dims": num_dims}
+    return {"hierarchical_std": hierarchical_std, "num_dims": num_dims}
+
+
+class StructuredPeriodicKernel(PeriodicKernel):
+    """PeriodicKernel with structured per-dimension lengthscales.
+
+    Supports any combination of:
+    - ``symmetry_orders``: per-dimension ``m_j^2`` lengthscale compensation so
+      symmetry-folded coordinates ``u_j = (m_j * theta_j / 360) mod 1`` preserve
+      physical angular curvature locally while keeping exact ``360 / m_j``
+      periodicity globally.
+    - ``hierarchical_std`` + ``num_dims``: partially-pooled ARD with a shared
+      baseline ``l_0`` and shrunk per-dimension log-deviations
+      ``l_j = l_0 * exp(delta_j)``, ``delta_j ~ Normal(0, hierarchical_std)``
+      (a registered prior, so gpytorch's marginal likelihood picks it up).
+
+    :meth:`forward` is the value-only covariance; :class:`PeriodicKernelGrad`
+    overrides it with the gradient-enhanced one.
+    """
+
+    def __init__(
+        self,
+        symmetry_orders: Sequence[int] | None = None,
+        hierarchical_std: float | None = None,
+        num_dims: int | None = None,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        if has_symmetric_rotor(symmetry_orders):
+            self.register_buffer(
+                "_sym_sq",
+                torch.tensor([float(m * m) for m in symmetry_orders], dtype=torch.float64),
+            )
+        else:
+            self._sym_sq = None
+
+        if hierarchical_std is None:
+            self.log_lengthscale_delta = None
+        else:
+            if hierarchical_std <= 0:
+                raise ValueError(f"hierarchical_std must be > 0, got {hierarchical_std!r}")
+            self.log_lengthscale_delta = torch.nn.Parameter(
+                torch.zeros(num_dims, dtype=torch.float64)
+            )
+            self.register_prior(
+                "log_delta_prior",
+                NormalPrior(0.0, float(hierarchical_std)),
+                "log_lengthscale_delta",
+            )
+
+    def effective_lengthscales(self) -> torch.Tensor:
+        """Per-dimension effective lengthscales, shape (*batch, 1 or d)."""
+        ell = self.lengthscale[..., 0, :]
+        if self.log_lengthscale_delta is not None:
+            ell = ell * torch.exp(self.log_lengthscale_delta.to(ell))
+        if self._sym_sq is not None:
+            ell = ell * self._sym_sq.to(ell)
+        return ell
+
+    def forward(self, x1, x2, diag=False, **params):
+        last_dim_is_batch = params.pop("last_dim_is_batch", False)
+        x1_ = x1.div(self.period_length / math.pi)
+        x2_ = x2.div(self.period_length / math.pi)
+        diff = self.covar_dist(x1_, x2_, diag=diag, last_dim_is_batch=True, **params)
+
+        lengthscale = self.effective_lengthscales().to(diff)  # (*batch, d)
+        if diag:
+            lengthscale = lengthscale[..., :, None]
+        else:
+            lengthscale = lengthscale[..., :, None, None]
+        exp_term = diff.sin().pow(2.0).div(lengthscale).mul(-2.0)
+
+        if not last_dim_is_batch:
+            exp_term = exp_term.sum(dim=(-2 if diag else -3))
+
+        return exp_term.exp()
+
+
+class PeriodicKernelGrad(StructuredPeriodicKernel):
     r"""Periodic kernel that also models value/derivative covariances.
 
     A drop-in periodic analogue of :class:`gpytorch.kernels.RBFKernelGrad`. Like
     that kernel it carries **no** output scale; wrap it in a
     :class:`~gpytorch.kernels.ScaleKernel` to add one. Length scale and period
-    follow :class:`~gpytorch.kernels.PeriodicKernel`; pass ``ard_num_dims=d`` for
-    per-torsion hyperparameters or leave it unset to share one set across all
-    torsions (mirroring the current ``ProductStructureKernel`` surrogate).
+    follow :class:`~gpytorch.kernels.PeriodicKernel`; the lengthscale structure
+    (shared, ARD, hierarchical, symmetry-compensated) is
+    :class:`StructuredPeriodicKernel`'s -- see :func:`lengthscale_kwargs`.
     """
-
-    def __init__(self, symmetry_orders: Sequence[int] | None = None, **kwargs):
-        super().__init__(**kwargs)
-        if has_symmetric_rotor(symmetry_orders):
-            sym_sq = torch.tensor(
-                [float(m * m) for m in symmetry_orders], dtype=torch.float64
-            ).view(1, 1, -1)
-            self.register_buffer("_sym_sq", sym_sq)
-        else:
-            self._sym_sq = None
 
     def _perdim_params(self):
         """Per-dimension lengthscale and period, each broadcastable to (..., 1, 1, d)."""
-        # PeriodicKernel stores both as (*batch, 1, ard_num_dims); ard is 1 or d.
-        ell = self.lengthscale[..., 0, :]  # (*batch, ard)
-        period = self.period_length[..., 0, :]  # (*batch, ard)
-        ell = ell.unsqueeze(-2).unsqueeze(-2)  # (*batch, 1, 1, ard)
-        period = period.unsqueeze(-2).unsqueeze(-2)  # (*batch, 1, 1, ard)
-        if self._sym_sq is not None:
-            ell = ell * self._sym_sq.to(ell)
+        # PeriodicKernel stores the period as (*batch, 1, ard_num_dims); ard is 1 or d.
+        ell = self.effective_lengthscales()[..., None, None, :]  # (*batch, 1, 1, 1 or d)
+        period = self.period_length[..., 0, :][..., None, None, :]  # (*batch, 1, 1, 1 or d)
         return ell, period
 
     # ---- block accessors ----------------------------------------------------

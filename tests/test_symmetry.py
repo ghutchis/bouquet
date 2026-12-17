@@ -290,18 +290,11 @@ class TestSymmetryLengthscaleCompensation:
         k_sym = make_covar_module(3, arm=arm, symmetry_orders=sym).double()
         k_nosym = make_covar_module(3, arm=arm, symmetry_orders=None).double()
 
-        # Set identical period=1.0, outputscale=1.0, and base lengthscales
+        # Set identical outputscale=1.0 and base lengthscales (the period is fixed at 1.0)
+        base_ls = torch.tensor([[0.8, 1.1, 0.6]], dtype=torch.float64) if arm == "ard" else 0.8
         for k in (k_sym, k_nosym):
             k.outputscale = 1.0
-        base_ls = torch.tensor([[0.8, 1.1, 0.6]], dtype=torch.float64) if arm == "ard" else 0.8
-        k_sym.base_kernel.period_length = 1.0
-        k_sym.base_kernel.lengthscale = base_ls
-        if arm == "ard":
-            k_nosym.base_kernel.period_length = 1.0
-            k_nosym.base_kernel.lengthscale = base_ls
-        else:
-            k_nosym.base_kernel.base_kernel.period_length = 1.0
-            k_nosym.base_kernel.base_kernel.lengthscale = base_ls
+            k.base_kernel.lengthscale = base_ls
 
         # Small physical perturbation dtheta in degrees -> identical kernel value to O(eps^4)
         theta0 = torch.tensor([[25.0, 40.0, 15.0]], dtype=torch.float64)

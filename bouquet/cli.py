@@ -403,8 +403,9 @@ def build_parser() -> ArgumentParser:
         "--kernel",
         dest="kernel_arm",
         choices=KERNEL_ARMS,
-        help="GP covariance. 'product' (default) is a product of per-torsion "
-        "periodic kernels sharing one lengthscale; 'ard' gives each torsion its own.",
+        help="GP covariance. 'product' (default) shares one lengthscale across all "
+        "torsions; 'ard' gives each torsion its own; 'hierarchical' shrinks "
+        "per-torsion log-lengthscales toward a shared baseline.",
     )
     run_option(
         "--gc-every",

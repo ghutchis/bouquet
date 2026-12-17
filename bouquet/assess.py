@@ -77,7 +77,7 @@ def evaluate_energy(
         steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight L-BFGS relaxation (`TIGHT_FMAX`, capped at `TIGHT_MAX_STEPS`).
 
     Returns:
-        Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying dihedral constraints and optional relaxation. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
+        Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying the dihedrals and optional relaxation; the relaxation's FixInternals constraint is removed before returning. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
     """
     # Make a copy of the input
     atoms = atoms.copy()
@@ -130,8 +130,12 @@ def evaluate_energy(
     atoms.set_constraint(FixInternals(dihedrals_deg=dihedral_constraints))
 
     # Relax non-dihedral degrees of freedom (quick when `steps` is a limit,
-    # tight when `steps` is None).
-    return relax_structure(atoms, calc, relax_calc, steps)
+    # tight when `steps` is None), then release the pins: callers store and reuse
+    # this geometry (observed structures, core-first Stage 2 seeds, ring-graft
+    # scaffolds, the final release), and none of them must inherit the constraint.
+    energy, atoms = relax_structure(atoms, calc, relax_calc, steps)
+    atoms.set_constraint()
+    return energy, atoms
 
 
 def relax_structure(

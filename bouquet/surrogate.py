@@ -53,7 +53,7 @@ from botorch.optim.initializers import gen_batch_initial_conditions
 from botorch.utils.sampling import draw_sobol_samples
 from gpytorch import kernels as gpykernels
 from gpytorch.mlls import ExactMarginalLogLikelihood
-from gpytorch.priors import LogNormalPrior, NormalPrior
+from gpytorch.priors import LogNormalPrior
 from gpytorch.utils.warnings import GPInputWarning
 from linear_operator.utils.warnings import NumericalWarning, PerformanceWarning
 
@@ -61,15 +61,15 @@ from bouquet.config import (
     ACQ_NUM_RESTARTS,
     ACQ_RAW_SAMPLES,
     DEFAULT_CERTIFICATE_BETAS,
+    DEFAULT_HIERARCHICAL_LENGTHSCALE_STD,
     DEFAULT_PRIOR_EXPONENT_FLOOR,
     ENERGY_CLIP_OFFSET,
-    GP_PERIOD_LENGTH_MEAN,
-    GP_PERIOD_LENGTH_STD,
     GRADIENT_KEEP_MODES,
     KERNEL_ARMS,
     check_choice,
 )
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
+from bouquet.periodic_grad_kernel import StructuredPeriodicKernel, lengthscale_kwargs
 from bouquet.topology import has_symmetric_rotor
 
 if TYPE_CHECKING:
@@ -104,48 +104,9 @@ def suppress_fit_warnings():
 _GP_FIT_STEPS = 100
 
 
-class _SymmetryPeriodicKernel(gpykernels.PeriodicKernel):
-    """PeriodicKernel with per-dimension ``m_j^2`` lengthscale compensation.
-
-    In symmetry-folded coordinates ``u_j = (m_j * theta_j / 360) mod 1``, sharing
-    one lengthscale ``l`` magnifies the local angular curvature of a symmetric
-    rotor by ``m_j^2`` (9x for a C3 methyl, 4x for a C2 phenyl), causing low-
-    barrier methyls to dominate the GP distance metric over backbone torsions.
-    Scaling dimension ``j``'s effective lengthscale to ``m_j^2 * l`` preserves
-    the exact physical angular curvature locally while keeping exact
-    ``360 / m_j`` periodicity globally. Works with both shared ``l`` and ARD.
-    """
-
-    def __init__(self, symmetry_orders: Sequence[int], **kwargs):
-        super().__init__(**kwargs)
-        self.register_buffer(
-            "_sym_sq",
-            torch.tensor([float(m * m) for m in symmetry_orders], dtype=torch.float64),
-        )
-
-    def forward(self, x1, x2, diag=False, **params):
-        last_dim_is_batch = params.pop("last_dim_is_batch", False)
-        x1_ = x1.div(self.period_length / math.pi)
-        x2_ = x2.div(self.period_length / math.pi)
-        diff = self.covar_dist(x1_, x2_, diag=diag, last_dim_is_batch=True, **params)
-
-        sym_sq = self._sym_sq.to(diff)
-        lengthscale = self.lengthscale[..., 0, :] * sym_sq  # (*batch, d)
-        if diag:
-            lengthscale = lengthscale[..., :, None]
-        else:
-            lengthscale = lengthscale[..., :, None, None]
-        exp_term = diff.sin().pow(2.0).div(lengthscale).mul(-2.0)
-
-        if not last_dim_is_batch:
-            exp_term = exp_term.sum(dim=(-2 if diag else -3))
-
-        return exp_term.exp()
-
-
 # Covariance arms. The shipped kernel is a product of per-torsion periodic kernels
-# sharing ONE lengthscale ("product"); "ard" is the same product form with a
-# lengthscale per torsion.
+# sharing ONE lengthscale ("product"); "ard" gives each torsion its own;
+# "hierarchical" shrinks per-torsion deviations around a shared baseline.
 #
 # A first-order ADDITIVE component and two pairwise ("trellis") variants were also
 # built and measured, and all were removed. They are worth not re-deriving:
@@ -164,16 +125,17 @@ def make_covar_module(
     lengthscale_prior: str = "none",
     arm: str = "product",
     symmetry_orders: Sequence[int] | None = None,
+    hierarchical_std: float = DEFAULT_HIERARCHICAL_LENGTHSCALE_STD,
 ) -> gpykernels.ScaleKernel:
     """Build the periodic GP covariance shared by the acquisition GP and the
     ensemble-selection GP: a scaled product of per-dihedral periodic kernels.
 
-    ``arm`` (see :data:`bouquet.config.KERNEL_ARMS`): ``"product"`` shares one
-    lengthscale across every torsion; ``"ard"`` gives each torsion its own (for
-    ``num_dims >= 2``; 1D falls back to shared). ``PeriodicKernel`` with
-    ``ard_num_dims=d`` is already the product form
-    ``exp(-2 sum_m sin^2(pi dx_m / p) / l_m)``; the shared, non-symmetric case wraps
-    it in ``ProductStructureKernel`` instead.
+    ``arm`` (see :data:`bouquet.config.KERNEL_ARMS`):
+    - ``"product"``: shares one lengthscale across every torsion.
+    - ``"ard"``: one independent lengthscale per torsion (``num_dims >= 2``;
+      1D falls back to shared).
+    - ``"hierarchical"``: shared baseline ``l_0`` with shrunk per-torsion log
+      deviations ``l_j = l_0 * exp(delta_j)``, ``delta_j ~ Normal(0, sigma)``.
 
     ``lengthscale_prior`` selects the prior on the periodic lengthscale:
     - ``"none"`` (default): no prior -- the lengthscale is a free MLL fit.
@@ -181,16 +143,14 @@ def make_covar_module(
       LogNormal prior, ``LogNormal(sqrt(2) + 0.5*ln d, sqrt(3))``, biasing the GP
       toward smoother fits as ``d`` grows; the lengthscale starts at its median.
 
-    When ``symmetry_orders`` contains any ``m_j > 1``, uses
-    :class:`_SymmetryPeriodicKernel` so dimension ``j`` has effective lengthscale
-    ``m_j^2 * l`` (preserving physical angular curvature under ``u_j = m_j * x_j``).
+    When ``symmetry_orders`` contains any ``m_j > 1``, scales dimension ``j``'s
+    effective lengthscale by ``m_j^2`` (preserving physical angular curvature
+    under ``u_j = m_j * x_j``). The period is fixed at 1.0 in every arm.
     """
     check_choice("arm", arm, KERNEL_ARMS)
-    ard = arm == "ard" and num_dims >= 2
+    arm_kwargs = lengthscale_kwargs(arm, num_dims, hierarchical_std)
 
-    base_kwargs: dict = dict(
-        period_length_prior=NormalPrior(GP_PERIOD_LENGTH_MEAN, GP_PERIOD_LENGTH_STD)
-    )
+    base_kwargs: dict = dict(arm_kwargs)
     loc = None
     if lengthscale_prior == "dim_scaled":
         loc = math.sqrt(2.0) + 0.5 * math.log(num_dims)
@@ -199,28 +159,17 @@ def make_covar_module(
         raise ValueError(
             f"lengthscale_prior must be 'none' or 'dim_scaled', got {lengthscale_prior!r}"
         )
-    if ard:
-        base_kwargs["ard_num_dims"] = num_dims
 
-    symmetric = has_symmetric_rotor(symmetry_orders)
-    if symmetric:
-        # Folded inputs span exactly one irreducible period per dimension, so the
-        # period is a structural constant (1.0), not a fitted hyperparameter --
-        # matching the gradient GP. A fitted period would break the exact 360/m_j
-        # periodicity the folding relies on.
-        base_kwargs.pop("period_length_prior", None)
-        base_kernel = _SymmetryPeriodicKernel(symmetry_orders, **base_kwargs)
-        base_kernel.period_length = 1.0
-        base_kernel.raw_period_length.requires_grad_(False)
-    else:
-        base_kernel = gpykernels.PeriodicKernel(**base_kwargs)
+    base_kernel = StructuredPeriodicKernel(symmetry_orders=symmetry_orders, **base_kwargs)
+    # Inputs are /360-normalized (symmetry-folded to one irreducible period), so the
+    # period is exactly 1.0 by construction: a structural constant, not a fitted
+    # hyperparameter, in every arm -- matching the gradient GP. A fitted period
+    # would also break the exact wrap-around periodicity the acquisition domain has.
+    base_kernel.period_length = 1.0
+    base_kernel.raw_period_length.requires_grad_(False)
     if loc is not None:
         base_kernel.lengthscale = math.exp(loc)  # start at the prior median
-    if symmetric or ard:
-        return gpykernels.ScaleKernel(base_kernel)
-    return gpykernels.ScaleKernel(
-        gpykernels.ProductStructureKernel(num_dims=num_dims, base_kernel=base_kernel)
-    )
+    return gpykernels.ScaleKernel(base_kernel)
 
 
 def fit_value_gp(
