@@ -665,14 +665,32 @@ def ff_optimize_confs(
     UFF is used when MMFF raises (e.g. unparameterized atoms) or reports a setup
     failure (``-1``) for any conformer. Returns RDKit's per-conformer
     ``(status, energy)`` list from whichever force field ran last.
+
+    Only the coordinates of ``mol`` change. MMFF atom typing rewrites the
+    molecule's aromatic flags to MMFF's own aromaticity model (29% of ZINC
+    molecules lose aromatic atoms, e.g. pyridones and fused heteroaromatics),
+    and ``mol`` is the molecule every later SMARTS match runs on -- dihedral
+    priors and category moves included. So the force field runs on a copy and
+    only the optimized positions are written back.
     """
+    work = Chem.Mol(mol)
     try:
-        res = AllChem.MMFFOptimizeMoleculeConfs(mol, numThreads=num_threads, maxIters=max_iters)
+        res = AllChem.MMFFOptimizeMoleculeConfs(work, numThreads=num_threads, maxIters=max_iters)
         if not any(rc == -1 for rc, _ in res):
+            _copy_positions(work, mol)
             return res
     except Exception:
         pass
-    return AllChem.UFFOptimizeMoleculeConfs(mol, numThreads=num_threads, maxIters=max_iters)
+    work = Chem.Mol(mol)
+    res = AllChem.UFFOptimizeMoleculeConfs(work, numThreads=num_threads, maxIters=max_iters)
+    _copy_positions(work, mol)
+    return res
+
+
+def _copy_positions(src: Chem.Mol, dst: Chem.Mol) -> None:
+    """Copy every conformer's coordinates from ``src`` onto ``dst`` (same atoms, same IDs)."""
+    for conf in src.GetConformers():
+        dst.GetConformer(conf.GetId()).SetPositions(conf.GetPositions())
 
 
 def plan_etkdg_initial_points(

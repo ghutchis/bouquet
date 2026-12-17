@@ -17,6 +17,9 @@ repos:
       - id: check-merge-conflict
       - id: check-added-large-files
         args: [--maxkb=1024]
+        # Fitted bivariate dihedral priors (~1.3 MB compact JSON): exact
+        # log-space weights do not survive rounding, so the size is intended.
+        exclude: ^bouquet/data/gfn2_bivariate_priors\.json$
       - id: debug-statements
       - id: detect-private-key
 

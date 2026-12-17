@@ -9,10 +9,11 @@ measures ties. The interesting output is therefore ``traj``, not ``analyze``.
 
 Three arms, and the middle one is the one that matters:
 
-  noprior     no prior module at all
-  univariate  the fitted 1D priors
-  bivariate   the same 1D priors PLUS the correlated 2D priors
+  noprior          no prior module at all
+  univariate_k500  the fitted 1D priors
+  bivariate_k500   the same 1D priors PLUS the correlated 2D priors
 
+(The ``_k500`` suffix names the concentration cap; see CONFIGURATIONS.)
 ``bivariate`` differs from ``univariate`` by exactly one flag, so the comparison
 isolates the correlated term. Comparing bivariate against *noprior* instead
 confounds two things: a bivariate run still gets the built-in sp3_sp3/sp3_sp2
@@ -59,25 +60,36 @@ from _bench import cli, runner
 # the only difference between them is the correlated term.
 KAPPA_CAP = "500"
 
+# Everything else is pinned to the production defaults (config.py at the time of
+# writing) rather than left implicit, so the benchmark tests the prior that ships
+# and a later change to a default does not silently change what was measured.
 _BASE = [
     "--prior-max-concentration",
     KAPPA_CAP,
     "--prior-background-weight",
-    "0",
+    "0.05",
     "--prior-exponent",
+    "0.5",
+    "--prior-decay",
     "0.5",
 ]
 
-# Label -> extra args. "univariate" and "bivariate" both get --priors added by
-# build_configurations; only "bivariate" additionally gets --bivariate-priors.
-CONFIGURATIONS = {
-    "noprior": [],
-    "univariate": list(_BASE),
-    "bivariate": list(_BASE),
-}
-
+# Label -> extra args. Both prior arms get --priors added by build_configurations;
+# only the bivariate arm additionally gets --bivariate-priors.
+#
+# A resume skips any (label, molecule, seed) already in the output CSV, whatever
+# settings produced it, so a label must change whenever its arm's model does.
+# The prior arms were plain "univariate"/"bivariate" under bouquet's cap of 50
+# and the older fits; the "_k500" labels keep those rows from counting as done.
+UNIVARIATE_LABEL = "univariate_k500"
+BIVARIATE_LABEL = "bivariate_k500"
 BASELINE_LABEL = "noprior"
-BIVARIATE_LABEL = "bivariate"
+
+CONFIGURATIONS = {
+    BASELINE_LABEL: [],
+    UNIVARIATE_LABEL: list(_BASE),
+    BIVARIATE_LABEL: list(_BASE),
+}
 
 
 def build_configurations(priors_file: str, bivariate_file: str) -> dict:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
+from rdkit import Chem
 
 from bouquet.clash import build_feasibility
 from bouquet.config import DEFAULT_INIT_METHOD, auto_init_steps, etkdg_seed_pool_size
@@ -120,3 +122,81 @@ def test_unified_pool_dedups_rings_and_reuses_conformers_without_reembedding(
     assert 1 <= len(pts) <= 5
     # Original mol conformer count was untouched (reused in place, no re-embed)
     assert mol.GetNumConformers() == 64
+
+
+def test_mmff_pool_keeps_rdkit_aromaticity():
+    """MMFF typing rewrites aromatic flags to MMFF's model (this fused
+    pyridone/tropolone system goes from 16 aromatic atoms to 6). The pipeline
+    matches dihedral priors on the pool's molecule, so the pool must keep
+    RDKit's aromaticity and change only coordinates."""
+    from rdkit import Chem
+
+    from bouquet.structure import get_initial_candidates
+
+    smiles = "CCOc1cc2c(-c3cc4-c(c(c(c(=O)c4)OCC)OCC)cn3CC2)cc1OCC"
+    fresh = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    _, mol = get_initial_candidates(smiles, seed=1, max_confs=1, pool_size=4)
+
+    assert mol.GetNumConformers() >= 1
+    assert [a.GetIsAromatic() for a in mol.GetAtoms()] == [
+        a.GetIsAromatic() for a in fresh.GetAtoms()
+    ]
+    assert [b.GetIsAromatic() for b in mol.GetBonds()] == [
+        b.GetIsAromatic() for b in fresh.GetBonds()
+    ]
+    # The force field still ran: every conformer carries its MMFF energy.
+    assert all(c.HasProp("ff_energy") for c in mol.GetConformers())
+
+
+def _stub_ff(marker: float, status: int = 0):
+    """A force-field stand-in that writes known coordinates and, like MMFF typing,
+    clears the aromatic flags of the molecule it is given."""
+
+    def run(mol, numThreads=1, maxIters=200):  # noqa: N803 -- RDKit's keyword names
+        for conf in mol.GetConformers():
+            n = mol.GetNumAtoms()
+            pos = np.full((n, 3), marker) + conf.GetId() + np.arange(n)[:, None]
+            conf.SetPositions(pos)
+        for atom in mol.GetAtoms():
+            atom.SetIsAromatic(False)
+        for bond in mol.GetBonds():
+            bond.SetIsAromatic(False)
+        return [(status, marker) for _ in mol.GetConformers()]
+
+    return run
+
+
+def _pool_mol():
+    from rdkit.Chem import AllChem
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("Cc1ccncc1CCO"))
+    AllChem.EmbedMultipleConfs(mol, numConfs=3, randomSeed=11)
+    return mol
+
+
+def _expected(mol, marker: float, conf_id: int):
+    n = mol.GetNumAtoms()
+    return np.full((n, 3), marker) + conf_id + np.arange(n)[:, None]
+
+
+@pytest.mark.parametrize("mmff_fails", [False, True], ids=["mmff", "uff_fallback"])
+def test_ff_optimize_writes_back_coordinates_and_keeps_aromaticity(monkeypatch, mmff_fails):
+    from rdkit.Chem import AllChem
+
+    from bouquet.structure import ff_optimize_confs
+
+    monkeypatch.setattr(
+        AllChem, "MMFFOptimizeMoleculeConfs", _stub_ff(10.0, -1 if mmff_fails else 0)
+    )
+    monkeypatch.setattr(AllChem, "UFFOptimizeMoleculeConfs", _stub_ff(20.0))
+    mol = _pool_mol()
+    aromatic = [a.GetIsAromatic() for a in mol.GetAtoms()]
+    assert any(aromatic)
+
+    res = ff_optimize_confs(mol, max_iters=10)
+
+    marker = 20.0 if mmff_fails else 10.0
+    assert [e for _, e in res] == [marker] * mol.GetNumConformers()
+    for conf in mol.GetConformers():
+        assert np.allclose(conf.GetPositions(), _expected(mol, marker, conf.GetId()))
+    assert [a.GetIsAromatic() for a in mol.GetAtoms()] == aromatic

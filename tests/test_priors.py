@@ -292,6 +292,153 @@ def test_max_concentration_clamps_bivariate_kappa():
     assert float(mixture.kappa2[0]) == pytest.approx(3.0)
 
 
+def test_max_concentration_clamps_bivariate_correlation():
+    """A large |correlation| is a near-delta ridge along phi - psi; cap it too."""
+    mixture = BivariateVonMisesMixture(
+        components=[
+            {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 1.0, "kappa2": 1.0, "correlation": 15000.0},
+            {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 1.0, "kappa2": 1.0, "correlation": -9000.0},
+        ],
+        weights=[0.5, 0.5],
+        max_concentration=500.0,
+    )
+    assert mixture.correlation.tolist() == pytest.approx([500.0, -500.0])
+
+
+# ---------------------------------------------------------------- weight underflow
+
+# A flat background plus one sharp peak, each holding half the mass. In the
+# unnormalised form w_k = pi_k / Z_k, and Z for kappa1 = kappa2 = 500 is ~e^995,
+# so the peak's linear weight is ~e^-995 relative to the background: 0.0 in
+# float64. This is what the bivariate fitter wrote before log_weights existed.
+_SHARP = [
+    {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": 0.0},
+    {"mu1_deg": 60.0, "mu2_deg": 300.0, "kappa1": 500.0, "kappa2": 500.0, "correlation": 0.0},
+]
+
+
+def _sharp_log_weights():
+    from bouquet.priors import _log_cosine_normalizer
+
+    log_z = _log_cosine_normalizer(
+        torch.tensor([0.0, 500.0], dtype=torch.float64),
+        torch.tensor([0.0, 500.0], dtype=torch.float64),
+        torch.tensor([0.0, 0.0], dtype=torch.float64),
+    )
+    return [math.log(0.5) - float(z) for z in log_z]
+
+
+def test_log_weights_survive_float64_underflow():
+    log_w = _sharp_log_weights()
+    linear = [math.exp(v - max(log_w)) for v in log_w]
+    assert linear[1] == 0.0  # the failure mode: linear weights lose the peak
+
+    mixture = BivariateVonMisesMixture(components=_SHARP, log_weights=log_w)
+    peak = torch.tensor([math.radians(60.0)], dtype=torch.float64)
+    peak2 = torch.tensor([math.radians(300.0)], dtype=torch.float64)
+    off = torch.tensor([math.radians(180.0)], dtype=torch.float64)
+    # Half the mass in a ~2.6 degree peak: its density is far above the flat part.
+    assert float(mixture.log_prob(peak, peak2) - mixture.log_prob(off, off)) > 5.0
+
+
+def test_mixture_proportions_are_not_unnormalised_weights():
+    """Peak seeding must rank by mass share, not by pi_k / Z_k."""
+    mixture = BivariateVonMisesMixture(components=_SHARP, log_weights=_sharp_log_weights())
+    assert mixture.mixture_proportions().tolist() == pytest.approx([0.5, 0.5], abs=1e-9)
+
+
+def test_mixture_proportions_include_the_correlation_normalizer():
+    """A correlation-only component's mass is checked against the closed form.
+
+    The integral of exp(lam cos(d1 - d2)) over the torus is (2 pi)^2 I0(lam), which
+    is independent of the grid sum; a normaliser that dropped the correlation term
+    would give this component (2 pi)^2 and a share far from one half.
+    """
+    lam = 5.0
+    log_z_flat = 2.0 * math.log(2.0 * math.pi)
+    log_z_corr = log_z_flat + math.log(
+        float(torch.special.i0(torch.tensor(lam, dtype=torch.float64)))
+    )
+    components = [
+        {"mu1_deg": 0.0, "mu2_deg": 0.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": 0.0},
+        {"mu1_deg": 40.0, "mu2_deg": 100.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": lam},
+    ]
+    mixture = BivariateVonMisesMixture(
+        components=components,
+        log_weights=[math.log(0.5) - log_z_flat, math.log(0.5) - log_z_corr],
+    )
+    assert mixture.mixture_proportions().tolist() == pytest.approx([0.5, 0.5], abs=1e-6)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_log_weights_reject_nan_and_positive_infinity(bad):
+    with pytest.raises(ValueError, match="log_weights"):
+        BivariateVonMisesMixture(components=_SHARP, log_weights=[0.0, bad])
+
+
+def test_log_weights_allow_negative_infinity_for_zero_mass():
+    mixture = BivariateVonMisesMixture(components=_SHARP, log_weights=[0.0, float("-inf")])
+    assert mixture.mixture_proportions().tolist() == pytest.approx([1.0, 0.0])
+
+
+def test_correlation_only_component_keeps_its_joint_seed():
+    """No marginal peak, but a preferred phi - psi: still a joint axis, not uniform."""
+    priors = {
+        "ridge": {
+            "components": [
+                {"mu1_deg": 30.0, "mu2_deg": 90.0, "kappa1": 0.0, "kappa2": 0.0, "correlation": 4.0}
+            ],
+            "weights": [1.0],
+        }
+    }
+    module = DihedralPriorModule(
+        dim=2,
+        univariate_assignments={},
+        bivariate_assignments={(0, 1): "ridge"},
+        univariate_priors={},
+        bivariate_priors=priors,
+        max_concentration=None,
+    )
+    axes, uniform = module.peak_modes()
+    assert uniform == []
+    ((dims, candidates),) = axes
+    assert dims == (0, 1)
+    assert candidates[0][0] == pytest.approx((30.0, 90.0))
+
+
+def test_generic_type_entries_resolve_to_the_builtin(tmp_path):
+    """A fitted file may defer to a built-in generic; that must not become uniform."""
+    import json
+
+    from bouquet.priors import BUILTIN_UNIVARIATE_PRIORS, load_univariate_priors_from_json
+
+    path = tmp_path / "priors.json"
+    path.write_text(
+        json.dumps(
+            {
+                "52": {"smarts": "[*:1]~[PX3:2]!@[NX3:3]~[*:4]", "generic_type": "sp3_sp3"},
+                "7": {
+                    "smarts": "[*:1]~[CX3:2]!@[cX3:3]~[*:4]",
+                    "means_deg": [0.0, 180.0],
+                    "concentrations": [9.0, 9.0],
+                    "weights": [0.5, 0.5],
+                },
+                "9": {"smarts": "[*:1]~[SX2:2]!@[SX2:3]~[*:4]", "means_deg": []},
+            }
+        )
+    )
+    loaded = load_univariate_priors_from_json(path)
+    builtin = BUILTIN_UNIVARIATE_PRIORS["sp3_sp3"]
+    for field in ("means_deg", "concentrations", "weights"):
+        assert loaded["priors"][52][field] == builtin[field]
+    assert loaded["priors"][7]["means_deg"] == [0.0, 180.0]
+    assert loaded["priors"][9]["means_deg"] == []  # explicit uniform stays uniform
+    assert {p.prior_type for p in loaded["smarts"]} == {52, 7, 9}
+    assert next(p for p in loaded["smarts"] if p.prior_type == 52).smarts == (
+        "[*:1]~[PX3:2]!@[NX3:3]~[*:4]"
+    )
+
+
 # ---------------------------------------------------------------- terminal offset
 
 

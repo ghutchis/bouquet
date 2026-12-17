@@ -87,41 +87,108 @@ BUILTIN_UNIVARIATE_PRIORS: dict[PriorTypeId, dict[str, Any]] = {
 # ============================================================================
 
 
+def _log_cosine_normalizer(
+    kappa1: Tensor, kappa2: Tensor, corr: Tensor, n_grid: int = 360
+) -> Tensor:
+    """log Z of exp(k1 cos d1 + k2 cos d2 + corr cos(d1 - d2)) over the torus.
+
+    A periodic rectangle-rule sum, which converges exponentially for smooth
+    periodic integrands: at 1 degree the narrowest component allowed by a kappa
+    cap of 500 (width ~2 degrees) is resolved to ~e^-60. (The Bessel series
+    4 pi^2 sum_r I_r(k1) I_r(k2) I_r(corr) is exact on paper but alternates for
+    corr < 0 and cancels catastrophically at these concentrations.)
+    Vectorised over components; only used outside the acquisition loop.
+    """
+    theta = torch.arange(n_grid, dtype=torch.float64) * (2.0 * math.pi / n_grid)
+    c, s = torch.cos(theta), torch.sin(theta)
+    log_da = 2.0 * math.log(2.0 * math.pi / n_grid)
+    out = []
+    for k1, k2, lam in zip(kappa1.tolist(), kappa2.tolist(), corr.tolist()):
+        S = (
+            k1 * c[:, None]
+            + k2 * c[None, :]
+            + lam * (c[:, None] * c[None, :] + s[:, None] * s[None, :])
+        )
+        out.append(torch.logsumexp(S.reshape(-1), dim=0) + log_da)
+    return torch.stack(out) if out else torch.zeros(0, dtype=torch.float64)
+
+
 class BivariateVonMisesMixture(nn.Module):
-    """Mixture of bivariate von Mises distributions for correlated angles."""
+    """Mixture of bivariate von Mises distributions for correlated angles.
+
+    ``log_prob`` is UNNORMALISED: it adds ``log w_k`` straight to each
+    component's cosine term, so ``w_k`` is the mixture proportion divided by the
+    component's normaliser. With concentrations near 500 that normaliser is
+    ~e^1000 and sharp components' ``w_k`` underflow float64 to 0 -- silently
+    deleting them. Fitted files therefore carry exact ``log_weights``, which take
+    precedence over ``weights`` when given.
+    """
 
     def __init__(
         self,
         components: list[dict[str, float]],
-        weights: list[float],
+        weights: list[float] | None = None,
         max_concentration: float | None = None,
+        log_weights: list[float] | None = None,
     ):
         super().__init__()
 
-        weights_t = torch.tensor(weights, dtype=torch.float64)
-        if weights_t.sum() == 0:
-            raise ValueError("Weights must sum to a non-zero value")
-        weights_t = weights_t / weights_t.sum()
+        if log_weights is not None:
+            lw = torch.tensor(log_weights, dtype=torch.float64)
+            # -inf is a legitimate zero-mass component; NaN or +inf is a broken file.
+            if (
+                len(lw) != len(components)
+                or torch.isnan(lw).any()
+                or torch.isposinf(lw).any()
+                or not torch.isfinite(lw).any()
+            ):
+                raise ValueError(
+                    "log_weights needs one entry per component, no NaN or +inf, "
+                    "and at least one finite value"
+                )
+            lw = lw - torch.logsumexp(lw, dim=0)
+            weights_t = torch.exp(lw)  # may underflow; log_weights is authoritative
+        else:
+            if weights is None:
+                raise ValueError("BivariateVonMisesMixture needs weights or log_weights")
+            weights_t = torch.tensor(weights, dtype=torch.float64)
+            if weights_t.sum() == 0:
+                raise ValueError("Weights must sum to a non-zero value")
+            weights_t = weights_t / weights_t.sum()
+            lw = torch.log(weights_t)
         self.register_buffer("weights", weights_t)
-        self.register_buffer("log_weights", torch.log(weights_t))
+        self.register_buffer("log_weights", lw)
 
         mu1 = [math.radians(c["mu1_deg"]) for c in components]
         mu2 = [math.radians(c["mu2_deg"]) for c in components]
         k1 = torch.tensor([c["kappa1"] for c in components], dtype=torch.float64)
         k2 = torch.tensor([c["kappa2"] for c in components], dtype=torch.float64)
-        corr = [c.get("correlation", 0.0) for c in components]
+        corr_t = torch.tensor([c.get("correlation", 0.0) for c in components], dtype=torch.float64)
 
         # Cap concentrations so a near-delta histogram fit becomes a usable, smooth
         # *search* prior. See DihedralPriorModule.max_concentration for rationale.
         if max_concentration is not None:
             k1 = k1.clamp(max=max_concentration)
             k2 = k2.clamp(max=max_concentration)
+            # The correlation is a concentration along the (phi - psi) diagonal;
+            # left unclamped it can be a near-delta ridge whatever kappa is.
+            corr_t = corr_t.clamp(min=-max_concentration, max=max_concentration)
 
         self.register_buffer("mu1", torch.tensor(mu1, dtype=torch.float64))
         self.register_buffer("mu2", torch.tensor(mu2, dtype=torch.float64))
         self.register_buffer("kappa1", k1)
         self.register_buffer("kappa2", k2)
-        self.register_buffer("correlation", torch.tensor(corr, dtype=torch.float64))
+        self.register_buffer("correlation", corr_t)
+
+    def mixture_proportions(self) -> Tensor:
+        """Normalised share of probability mass in each component (pi_k).
+
+        Not ``weights``: those are pi_k / Z_k in the unnormalised form, which
+        ranks a flat background far above every sharp peak.
+        """
+        log_z = _log_cosine_normalizer(self.kappa1, self.kappa2, self.correlation)
+        log_pi = self.log_weights + log_z.to(self.log_weights.device)
+        return torch.softmax(log_pi, dim=0)
 
     def log_prob(self, phi: Tensor, psi: Tensor) -> Tensor:
         """Compute log probability (unnormalized)."""
@@ -342,8 +409,9 @@ class DihedralPriorModule(nn.Module):
 
             mod = BivariateVonMisesMixture(
                 components=type_def["components"],
-                weights=type_def["weights"],
+                weights=type_def.get("weights"),
                 max_concentration=self.max_concentration,
+                log_weights=type_def.get("log_weights"),
             )
             self.bivariate_dists[(d1, d2)] = mod
             self._bivariate_modules[f"{d1}_{d2}"] = mod
@@ -534,7 +602,22 @@ class DihedralPriorModule(nn.Module):
         for (d1, d2), dist in self.bivariate_dists.items():
             mu1 = dist.mu1.detach().cpu().numpy()
             mu2 = dist.mu2.detach().cpu().numpy()
-            probs = dist.weights.detach().cpu().numpy()
+            # Rank by mixture proportion, not the unnormalised weights (which
+            # would put the flat background first), and drop components with no
+            # angular preference at all. A correlation-only component has no
+            # marginal peak but does prefer phi - psi = mu1 - mu2, and (mu1, mu2)
+            # lies on that ridge, so it keeps its joint seed.
+            probs = dist.mixture_proportions().detach().cpu().numpy()
+            peaked = (
+                ((dist.kappa1 > 1e-6) | (dist.kappa2 > 1e-6) | (dist.correlation.abs() > 1e-6))
+                .detach()
+                .cpu()
+                .numpy()
+            )
+            total = float(probs[peaked].sum())
+            if total <= 0.0:
+                uniform_dims.extend([d1, d2])
+                continue
             # Peaks are reported in X's frame, so the offset that forward()
             # subtracts has to be added back here -- otherwise seeding and
             # scoring would disagree.
@@ -545,9 +628,10 @@ class DihedralPriorModule(nn.Module):
                         float((math.degrees(m1) + off1) % 360.0),
                         float((math.degrees(m2) + off2) % 360.0),
                     ),
-                    float(w),
+                    float(w) / total,
                 )
-                for m1, m2, w in zip(mu1, mu2, probs)
+                for m1, m2, w, keep in zip(mu1, mu2, probs, peaked)
+                if keep
             ]
             axes.append(((d1, d2), candidates))
 
@@ -619,6 +703,23 @@ def _load_prior_json(filepath: str | Path, kind: str) -> dict[str, Any]:
             "description": description,
             **{field: defn.get(field, []) for field in _PRIOR_FIELDS[kind]},
         }
+        # Patterns the fitter judged indistinguishable from a built-in generic carry
+        # only "generic_type"; without resolving it they had no means and silently
+        # became uniform priors.
+        generic = defn.get("generic_type")
+        if kind == "univariate" and generic is not None and not defn.get("means_deg"):
+            if generic in BUILTIN_UNIVARIATE_PRIORS:
+                builtin = BUILTIN_UNIVARIATE_PRIORS[generic]
+                for field in _PRIOR_FIELDS["univariate"]:
+                    result["priors"][type_key][field] = list(builtin[field])
+            else:
+                logger.warning(
+                    f"Prior {type_id} in {filepath}: unknown generic_type {generic!r}; "
+                    "treating it as uniform"
+                )
+        # Exact log-space weights (see BivariateVonMisesMixture); preferred when present.
+        if defn.get("log_weights") is not None:
+            result["priors"][type_key]["log_weights"] = defn["log_weights"]
 
     logger.info(
         f"Loaded {len(result['priors'])} {kind} priors with "
