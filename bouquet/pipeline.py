@@ -174,9 +174,11 @@ def prepare(config: Configuration) -> PreparedRun:
     for cand in candidates:
         apply_charge_spin(cand, config.charge, config.multiplicity)
 
-    # The energy calculator scores the start-structure candidates (single points
-    # only); the optimizer calculator is built just before the search.
+    # Build both calculators before any expensive work: building refuses a method
+    # that cannot represent this molecule (elements, charge, spin). The energy
+    # calculator scores the start-structure candidates (single points only).
     calc = CalculatorFactory.from_config(config, for_optimizer=False, mol=mol)
+    relax_calc = CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
     init_atoms, _ = select_initial_structure(candidates, calc)
 
     # Drop trivial H-only C3 tops when relaxing (unless --no-drop-h-rotors).
@@ -230,8 +232,6 @@ def prepare(config: Configuration) -> PreparedRun:
     else:
         initial_count = init_steps
     num_steps = config.compute_auto_steps(len(dihedrals), initial_count)
-
-    relax_calc = CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
 
     # The search turns rotatable bonds only, so every evaluated point inherits the
     # start structure's ring geometry: other ring puckers can only come from full

@@ -67,7 +67,7 @@ Call `bouquet --help` for the full list. The most useful flags:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--method` | — | Shorthand setting both `--energy` and `--optimizer` |
-| `--energy` | `gfn2` | Energy method (`aimnet2`, `ani`, `b3lyp`, `b973c`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `mmff`, `mp2`, `r2scan3c`, `uff`, `wb97x`; run `--list-methods` for installed ones) |
+| `--energy` | `gfn2` | Energy method (`aimnet2`, `aimnet2nse`, `ani`, `b3lyp`, `b973c`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `mmff`, `mp2`, `r2scan3c`, `uff`, `wb97x`; run `--list-methods` for installed ones) |
 | `--optimizer` | `gfnff` | Method used for geometry relaxation |
 | `--relax` / `--no-relax` | on | Relax non-dihedral degrees of freedom before scoring each energy |
 | `--charge` / `--spin` | auto | Total molecular charge and spin multiplicity (`2S+1`) |

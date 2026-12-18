@@ -739,8 +739,7 @@ class Configuration:
     # Implicit solvent model. gfn2/gfnff pass this straight through as xtb's
     # native GBSA/ALPB "solvent" keyword; psi4 methods use it to turn on DDX
     # continuum solvation (see calculator._psi4_calculator). None = gas phase.
-    # Not supported by gfn0 (no fitted GBSA parameters) or by ml/forcefield
-    # methods (ani, aimnet2, mmff, uff).
+    # Which methods accept it is the registry's supports_solvent flag.
     solvent: str | None = None
 
     def __post_init__(self):
@@ -780,19 +779,57 @@ class Configuration:
                 f"--optimizer {self.energy_method}, or drop --use-gradients / --relax."
             )
 
-        # Relaxation needs forces from the optimizer calculator at every step, and
-        # psi4's DDX solvation is only validated for single-point energies.
-        if self.solvent is not None and self.relax:
-            from bouquet.calculator import CalculatorFactory
+        from bouquet.calculator import CalculatorFactory, check_capabilities
 
-            if CalculatorFactory.uses_psi4(self.optimizer_method):
-                raise ValueError(
-                    "--solvent with --relax and a psi4-based --optimizer is not supported "
-                    f"(got optimizer={self.optimizer_method!r}). Relaxation needs forces "
-                    "from the optimizer calculator, and psi4 DDX solvation gradients are "
-                    "not validated. Drop --solvent, drop --relax, or use a non-psi4 "
-                    "--optimizer (e.g. gfn2/gfnff, which support --solvent directly)."
-                )
+        # Refuse what a method cannot represent as early as possible: the parts that
+        # need no molecule (solvent, an explicit charge/multiplicity) are checked
+        # here; elements and the molecule-derived charge/spin when it is built.
+        for method in dict.fromkeys((self.energy_method, self.optimizer_method)):
+            check_capabilities(
+                method,
+                charge=self.charge or 0,
+                multiplicity=self.multiplicity or 1,
+                solvent=self.solvent,
+            )
+
+        energy_spec = CalculatorFactory.spec(self.energy_method)
+        if self.run.use_gradients and energy_spec and not energy_spec.conservative_forces:
+            raise ValueError(
+                f"--use-gradients requires a method whose forces are exact energy "
+                f"derivatives; {self.energy_method!r} predicts forces separately "
+                "(non-conservative), so its projected torsion gradients would not "
+                "match its energies. Drop --use-gradients or use another --energy."
+            )
+        # The gradient labels are the energy calculator's forces, with or without
+        # relaxation, so they too need validated solvation gradients.
+        if (
+            self.solvent is not None
+            and self.run.use_gradients
+            and energy_spec
+            and not energy_spec.supports_solvent_forces
+        ):
+            raise ValueError(
+                "--solvent with --use-gradients is not supported for "
+                f"--energy {self.energy_method!r}: the gradient labels are its forces, "
+                "and its solvation gradients are not validated. Drop --solvent, drop "
+                "--use-gradients, or use another --energy (e.g. gfn2/gfnff)."
+            )
+
+        # Relaxation needs forces from the optimizer calculator at every step.
+        optimizer_spec = CalculatorFactory.spec(self.optimizer_method)
+        if (
+            self.solvent is not None
+            and self.relax
+            and optimizer_spec
+            and not optimizer_spec.supports_solvent_forces
+        ):
+            raise ValueError(
+                "--solvent with --relax is not supported for "
+                f"--optimizer {self.optimizer_method!r}: relaxation needs forces from "
+                "the optimizer calculator, and its solvation gradients are not "
+                "validated. Drop --solvent, drop --relax, or use another --optimizer "
+                "(e.g. gfn2/gfnff, which support --solvent directly)."
+            )
 
         # Derive a run name from the input if one wasn't provided: prefer the
         # SMILES string, otherwise fall back to the input file's stem.

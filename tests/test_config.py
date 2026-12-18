@@ -79,7 +79,7 @@ class TestConfiguration:
         """Test setting custom configuration values."""
         config = Configuration(
             smiles="CCCC",
-            energy_method="ani",
+            energy_method="aimnet2nse",
             optimizer_method="gfn2",
             num_steps=100,
             init_steps=10,
@@ -90,7 +90,7 @@ class TestConfiguration:
             multiplicity=2,
         )
 
-        assert config.energy_method == "ani"
+        assert config.energy_method == "aimnet2nse"
         assert config.optimizer_method == "gfn2"
         assert config.num_steps == 100
         assert config.init_steps == 10
@@ -255,6 +255,69 @@ class TestValidation:
             relax=False,
             run=RunOptions(use_gradients=True),
         )
+
+    @pytest.mark.parametrize(
+        "kwargs,match",
+        [
+            ({"energy_method": "ani", "solvent": "water"}, "implicit solvent"),
+            ({"optimizer_method": "mmff", "solvent": "water"}, "'mmff'.*implicit solvent"),
+            ({"energy_method": "ani", "charge": 1}, "charged"),
+            ({"energy_method": "aimnet2", "multiplicity": 3}, "open-shell"),
+        ],
+    )
+    def test_capabilities_refused_at_config_time(self, kwargs, match):
+        """What needs no molecule (solvent, an explicit charge/spin) is refused when
+        the configuration is built, for both the energy and optimizer methods."""
+        with pytest.raises(ValueError, match=match):
+            Configuration(smiles="CCCC", **kwargs)
+
+    def test_solvent_relax_refused_without_validated_solvent_forces(self):
+        """psi4's DDX solvation gradients are unvalidated: no --solvent + --relax."""
+        with pytest.raises(ValueError, match="solvation gradients are not validated"):
+            Configuration(
+                smiles="CCCC", energy_method="b3lyp", optimizer_method="b3lyp", solvent="water"
+            )
+        # Single points (no relaxation) are fine.
+        Configuration(
+            smiles="CCCC",
+            energy_method="b3lyp",
+            optimizer_method="b3lyp",
+            solvent="water",
+            relax=False,
+        )
+
+    def test_solvent_gradients_refused_without_validated_solvent_forces(self):
+        """Gradient labels are the energy calculator's forces even without relaxation."""
+        from bouquet.config import RunOptions
+
+        with pytest.raises(ValueError, match="--solvent with --use-gradients"):
+            Configuration(
+                smiles="CCCC",
+                energy_method="b3lyp",
+                optimizer_method="b3lyp",
+                solvent="water",
+                relax=False,
+                run=RunOptions(use_gradients=True),
+            )
+
+    def test_non_conservative_forces_rejected_with_gradients(self, monkeypatch):
+        """A direct-force method's projected gradients would not match its energies."""
+        import dataclasses
+
+        from bouquet import calculator
+        from bouquet.config import RunOptions
+
+        spec = dataclasses.replace(calculator._FULL_REGISTRY["mmff"], conservative_forces=False)
+        monkeypatch.setitem(calculator._FULL_REGISTRY, "mmff", spec)
+        with pytest.raises(ValueError, match="non-conservative"):
+            Configuration(
+                smiles="CCCC",
+                energy_method="mmff",
+                optimizer_method="mmff",
+                run=RunOptions(use_gradients=True),
+            )
+        # Without gradients the same method is fine.
+        Configuration(smiles="CCCC", energy_method="mmff", optimizer_method="mmff")
 
     def test_cli_reports_cross_field_errors_as_usage_errors(self, capsys):
         from bouquet.cli import main
