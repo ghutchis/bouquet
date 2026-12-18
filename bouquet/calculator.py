@@ -2,9 +2,7 @@
 
 To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()
 factories) and register it in _build_full_registry(), declaring its capabilities
-(elements, charge, open-shell, solvent, conservative forces) on the MethodSpec.
-CalculatorFactory.create() refuses a molecule the method cannot represent, so
-builders need no capability checks of their own.
+on the MethodSpec; builders need no capability checks of their own.
 """
 
 from __future__ import annotations
@@ -36,14 +34,15 @@ class MethodSpec:
     requires: tuple[str, ...] = ()  # importable Python modules
     executables: tuple[str, ...] = ()  # CLI tools that must be on PATH (e.g. gcp)
     description: str = ""
-    # ---- Capabilities, enforced by check_capabilities() before building ----
-    # A method that cannot represent the molecule must refuse it, not compute
-    # something else: ANI-2x has no charge input, so a cation would otherwise be
-    # evaluated as the neutral molecule with no error at all.
+    # ---- Capabilities: a method refuses what it cannot represent (check_capabilities)
+    # rather than silently computing something else (e.g. ANI-2x has no charge input).
     elements: frozenset[str] | None = None  # element symbols covered; None = any
     supports_charge: bool = True  # a net charge reaches the calculation
     supports_open_shell: bool = True  # multiplicity > 1 reaches the calculation
     supports_solvent: bool = True  # --solvent reaches the calculation
+    # Solvated forces are validated, so --solvent may be combined with relaxation on
+    # this optimizer (psi4's DDX solvation is validated for single points only).
+    supports_solvent_forces: bool = True
     # Forces are exact derivatives of the energy (-dE/dx). The gradient-enhanced GP
     # projects forces onto torsions and treats the result as dE/dtheta, so a model
     # whose forces come from a separate (direct-force) head would feed it gradient
@@ -81,6 +80,8 @@ def _module_available(module: str) -> bool:
 # The ASE wrapper module ships with ASE itself and imports fine without psi4, so
 # psi4 must be checked directly; otherwise every psi4 method is listed as available.
 _PSI4_REQUIRES = ("psi4", "ase.calculators.psi4")
+# Shared by every psi4 registry entry: DDX solvation gradients are not validated.
+_PSI4_SPEC = {"requires": _PSI4_REQUIRES, "supports_solvent_forces": False}
 
 
 def _check_requirements(spec: MethodSpec) -> bool:
@@ -170,10 +171,11 @@ def _molecule_elements(mol: Chem.Mol | None) -> frozenset[str] | None:
     """Element symbols in `mol` (None when no molecule is given)."""
     if mol is None:
         return None
-    symbols = {atom.GetSymbol() for atom in mol.GetAtoms()}
-    # Implicit hydrogens are still atoms the calculator will see.
-    if any(atom.GetTotalNumHs() for atom in mol.GetAtoms()):
-        symbols.add("H")
+    symbols = set()
+    for atom in mol.GetAtoms():
+        symbols.add(atom.GetSymbol())
+        if atom.GetTotalNumHs():  # implicit hydrogens are atoms the calculator sees
+            symbols.add("H")
     return frozenset(symbols)
 
 
@@ -243,33 +245,29 @@ def check_capabilities(
 
 
 def _ani(mol, num_threads, charge, multiplicity, solvent):
-    # Neutral, closed-shell, gas phase, fixed elements: enforced by the registry
-    # capabilities, since ANI-2x takes no charge or spin input at all.
     import torchani
 
     return torchani.models.ANI2x().ase()
 
 
-def _aimnet2(mol, num_threads, charge, multiplicity, solvent):
-    # AIMNet2's ASE calculator takes the total charge in its constructor (it is a
-    # charge-aware potential). The plain model is closed-shell: AIMNet2ASE accepts
-    # `mult` but the model ignores it (with only a warning), so the registry refuses
-    # open-shell molecules for it -- use aimnet2nse. The charge stamped on the Atoms
-    # (atoms.info["charge"], which AIMNet2ASE reads first) agrees with `charge`.
-    from aimnet.calculators import AIMNet2ASE
+def _aimnet(model: str):
+    """Registry builder for an AIMNet2 model (charge and multiplicity go to its
+    constructor).
 
-    return AIMNet2ASE("aimnet2", charge=charge)
+    The plain "aimnet2" model is closed-shell: AIMNet2ASE accepts `mult` but that
+    model ignores it with only a warning, so its registry entry refuses open-shell
+    molecules. "aimnet2nse" (the legacy alias of "aimnet2-nse", resolved by old and
+    current aimnet releases) is the spin-aware model. AIMNet2ASE reads
+    atoms.info["charge"/"mult"/"spin"] ahead of its constructor values; bouquet
+    stamps only "charge", with the same value.
+    """
 
+    def builder(mol, num_threads, charge, multiplicity, solvent):
+        from aimnet.calculators import AIMNet2ASE
 
-def _aimnet2nse(mol, num_threads, charge, multiplicity, solvent):
-    # AIMNet2-NSE: the open-shell (spin-aware) AIMNet2 model, which does consume the
-    # multiplicity (2S+1). "aimnet2nse" is the legacy alias, resolved by both older
-    # and current aimnet releases (current canonical name: "aimnet2-nse").
-    # AIMNet2ASE lets atoms.info["mult"/"spin"] override `mult`; bouquet never sets
-    # those keys, so the constructor value is the one used.
-    from aimnet.calculators import AIMNet2ASE
+        return AIMNet2ASE(model, charge=charge, mult=multiplicity)
 
-    return AIMNet2ASE("aimnet2nse", charge=charge, mult=multiplicity)
+    return builder
 
 
 def _xtb(method: str):
@@ -340,7 +338,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             supports_solvent=False,
         ),
         "aimnet2": MethodSpec(
-            builder=_aimnet2,
+            builder=_aimnet("aimnet2"),
             category="ml",
             requires=("aimnet.calculators",),
             description="AIMNet2 neural network potential (closed-shell)",
@@ -349,7 +347,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             supports_solvent=False,
         ),
         "aimnet2nse": MethodSpec(
-            builder=_aimnet2nse,
+            builder=_aimnet("aimnet2nse"),
             category="ml",
             requires=("aimnet.calculators",),
             description="AIMNet2-NSE neural network potential (open-shell, spin-aware)",
@@ -380,14 +378,14 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         "b3lyp": MethodSpec(
             builder=_psi4("b3lyp-d4", basis="def2-svp"),
             category="dft",
-            requires=_PSI4_REQUIRES,
+            **_PSI4_SPEC,
             executables=("dftd4",),
             description="B3LYP with D4 dispersion",
         ),
         "wb97x": MethodSpec(
             builder=_psi4("wb97x-d3bj", basis="def2-svp"),
             category="dft",
-            requires=_PSI4_REQUIRES,
+            **_PSI4_SPEC,
             executables=("s-dftd3",),
             description="ωB97X with D3(BJ) dispersion",
         ),
@@ -395,7 +393,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         "mp2": MethodSpec(
             builder=_psi4("df-mp2", basis="def2-tzvp"),
             category="wavefunction",
-            requires=_PSI4_REQUIRES,
+            **_PSI4_SPEC,
             description="Density-fitted MP2",
         ),
         # ---- 3c methods ------------------------------------------------------
@@ -406,21 +404,21 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         "hf3c": MethodSpec(
             builder=_psi4("hf3c"),
             category="qm-fast",
-            requires=_PSI4_REQUIRES,
+            **_PSI4_SPEC,
             executables=("gcp", "s-dftd3"),
             description="HF-3c composite method",
         ),
         "b973c": MethodSpec(
             builder=_psi4("b973c"),
             category="qm-fast",
-            requires=_PSI4_REQUIRES,
+            **_PSI4_SPEC,
             executables=("gcp", "s-dftd3"),
             description="B97-3c composite DFT",
         ),
         "r2scan3c": MethodSpec(
             builder=_psi4("r2scan3c"),
             category="qm-fast",
-            requires=_PSI4_REQUIRES,
+            **_PSI4_SPEC,
             executables=("gcp", "dftd4"),
             description="r2SCAN-3c composite DFT",
         ),
@@ -489,21 +487,14 @@ class CalculatorFactory:
         )
         return spec.builder(mol, num_threads, charge, multiplicity, solvent)
 
-    @classmethod
-    def has_conservative_forces(cls, method: str) -> bool:
-        """Whether `method`'s forces are exact energy derivatives (unknown -> True)."""
-        spec = _FULL_REGISTRY.get(method)
-        return spec is None or spec.conservative_forces
+    @staticmethod
+    def spec(method: str) -> MethodSpec | None:
+        """The registry entry (capabilities included) for `method`, installed or not."""
+        return _FULL_REGISTRY.get(method)
 
     @classmethod
     def available_methods(cls) -> tuple[str, ...]:
         return tuple(sorted(_build_available_registry()))
-
-    @classmethod
-    def uses_psi4(cls, method: str) -> bool:
-        """Whether `method` is built on psi4 (b3lyp, wb97x, mp2, hf3c, b973c, r2scan3c)."""
-        spec = _FULL_REGISTRY.get(method)
-        return spec is not None and "psi4" in spec.requires
 
     @classmethod
     def describe_methods(cls) -> dict[str, str]:

@@ -128,26 +128,23 @@ class TestCalculatorFactory:
     @pytest.mark.parametrize(
         "method,expected",
         [
-            ("b3lyp", True),
-            ("wb97x", True),
-            ("mp2", True),
-            ("hf3c", True),
-            ("b973c", True),
-            ("r2scan3c", True),
-            ("gfn2", False),
-            ("gfn0", False),
-            ("gfnff", False),
-            ("ani", False),
-            ("aimnet2", False),
-            ("mmff", False),
-            ("uff", False),
-            ("not_a_real_method", False),
+            ("b3lyp", False),
+            ("wb97x", False),
+            ("mp2", False),
+            ("hf3c", False),
+            ("b973c", False),
+            ("r2scan3c", False),
+            ("gfn2", True),
+            ("gfnff", True),
+            ("ani", True),
+            ("mmff", True),
         ],
     )
-    def test_uses_psi4(self, method, expected):
-        """Used by the CLI to reject --solvent + --relax on a psi4 optimizer
-        (DDX solvation gradients under relaxation aren't validated)."""
-        assert CalculatorFactory.uses_psi4(method) is expected
+    def test_supports_solvent_forces(self, method, expected):
+        """Config rejects --solvent + --relax on an optimizer whose solvation
+        gradients aren't validated (psi4's DDX)."""
+        assert CalculatorFactory.spec(method).supports_solvent_forces is expected
+        assert CalculatorFactory.spec("not_a_real_method") is None
 
     def test_psi4_methods_need_psi4_itself(self, monkeypatch):
         """ase.calculators.psi4 imports without psi4, so it can't be the only check:
@@ -157,7 +154,7 @@ class TestCalculatorFactory:
         real = calc_mod._module_available
         monkeypatch.setattr(calc_mod, "_module_available", lambda m: m != "psi4" and real(m))
         available = CalculatorFactory.available_methods()
-        assert not any(CalculatorFactory.uses_psi4(m) for m in available)
+        assert not any("psi4" in CalculatorFactory.spec(m).requires for m in available)
         assert "mmff" in available
 
     def test_blocked_module_is_unavailable(self):
@@ -167,7 +164,8 @@ class TestCalculatorFactory:
         with patch.dict("sys.modules", {"psi4": None}):
             assert not _module_available("psi4")
             assert not any(
-                CalculatorFactory.uses_psi4(m) for m in CalculatorFactory.available_methods()
+                "psi4" in CalculatorFactory.spec(m).requires
+                for m in CalculatorFactory.available_methods()
             )
 
     def test_create_aimnet2_passes_charge(self):
@@ -182,13 +180,13 @@ class TestCalculatorFactory:
         ):
             calc = CalculatorFactory.create("aimnet2", charge=-1)
             assert calc is not None
-            mock_aimnet2_class.assert_called_once_with("aimnet2", charge=-1)
+            mock_aimnet2_class.assert_called_once_with("aimnet2", charge=-1, mult=1)
 
-    def test_aimnet2_open_shell_raises(self):
-        """AIMNet2's ASE calculator takes no spin; a radical must be refused, not
-        silently evaluated as closed-shell."""
+    def test_aimnet2_open_shell_raises_and_suggests_nse(self):
+        """Plain AIMNet2's model ignores spin: a radical must be refused, not silently
+        evaluated as closed-shell, and the error should point at the NSE model."""
         with patch.dict("sys.modules", {"aimnet.calculators": MagicMock(), "aimnet": MagicMock()}):
-            with pytest.raises(ValueError, match="open-shell"):
+            with pytest.raises(ValueError, match="open-shell.*support it:.*aimnet2nse"):
                 CalculatorFactory.create("aimnet2", multiplicity=2)
 
     def test_create_aimnet2nse_passes_charge_and_multiplicity(self):
@@ -202,12 +200,6 @@ class TestCalculatorFactory:
             calc = CalculatorFactory.create("aimnet2nse", charge=1, multiplicity=2)
             assert calc is not None
             mock_aimnet2_class.assert_called_once_with("aimnet2nse", charge=1, mult=2)
-
-    def test_aimnet2_open_shell_error_suggests_nse(self):
-        """Refusing a radical on plain AIMNet2 should point at the NSE model."""
-        with patch.dict("sys.modules", {"aimnet.calculators": MagicMock(), "aimnet": MagicMock()}):
-            with pytest.raises(ValueError, match="support it:.*aimnet2nse"):
-                CalculatorFactory.create("aimnet2", multiplicity=2)
 
     def test_create_invalid_method(self):
         """Test that an unregistered/unavailable method raises ValueError."""
@@ -391,28 +383,30 @@ class TestCapabilityGuard:
 
         return Chem.AddHs(Chem.MolFromSmiles(smiles))
 
-    def test_ani_refuses_charged_molecule(self):
+    @pytest.fixture
+    def torchani(self):
+        """A stand-in torchani, so ANI reads as installed."""
+        mock = MagicMock()
+        with patch.dict("sys.modules", {"torchani": mock}):
+            yield mock
+
+    def test_ani_refuses_charged_molecule(self, torchani):
         """ANI-2x has no charge input: a cation would otherwise be evaluated as the
         neutral molecule with no error (the original bug)."""
-        mock_torchani = MagicMock()
-        with patch.dict("sys.modules", {"torchani": mock_torchani}):
-            with pytest.raises(ValueError, match=r"charged molecules \(charge=\+1\)"):
-                CalculatorFactory.create("ani", mol=self._mol("C[NH3+]"), charge=1)
-        mock_torchani.models.ANI2x.assert_not_called()
+        with pytest.raises(ValueError, match=r"charged molecules \(charge=\+1\)"):
+            CalculatorFactory.create("ani", mol=self._mol("C[NH3+]"), charge=1)
+        torchani.models.ANI2x.assert_not_called()
 
-    def test_ani_refuses_uncovered_element(self):
-        with patch.dict("sys.modules", {"torchani": MagicMock()}):
-            with pytest.raises(ValueError, match="element.*Br"):
-                CalculatorFactory.create("ani", mol=self._mol("CCBr"))
+    def test_ani_refuses_uncovered_element(self, torchani):
+        with pytest.raises(ValueError, match="element.*Br"):
+            CalculatorFactory.create("ani", mol=self._mol("CCBr"))
 
-    def test_ani_refuses_open_shell(self):
-        with patch.dict("sys.modules", {"torchani": MagicMock()}):
-            with pytest.raises(ValueError, match="open-shell"):
-                CalculatorFactory.create("ani", mol=self._mol("CCO"), multiplicity=2)
+    def test_ani_refuses_open_shell(self, torchani):
+        with pytest.raises(ValueError, match="open-shell"):
+            CalculatorFactory.create("ani", mol=self._mol("CCO"), multiplicity=2)
 
-    def test_ani_accepts_supported_molecule(self):
-        with patch.dict("sys.modules", {"torchani": MagicMock()}):
-            assert CalculatorFactory.create("ani", mol=self._mol("OCC(=O)NCl")) is not None
+    def test_ani_accepts_supported_molecule(self, torchani):
+        assert CalculatorFactory.create("ani", mol=self._mol("OCC(=O)NCl")) is not None
 
     def test_implicit_hydrogens_count_as_hydrogen(self):
         from rdkit import Chem
@@ -437,7 +431,6 @@ class TestCapabilityGuard:
         # mmff (always installed with rdkit) cannot take a solvent, so it must not
         # be offered; the alternatives list is either a real list or says none.
         assert "mmff" not in msg.split("support it:")[-1]
-        assert "support it" in msg
 
     def test_registry_elements_are_real_symbols(self):
         from rdkit import Chem

@@ -229,8 +229,9 @@ def build_parser() -> ArgumentParser:
         help="Implicit solvent model (e.g. 'water'). Default: gas phase (no "
         "solvent). Supported by gfn2 and gfnff (via xtb's native GBSA/ALPB "
         "solvent keyword) and psi4 methods (via DDX continuum solvation); not "
-        "supported by gfn0 (no fitted GBSA parameters), ani, aimnet2, mmff, "
-        "or uff.",
+        "supported by: "
+        + ", ".join(m for m in available_methods if not CalculatorFactory.spec(m).supports_solvent)
+        + ".",
     )
 
     # Flags below set RunOptions fields: each `dest` is the field name and its default
