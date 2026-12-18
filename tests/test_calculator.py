@@ -191,6 +191,24 @@ class TestCalculatorFactory:
             with pytest.raises(ValueError, match="open-shell"):
                 CalculatorFactory.create("aimnet2", multiplicity=2)
 
+    def test_create_aimnet2nse_passes_charge_and_multiplicity(self):
+        """AIMNet2-NSE is spin-aware: a radical is accepted and its multiplicity
+        reaches the AIMNet2ASE constructor along with the charge."""
+        mock_aimnet2_class = MagicMock()
+        mock_module = MagicMock()
+        mock_module.AIMNet2ASE = mock_aimnet2_class
+
+        with patch.dict("sys.modules", {"aimnet.calculators": mock_module, "aimnet": MagicMock()}):
+            calc = CalculatorFactory.create("aimnet2nse", charge=1, multiplicity=2)
+            assert calc is not None
+            mock_aimnet2_class.assert_called_once_with("aimnet2nse", charge=1, mult=2)
+
+    def test_aimnet2_open_shell_error_suggests_nse(self):
+        """Refusing a radical on plain AIMNet2 should point at the NSE model."""
+        with patch.dict("sys.modules", {"aimnet.calculators": MagicMock(), "aimnet": MagicMock()}):
+            with pytest.raises(ValueError, match="support it:.*aimnet2nse"):
+                CalculatorFactory.create("aimnet2", multiplicity=2)
+
     def test_create_invalid_method(self):
         """Test that an unregistered/unavailable method raises ValueError."""
         with pytest.raises(ValueError, match="not available"):
@@ -292,6 +310,16 @@ class TestCalculatorFactoryIntegration:
         calc = CalculatorFactory.create("ani")
         assert calc is not None
         assert hasattr(calc, "get_potential_energy")
+
+    @pytest.mark.slow
+    def test_create_aimnet2nse_real(self):
+        """A real AIMNet2-NSE calculator evaluates a doublet radical (methyl)."""
+        pytest.importorskip("aimnet")
+        from ase.build import molecule
+
+        atoms = molecule("CH3")
+        atoms.calc = CalculatorFactory.create("aimnet2nse", multiplicity=2)
+        assert abs(atoms.get_potential_energy()) > 0
 
     @pytest.mark.slow
     def test_create_aimnet2_real(self):

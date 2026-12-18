@@ -252,13 +252,24 @@ def _ani(mol, num_threads, charge, multiplicity, solvent):
 
 def _aimnet2(mol, num_threads, charge, multiplicity, solvent):
     # AIMNet2's ASE calculator takes the total charge in its constructor (it is a
-    # charge-aware potential). Spin/multiplicity is not part of the documented
-    # AIMNet2ASE API, so only charge is passed (the registry refuses open-shell
-    # molecules rather than silently evaluating them as closed-shell); the charge
-    # stamped on the Atoms by structure.apply_charge_spin is redundant but harmless.
+    # charge-aware potential). The plain model is closed-shell: AIMNet2ASE accepts
+    # `mult` but the model ignores it (with only a warning), so the registry refuses
+    # open-shell molecules for it -- use aimnet2nse. The charge stamped on the Atoms
+    # (atoms.info["charge"], which AIMNet2ASE reads first) agrees with `charge`.
     from aimnet.calculators import AIMNet2ASE
 
     return AIMNet2ASE("aimnet2", charge=charge)
+
+
+def _aimnet2nse(mol, num_threads, charge, multiplicity, solvent):
+    # AIMNet2-NSE: the open-shell (spin-aware) AIMNet2 model, which does consume the
+    # multiplicity (2S+1). "aimnet2nse" is the legacy alias, resolved by both older
+    # and current aimnet releases (current canonical name: "aimnet2-nse").
+    # AIMNet2ASE lets atoms.info["mult"/"spin"] override `mult`; bouquet never sets
+    # those keys, so the constructor value is the one used.
+    from aimnet.calculators import AIMNet2ASE
+
+    return AIMNet2ASE("aimnet2nse", charge=charge, mult=multiplicity)
 
 
 def _xtb(method: str):
@@ -332,9 +343,17 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             builder=_aimnet2,
             category="ml",
             requires=("aimnet.calculators",),
-            description="AIMNet2 neural network potential",
+            description="AIMNet2 neural network potential (closed-shell)",
             elements=_AIMNET2_ELEMENTS,
             supports_open_shell=False,
+            supports_solvent=False,
+        ),
+        "aimnet2nse": MethodSpec(
+            builder=_aimnet2nse,
+            category="ml",
+            requires=("aimnet.calculators",),
+            description="AIMNet2-NSE neural network potential (open-shell, spin-aware)",
+            elements=_AIMNET2_ELEMENTS,
             supports_solvent=False,
         ),
         # ---- xTB -------------------------------------------------------------
