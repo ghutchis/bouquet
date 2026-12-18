@@ -67,9 +67,12 @@ def _load(xyz: str, smiles: str, method: str):
     ase.io.write(clean, ase.io.read(xyz, index=0), format="xyz", comment=Path(xyz).stem)
     atoms, mol = get_initial_structure_from_file(str(clean))
     charge = Chem.GetFormalCharge(Chem.MolFromSmiles(smiles)) if smiles else 0
-    apply_charge_spin(atoms, charge, default_multiplicity(atoms, charge))
+    multiplicity = default_multiplicity(atoms, charge)
+    apply_charge_spin(atoms, charge, multiplicity)
     dihedrals = detect_dihedrals(mol)
-    calc = CalculatorFactory.create(method, mol)
+    # Forward the resolved state so the capability guard and the builder see it
+    # (the factory defaults are a neutral singlet).
+    calc = CalculatorFactory.create(method, mol, charge=charge, multiplicity=multiplicity)
     anchor = dihedral_angles(atoms, dihedrals)
     _STATE["v"] = (atoms, dihedrals, calc, anchor)
     return _STATE["v"]
