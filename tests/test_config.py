@@ -286,6 +286,20 @@ class TestValidation:
             relax=False,
         )
 
+    def test_solvent_gradients_refused_without_validated_solvent_forces(self):
+        """Gradient labels are the energy calculator's forces even without relaxation."""
+        from bouquet.config import RunOptions
+
+        with pytest.raises(ValueError, match="--solvent with --use-gradients"):
+            Configuration(
+                smiles="CCCC",
+                energy_method="b3lyp",
+                optimizer_method="b3lyp",
+                solvent="water",
+                relax=False,
+                run=RunOptions(use_gradients=True),
+            )
+
     def test_non_conservative_forces_rejected_with_gradients(self, monkeypatch):
         """A direct-force method's projected gradients would not match its energies."""
         import dataclasses

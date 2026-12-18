@@ -432,6 +432,26 @@ class TestCapabilityGuard:
         # be offered; the alternatives list is either a real list or says none.
         assert "mmff" not in msg.split("support it:")[-1]
 
+    @pytest.mark.parametrize("method", ["mmff", "uff"])
+    def test_rdkit_force_fields_refuse_open_shell(self, method):
+        from bouquet.calculator import check_capabilities
+
+        with pytest.raises(ValueError, match=f"'{method}' does not support open-shell"):
+            check_capabilities(method, multiplicity=2)
+
+    @pytest.mark.parametrize("method", ["mmff", "uff"])
+    def test_rdkit_force_fields_charge_must_match_formal_charge(self, method):
+        """RDKit force fields take their charge from the molecule, so an ion is
+        accepted at its formal charge and refused at any other."""
+        from bouquet.calculator import check_capabilities
+
+        ion = self._mol("C[NH3+]")
+        check_capabilities(method, mol=ion, charge=1)
+        with pytest.raises(ValueError, match=r"formal charges \(\+1\).*charge=\+0"):
+            check_capabilities(method, mol=ion, charge=0)
+        with pytest.raises(ValueError, match=r"formal charges \(\+0\).*charge=-1"):
+            check_capabilities(method, mol=self._mol("CCO"), charge=-1)
+
     def test_registry_elements_are_real_symbols(self):
         from rdkit import Chem
 

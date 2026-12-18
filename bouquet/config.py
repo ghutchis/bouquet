@@ -800,6 +800,20 @@ class Configuration:
                 "(non-conservative), so its projected torsion gradients would not "
                 "match its energies. Drop --use-gradients or use another --energy."
             )
+        # The gradient labels are the energy calculator's forces, with or without
+        # relaxation, so they too need validated solvation gradients.
+        if (
+            self.solvent is not None
+            and self.run.use_gradients
+            and energy_spec
+            and not energy_spec.supports_solvent_forces
+        ):
+            raise ValueError(
+                "--solvent with --use-gradients is not supported for "
+                f"--energy {self.energy_method!r}: the gradient labels are its forces, "
+                "and its solvation gradients are not validated. Drop --solvent, drop "
+                "--use-gradients, or use another --energy (e.g. gfn2/gfnff)."
+            )
 
         # Relaxation needs forces from the optimizer calculator at every step.
         optimizer_spec = CalculatorFactory.spec(self.optimizer_method)

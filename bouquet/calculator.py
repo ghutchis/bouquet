@@ -38,6 +38,9 @@ class MethodSpec:
     # rather than silently computing something else (e.g. ANI-2x has no charge input).
     elements: frozenset[str] | None = None  # element symbols covered; None = any
     supports_charge: bool = True  # a net charge reaches the calculation
+    # The calculator takes its net charge from the RDKit molecule's formal charges
+    # (not from the requested charge), so only a charge that matches them reaches it.
+    charge_from_molecule: bool = False
     supports_open_shell: bool = True  # multiplicity > 1 reaches the calculation
     supports_solvent: bool = True  # --solvent reaches the calculation
     # Solvated forces are validated, so --solvent may be combined with relaxation on
@@ -183,6 +186,7 @@ def _capability_violations(
     spec: MethodSpec,
     *,
     elements: frozenset[str] | None,
+    formal_charge: int | None,
     charge: int,
     multiplicity: int,
     solvent: str | None,
@@ -198,6 +202,11 @@ def _capability_violations(
             )
     if charge != 0 and not spec.supports_charge:
         reasons.append(f"does not support charged molecules (charge={charge:+d})")
+    if spec.charge_from_molecule and formal_charge is not None and charge != formal_charge:
+        reasons.append(
+            f"takes its charge from the molecule's formal charges ({formal_charge:+d}), "
+            f"so it cannot represent charge={charge:+d}"
+        )
     if multiplicity != 1 and not spec.supports_open_shell:
         reasons.append(f"does not support open-shell molecules (multiplicity={multiplicity})")
     if solvent is not None and not spec.supports_solvent:
@@ -215,16 +224,27 @@ def check_capabilities(
 ) -> None:
     """Raise ValueError if `method` cannot evaluate this molecule as specified.
 
-    Elements are checked only when `mol` is given. An unknown method is left to
+    Elements, and the formal charge of methods that take their charge from the
+    molecule, are checked only when `mol` is given. An unknown method is left to
     the caller (CalculatorFactory.create reports it with the available list).
     """
     spec = _FULL_REGISTRY.get(method)
     if spec is None:
         return
     elements = _molecule_elements(mol)
-    reasons = _capability_violations(
-        spec, elements=elements, charge=charge, multiplicity=multiplicity, solvent=solvent
+    formal_charge = None
+    if mol is not None:
+        from rdkit import Chem
+
+        formal_charge = Chem.GetFormalCharge(mol)
+    system = dict(
+        elements=elements,
+        formal_charge=formal_charge,
+        charge=charge,
+        multiplicity=multiplicity,
+        solvent=solvent,
     )
+    reasons = _capability_violations(spec, **system)
     if not reasons:
         return
     # Point at the installed methods that can run this system, so the error is
@@ -232,9 +252,7 @@ def check_capabilities(
     alternatives = sorted(
         name
         for name, other in _build_available_registry().items()
-        if not _capability_violations(
-            other, elements=elements, charge=charge, multiplicity=multiplicity, solvent=solvent
-        )
+        if not _capability_violations(other, **system)
     )
     hint = (
         f" Installed methods that support it: {', '.join(alternatives)}."
@@ -428,7 +446,11 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="forcefield",
             requires=("rdkit",),
             description="MMFF94 force field",
-            # Unsupported atom types are refused by RDKit's own parameter setup.
+            # Unsupported atom types are refused by RDKit's own parameter setup. The
+            # force field is built from the molecule's bonds and formal charges, so it
+            # has no spin input and no way to take a different net charge.
+            charge_from_molecule=True,
+            supports_open_shell=False,
             supports_solvent=False,
         ),
         "uff": MethodSpec(
@@ -436,6 +458,8 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="forcefield",
             requires=("rdkit",),
             description="Universal force field",
+            charge_from_molecule=True,
+            supports_open_shell=False,
             supports_solvent=False,
         ),
     }
