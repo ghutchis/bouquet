@@ -256,6 +256,25 @@ class TestValidation:
             run=RunOptions(use_gradients=True),
         )
 
+    def test_non_conservative_forces_rejected_with_gradients(self, monkeypatch):
+        """A direct-force method's projected gradients would not match its energies."""
+        import dataclasses
+
+        from bouquet import calculator
+        from bouquet.config import RunOptions
+
+        spec = dataclasses.replace(calculator._FULL_REGISTRY["mmff"], conservative_forces=False)
+        monkeypatch.setitem(calculator._FULL_REGISTRY, "mmff", spec)
+        with pytest.raises(ValueError, match="non-conservative"):
+            Configuration(
+                smiles="CCCC",
+                energy_method="mmff",
+                optimizer_method="mmff",
+                run=RunOptions(use_gradients=True),
+            )
+        # Without gradients the same method is fine.
+        Configuration(smiles="CCCC", energy_method="mmff", optimizer_method="mmff")
+
     def test_cli_reports_cross_field_errors_as_usage_errors(self, capsys):
         from bouquet.cli import main
 

@@ -1,7 +1,10 @@
 """Factory for creating ASE calculators with capability detection.
 
 To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()
-factories) and register it in _build_full_registry().
+factories) and register it in _build_full_registry(), declaring its capabilities
+(elements, charge, open-shell, solvent, conservative forces) on the MethodSpec.
+CalculatorFactory.create() refuses a molecule the method cannot represent, so
+builders need no capability checks of their own.
 """
 
 from __future__ import annotations
@@ -33,6 +36,26 @@ class MethodSpec:
     requires: tuple[str, ...] = ()  # importable Python modules
     executables: tuple[str, ...] = ()  # CLI tools that must be on PATH (e.g. gcp)
     description: str = ""
+    # ---- Capabilities, enforced by check_capabilities() before building ----
+    # A method that cannot represent the molecule must refuse it, not compute
+    # something else: ANI-2x has no charge input, so a cation would otherwise be
+    # evaluated as the neutral molecule with no error at all.
+    elements: frozenset[str] | None = None  # element symbols covered; None = any
+    supports_charge: bool = True  # a net charge reaches the calculation
+    supports_open_shell: bool = True  # multiplicity > 1 reaches the calculation
+    supports_solvent: bool = True  # --solvent reaches the calculation
+    # Forces are exact derivatives of the energy (-dE/dx). The gradient-enhanced GP
+    # projects forces onto torsions and treats the result as dE/dtheta, so a model
+    # whose forces come from a separate (direct-force) head would feed it gradient
+    # labels inconsistent with its values. See Configuration's --use-gradients check.
+    conservative_forces: bool = True
+
+
+# Published element coverage of the fixed-element ML potentials.
+_ANI2X_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "S", "Cl"})
+_AIMNET2_ELEMENTS = frozenset(
+    {"H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "As", "Se", "Br", "I"}
+)
 
 
 # ---- Dependency checking ----------------------------------------------------
@@ -143,30 +166,102 @@ def _solvated_psi4_class():
 # ---- Builders ---------------------------------------------------------------
 
 
-def _no_solvent(method_name: str, solvent: str | None) -> None:
-    if solvent is not None:
-        raise ValueError(f"{method_name} does not support implicit solvent models")
+def _molecule_elements(mol: Chem.Mol | None) -> frozenset[str] | None:
+    """Element symbols in `mol` (None when no molecule is given)."""
+    if mol is None:
+        return None
+    symbols = {atom.GetSymbol() for atom in mol.GetAtoms()}
+    # Implicit hydrogens are still atoms the calculator will see.
+    if any(atom.GetTotalNumHs() for atom in mol.GetAtoms()):
+        symbols.add("H")
+    return frozenset(symbols)
+
+
+def _capability_violations(
+    spec: MethodSpec,
+    *,
+    elements: frozenset[str] | None,
+    charge: int,
+    multiplicity: int,
+    solvent: str | None,
+) -> list[str]:
+    """Why `spec` cannot evaluate this system, one reason per entry (empty = it can)."""
+    reasons = []
+    if spec.elements is not None and elements is not None:
+        missing = sorted(elements - spec.elements)
+        if missing:
+            reasons.append(
+                f"does not cover element(s) {', '.join(missing)} "
+                f"(covers {', '.join(sorted(spec.elements))})"
+            )
+    if charge != 0 and not spec.supports_charge:
+        reasons.append(f"does not support charged molecules (charge={charge:+d})")
+    if multiplicity != 1 and not spec.supports_open_shell:
+        reasons.append(f"does not support open-shell molecules (multiplicity={multiplicity})")
+    if solvent is not None and not spec.supports_solvent:
+        reasons.append("does not support implicit solvent models")
+    return reasons
+
+
+def check_capabilities(
+    method: str,
+    *,
+    mol: Chem.Mol | None = None,
+    charge: int = 0,
+    multiplicity: int = 1,
+    solvent: str | None = None,
+) -> None:
+    """Raise ValueError if `method` cannot evaluate this molecule as specified.
+
+    Elements are checked only when `mol` is given. An unknown method is left to
+    the caller (CalculatorFactory.create reports it with the available list).
+    """
+    spec = _FULL_REGISTRY.get(method)
+    if spec is None:
+        return
+    elements = _molecule_elements(mol)
+    reasons = _capability_violations(
+        spec, elements=elements, charge=charge, multiplicity=multiplicity, solvent=solvent
+    )
+    if not reasons:
+        return
+    # Point at the installed methods that can run this system, so the error is
+    # actionable rather than just a refusal.
+    alternatives = sorted(
+        name
+        for name, other in _build_available_registry().items()
+        if not _capability_violations(
+            other, elements=elements, charge=charge, multiplicity=multiplicity, solvent=solvent
+        )
+    )
+    hint = (
+        f" Installed methods that support it: {', '.join(alternatives)}."
+        if alternatives
+        else " No installed method supports it."
+    )
+    raise ValueError(f"Method '{method}' {'; '.join(reasons)}.{hint}")
 
 
 def _ani(mol, num_threads, charge, multiplicity, solvent):
-    _no_solvent("ANI-2x", solvent)
+    # Neutral, closed-shell, gas phase, fixed elements: enforced by the registry
+    # capabilities, since ANI-2x takes no charge or spin input at all.
     import torchani
 
     return torchani.models.ANI2x().ase()
 
 
 def _aimnet2(mol, num_threads, charge, multiplicity, solvent):
-    _no_solvent("AIMNet2", solvent)
     # AIMNet2's ASE calculator takes the total charge in its constructor (it is a
     # charge-aware potential). Spin/multiplicity is not part of the documented
-    # AIMNet2ASE API, so only charge is passed; the charge stamped on the Atoms by
-    # structure.apply_charge_spin is redundant here but harmless.
+    # AIMNet2ASE API, so only charge is passed (the registry refuses open-shell
+    # molecules rather than silently evaluating them as closed-shell); the charge
+    # stamped on the Atoms by structure.apply_charge_spin is redundant but harmless.
     from aimnet.calculators import AIMNet2ASE
 
     return AIMNet2ASE("aimnet2", charge=charge)
 
 
-def _xtb(method: str, supports_solvent: bool = True):
+def _xtb(method: str):
     # xtb's ASE calculator takes neither charge nor spin in its constructor -- it
     # reads them from each Atoms it evaluates (sum of initial charges / magnetic
     # moments). So the builder ignores the charge/multiplicity args; those are
@@ -174,11 +269,9 @@ def _xtb(method: str, supports_solvent: bool = True):
     #
     # GFN0-xTB has no fitted GBSA/ALPB solvation parameters -- passing a solvent
     # reaches xtb's Fortran layer and fails there with an opaque
-    # "Cannot construct calculator for xtb" InputError, so it's rejected here
-    # with a clearer message instead (GFN2-xTB and GFN-FF do support it).
+    # "Cannot construct calculator for xtb" InputError, so its registry entry sets
+    # supports_solvent=False (GFN2-xTB and GFN-FF do support it).
     def builder(mol, num_threads, charge, multiplicity, solvent):
-        if not supports_solvent:
-            _no_solvent(method, solvent)
         from xtb.ase.calculator import XTB
 
         kwargs = {"method": method}
@@ -210,7 +303,6 @@ def _rdkit(class_name: str, label: str):
     """Registry builder for an RDKit force field (needs the RDKit molecule)."""
 
     def builder(mol, num_threads, charge, multiplicity, solvent):
-        _no_solvent(label, solvent)
         if mol is None:
             raise ValueError(f"{label} requires RDKit molecule")
         import bouquet.calc_rdkit
@@ -231,12 +323,19 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="ml",
             requires=("torchani",),
             description="ANI-2x neural network potential",
+            elements=_ANI2X_ELEMENTS,
+            supports_charge=False,
+            supports_open_shell=False,
+            supports_solvent=False,
         ),
         "aimnet2": MethodSpec(
             builder=_aimnet2,
             category="ml",
             requires=("aimnet.calculators",),
             description="AIMNet2 neural network potential",
+            elements=_AIMNET2_ELEMENTS,
+            supports_open_shell=False,
+            supports_solvent=False,
         ),
         # ---- xTB -------------------------------------------------------------
         "gfn2": MethodSpec(
@@ -246,10 +345,11 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             description="GFN2-xTB tight-binding method",
         ),
         "gfn0": MethodSpec(
-            builder=_xtb("GFN0xTB", supports_solvent=False),
+            builder=_xtb("GFN0xTB"),
             category="semiempirical",
             requires=("xtb.ase.calculator",),
             description="GFN0-xTB very fast tight-binding",
+            supports_solvent=False,
         ),
         "gfnff": MethodSpec(
             builder=_xtb("gfnff"),
@@ -311,12 +411,15 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="forcefield",
             requires=("rdkit",),
             description="MMFF94 force field",
+            # Unsupported atom types are refused by RDKit's own parameter setup.
+            supports_solvent=False,
         ),
         "uff": MethodSpec(
             builder=_rdkit("RDKitUFFCalculator", "UFF"),
             category="forcefield",
             requires=("rdkit",),
             description="Universal force field",
+            supports_solvent=False,
         ),
     }
 
@@ -362,7 +465,16 @@ class CalculatorFactory:
                 f"Method '{method}' is not available. Available methods: {available}"
             ) from None
 
+        check_capabilities(
+            method, mol=mol, charge=charge, multiplicity=multiplicity, solvent=solvent
+        )
         return spec.builder(mol, num_threads, charge, multiplicity, solvent)
+
+    @classmethod
+    def has_conservative_forces(cls, method: str) -> bool:
+        """Whether `method`'s forces are exact energy derivatives (unknown -> True)."""
+        spec = _FULL_REGISTRY.get(method)
+        return spec is None or spec.conservative_forces
 
     @classmethod
     def available_methods(cls) -> tuple[str, ...]:

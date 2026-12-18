@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from bouquet.calculator import CalculatorFactory
+from bouquet.calculator import CalculatorFactory, check_capabilities
 from bouquet.config import DEFAULT_MIN_AUTO_BO_STEPS, Configuration, auto_total_budget
 
 if TYPE_CHECKING:
@@ -173,6 +173,18 @@ def prepare(config: Configuration) -> PreparedRun:
         config.multiplicity = default_multiplicity(candidates[0], config.charge)
     for cand in candidates:
         apply_charge_spin(cand, config.charge, config.multiplicity)
+
+    # Refuse a method that cannot represent this molecule (elements, charge, spin,
+    # solvent) now, for BOTH roles: the optimizer calculator is otherwise only
+    # built after the initial-design work, so its refusal would come late.
+    for method in dict.fromkeys((config.energy_method, config.optimizer_method)):
+        check_capabilities(
+            method,
+            mol=mol,
+            charge=config.charge,
+            multiplicity=config.multiplicity,
+            solvent=config.solvent,
+        )
 
     # The energy calculator scores the start-structure candidates (single points
     # only); the optimizer calculator is built just before the search.

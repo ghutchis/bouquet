@@ -780,6 +780,20 @@ class Configuration:
                 f"--optimizer {self.energy_method}, or drop --use-gradients / --relax."
             )
 
+        # The projected torsion gradient is dE/dtheta only if the calculator's forces
+        # are exact derivatives of its energy. A direct-force model breaks that
+        # identity and would feed the GP gradient labels inconsistent with its values.
+        if self.run.use_gradients:
+            from bouquet.calculator import CalculatorFactory
+
+            if not CalculatorFactory.has_conservative_forces(self.energy_method):
+                raise ValueError(
+                    f"--use-gradients requires a method whose forces are exact energy "
+                    f"derivatives; {self.energy_method!r} predicts forces separately "
+                    "(non-conservative), so its projected torsion gradients would not "
+                    "match its energies. Drop --use-gradients or use another --energy."
+                )
+
         # Relaxation needs forces from the optimizer calculator at every step, and
         # psi4's DDX solvation is only validated for single-point energies.
         if self.solvent is not None and self.relax:
