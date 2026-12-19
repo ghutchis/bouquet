@@ -16,7 +16,7 @@ import sys
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,6 +42,9 @@ class MethodSpec:
     # ---- Capabilities: a method refuses what it cannot represent (check_capabilities)
     # rather than silently computing something else (e.g. ANI-2x has no charge input).
     elements: frozenset[str] | None = None  # element symbols covered; None = any
+    # For a model file of unknown coverage: reads `elements` from the model, called
+    # only when a molecule's elements are checked (it may load the model).
+    elements_from_model: Callable[[], frozenset[str]] | None = None
     supports_charge: bool = True  # a net charge reaches the calculation
     # The calculator takes its net charge from the RDKit molecule's formal charges
     # (not from the requested charge), so only a charge that matches them reaches it.
@@ -237,6 +240,8 @@ def check_capabilities(
     if spec is None:
         return
     elements = _molecule_elements(mol)
+    if elements is not None and spec.elements is None and spec.elements_from_model:
+        spec = dataclasses.replace(spec, elements=spec.elements_from_model())
     formal_charge = None
     if mol is not None:
         from rdkit import Chem
@@ -355,11 +360,7 @@ def _rdkit(class_name: str, label: str):
 @dataclass(frozen=True)
 class _ModelFile:
     url: str  # pinned to a commit, not a branch, so the bytes match sha256
-    sha256: str
-
-    @property
-    def filename(self) -> str:
-        return self.url.rsplit("/", 1)[-1]
+    sha256: str | None = None  # None: an arbitrary URL with no known checksum
 
 
 # Egret-1 (Rowan; MIT license): https://github.com/rowansci/egret-public
@@ -379,9 +380,9 @@ _MACEOFF24_MEDIUM = _ModelFile(
 # loaded models, so a new checkpoint cannot drift out of sync with it).
 _MACE_ORGANIC_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "P", "S", "Cl", "Br", "I"})
 
-# Prefix of the generic key that loads any MACE model file: "mace:<path-or-url>".
-MACE_PREFIX = "mace:"
-_MACE_REQUIRES = ("mace.calculators",)
+# The generic key that loads any MACE model file: "mace:<path-or-url>".
+_MACE_PREFIX = "mace:"
+_MACE_KEY_TEMPLATE = f"{_MACE_PREFIX}<path-or-url>"
 
 
 def model_cache_dir() -> Path:
@@ -395,78 +396,74 @@ def model_cache_dir() -> Path:
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
     with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
-def _fetch_model(url: str, filename: str, sha256: str | None) -> Path:
-    """The cached copy of `url`, downloading it on first use.
+def _fetch_model(model: _ModelFile, filename: str) -> Path:
+    """The cached copy of `model` (as `filename`), downloading it on first use.
 
     The download goes to a temporary name and is renamed into place only once
-    complete (and verified, when `sha256` is given), so concurrent workers never
-    read a partial file.
+    complete (and verified, when a checksum is known), so concurrent workers
+    never read a partial file.
     """
     path = model_cache_dir() / filename
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{filename}.{os.getpid()}.part")
         try:
-            with urllib.request.urlopen(url, timeout=60) as response, open(tmp, "wb") as fh:
+            with urllib.request.urlopen(model.url, timeout=60) as response, open(tmp, "wb") as fh:
                 shutil.copyfileobj(response, fh)
-            if sha256 is not None and _sha256(tmp) != sha256:
-                raise RuntimeError(f"Downloaded {url} does not match its expected SHA-256")
+            if model.sha256 is not None and _sha256(tmp) != model.sha256:
+                raise RuntimeError(f"Downloaded {model.url} does not match its expected SHA-256")
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
-    elif sha256 is not None and _sha256(path) != sha256:
+    elif model.sha256 is not None and _sha256(path) != model.sha256:
         raise RuntimeError(
-            f"{path} does not match the expected SHA-256 for {url}; delete it to download it again"
+            f"{path} does not match the expected SHA-256 for {model.url}; "
+            "delete it to download it again"
         )
     return path
 
 
-@cache
-def _mace_model_path(source: _ModelFile | str) -> str:
-    """Local path of a MACE model: a pinned model file, a URL or a local path."""
-    if isinstance(source, _ModelFile):
-        return str(_fetch_model(source.url, source.filename, source.sha256))
-    if source.startswith(("https://", "http://")):
-        # No checksum is known for an arbitrary URL; the URL's hash in the cache
-        # name keeps two models that share a file name apart.
-        tag = hashlib.sha256(source.encode()).hexdigest()[:12]
-        return str(_fetch_model(source, f"{tag}-{source.rsplit('/', 1)[-1]}", None))
-    path = Path(source).expanduser()
-    if not path.is_file():
-        raise ValueError(f"MACE model file not found: {path}")
-    return str(path)
-
-
-def _mace_device() -> str:
+def float64_torch_device() -> str:
+    """The torch device for float64 work: CUDA when available, else the CPU
+    (Apple's MPS has no float64)."""
     import torch
 
-    # MPS has no float64, so Apple GPUs are not used; CUDA runs float64 fine.
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 @cache
-def _mace_model(path: str, device: str):
-    """The loaded float64 MACE model for `path`, once per process: loading is the
-    dominant first-call cost, and the energy and optimizer calculators can share
-    one model (it holds no per-geometry state)."""
+def _mace_model(source: _ModelFile | str):
+    """The loaded float64 MACE model for a pinned model file, a URL or a local
+    path, once per process: loading is the dominant first-call cost, and the
+    energy and optimizer calculators can share one model (it holds no
+    per-geometry state)."""
+    if isinstance(source, _ModelFile):
+        path = _fetch_model(source, source.url.rsplit("/", 1)[-1])
+    elif source.startswith(("https://", "http://")):
+        # No checksum is known for an arbitrary URL; the URL's hash in the cache
+        # name keeps two models that share a file name apart.
+        tag = hashlib.sha256(source.encode()).hexdigest()[:12]
+        path = _fetch_model(_ModelFile(source), f"{tag}-{source.rsplit('/', 1)[-1]}")
+    else:
+        path = Path(source).expanduser()
+        if not path.is_file():
+            raise ValueError(f"MACE model file not found: {path}")
     from mace.calculators import MACECalculator
 
-    return MACECalculator(model_paths=path, device=device, default_dtype="float64").models[0]
+    return MACECalculator(
+        model_paths=str(path), device=float64_torch_device(), default_dtype="float64"
+    ).models[0]
 
 
 def _mace_elements(source: _ModelFile | str) -> frozenset[str]:
     """Element symbols in a MACE model's own atomic-number table."""
     from ase.data import chemical_symbols
 
-    model = _mace_model(_mace_model_path(source), _mace_device())
-    return frozenset(chemical_symbols[int(z)] for z in model.atomic_numbers)
+    return frozenset(chemical_symbols[int(z)] for z in _mace_model(source).atomic_numbers)
 
 
 def _mace(source: _ModelFile | str):
@@ -482,22 +479,28 @@ def _mace(source: _ModelFile | str):
     def builder(mol, num_threads, charge, multiplicity, solvent):
         from mace.calculators import MACECalculator
 
-        device = _mace_device()
-        model = _mace_model(_mace_model_path(source), device)
         return MACECalculator(
-            models=model, device=device, default_dtype="float64", compute_stress=False
+            models=_mace_model(source),
+            device=float64_torch_device(),
+            default_dtype="float64",
+            compute_stress=False,
         )
 
     return builder
 
 
-def _mace_spec(source: _ModelFile | str, description: str, elements: frozenset[str] | None):
+def _mace_spec(
+    source: _ModelFile | str, description: str, elements: frozenset[str] | None = None
+) -> MethodSpec:
+    """A MACE entry. Without a hard-coded `elements`, coverage is read from the
+    model itself, and only once a molecule needs checking (that loads the model)."""
     return MethodSpec(
         builder=_mace(source),
         category="ml",
-        requires=_MACE_REQUIRES,
+        requires=("mace.calculators",),
         description=description,
         elements=elements,
+        elements_from_model=None if elements else partial(_mace_elements, source),
         supports_charge=False,
         supports_open_shell=False,
         supports_solvent=False,
@@ -506,27 +509,18 @@ def _mace_spec(source: _ModelFile | str, description: str, elements: frozenset[s
 
 @cache
 def _generic_mace_spec(source: str) -> MethodSpec:
-    """The MethodSpec of "mace:<source>", any MACE model file or URL.
-
-    Its element coverage is read from the model itself, so resolving the spec
-    loads the model (once per process). A model of unknown training is assumed
-    neutral and closed-shell, like the named MACE entries.
-    """
-    if not source:
-        raise ValueError(
-            f"'{MACE_PREFIX}' needs a model file or URL, e.g. mace:/path/to/file.model"
-        )
-    spec = _mace_spec(source, f"MACE model {source}", None)
-    if not _check_requirements(spec):
-        return spec  # not installed: CalculatorFactory.create reports it
-    return dataclasses.replace(spec, elements=_mace_elements(source))
+    """The MethodSpec of "mace:<source>", any MACE model file or URL; a model of
+    unknown training is assumed neutral and closed-shell, like the named ones."""
+    return _mace_spec(source, f"MACE model {source}")
 
 
 def _resolve_spec(method: str) -> MethodSpec | None:
-    """The MethodSpec for `method`: a registry entry or a "mace:<source>" key."""
+    """The MethodSpec for `method`: a registry entry or a "mace:<source>" key.
+    Cheap: no model is loaded."""
     spec = _FULL_REGISTRY.get(method)
-    if spec is None and method.startswith(MACE_PREFIX):
-        return _generic_mace_spec(method[len(MACE_PREFIX) :])
+    if spec is None and method.startswith(_MACE_PREFIX):
+        if source := method.removeprefix(_MACE_PREFIX):
+            return _generic_mace_spec(source)
     return spec
 
 
@@ -723,14 +717,18 @@ class CalculatorFactory:
     def is_available(cls, method: str) -> bool:
         """Whether `method` names an installed method: a registry entry, or a
         "mace:<path-or-url>" key when mace-torch is installed (no model is loaded,
-        so a missing file is reported later, when the spec is resolved)."""
-        if method.startswith(MACE_PREFIX):
-            return len(method) > len(MACE_PREFIX) and all(map(_module_available, _MACE_REQUIRES))
-        return method in _build_available_registry()
+        so a missing file is reported when the calculator is built)."""
+        spec = _resolve_spec(method)
+        return spec is not None and _check_requirements(spec)
 
     @classmethod
     def describe_methods(cls) -> dict[str, str]:
-        return {name: spec.description for name, spec in _build_available_registry().items()}
+        """Installed methods and their descriptions, including the open-ended
+        "mace:<path-or-url>" key when mace-torch is installed."""
+        out = {name: spec.description for name, spec in _build_available_registry().items()}
+        if cls.is_available(_MACE_KEY_TEMPLATE):
+            out[_MACE_KEY_TEMPLATE] = "any MACE model file"
+        return out
 
     @classmethod
     def methods_by_category(cls) -> dict[str, tuple[str, ...]]:

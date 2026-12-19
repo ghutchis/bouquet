@@ -8,7 +8,7 @@ from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError, BooleanOptiona
 from dataclasses import fields
 from pathlib import Path
 
-from bouquet.calculator import MACE_PREFIX, CalculatorFactory
+from bouquet.calculator import CalculatorFactory
 from bouquet.config import (
     DEFAULT_CLASH_RATIO,
     DEFAULT_ENERGY_METHOD,
@@ -76,8 +76,9 @@ def build_parser() -> ArgumentParser:
     """Build the bouquet CLI argument parser (kept free of heavy imports)."""
     available_methods = CalculatorFactory.available_methods()
     method_list = "{" + ",".join(available_methods) + "}"
-    if CalculatorFactory.is_available(f"{MACE_PREFIX}model"):
-        method_list += f", or {MACE_PREFIX}<path-or-url> for any MACE model file"
+    for key, description in CalculatorFactory.describe_methods().items():
+        if key not in available_methods:  # an open-ended key, e.g. mace:<path-or-url>
+            method_list += f", or {key} for {description}"
 
     parser = ArgumentParser(description="Optimize molecular conformers using Bayesian optimization")
     groups = {
@@ -573,10 +574,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.list_methods:
-        for name, desc in sorted(CalculatorFactory.describe_methods().items()):
-            print(f"{name:10s} {desc}")
-        if CalculatorFactory.is_available(f"{MACE_PREFIX}model"):
-            print(f"{MACE_PREFIX}<path-or-url>  any MACE model file")
+        methods = CalculatorFactory.describe_methods()
+        width = max(map(len, methods))
+        for name, desc in sorted(methods.items()):
+            print(f"{name:{width}s} {desc}")
         return
 
     try:

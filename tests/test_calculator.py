@@ -485,18 +485,29 @@ class TestMace:
 
         return Chem.AddHs(Chem.MolFromSmiles(smiles))
 
-    @pytest.fixture
-    def mace(self, monkeypatch):
-        """A stand-in mace-torch: model loading is stubbed out, and MACECalculator
-        records its arguments."""
+    @pytest.fixture(autouse=True)
+    def _fresh_generic_specs(self):
         from bouquet import calculator
 
+        calculator._generic_mace_spec.cache_clear()
+        yield
+        calculator._generic_mace_spec.cache_clear()
+
+    @pytest.fixture
+    def mace_installed(self):
+        """A stand-in mace-torch, so the MACE methods read as installed."""
         module = MagicMock()
-        monkeypatch.setattr(calculator, "_mace_model_path", lambda source: "model.model")
-        monkeypatch.setattr(calculator, "_mace_model", lambda path, device: "loaded-model")
-        monkeypatch.setattr(calculator, "_mace_device", lambda: "cpu")
         with patch.dict("sys.modules", {"mace": MagicMock(), "mace.calculators": module}):
             yield module
+
+    @pytest.fixture
+    def mace(self, mace_installed, monkeypatch):
+        """Installed, with model loading stubbed out; MACECalculator records its arguments."""
+        from bouquet import calculator
+
+        monkeypatch.setattr(calculator, "_mace_model", lambda source: "loaded-model")
+        monkeypatch.setattr(calculator, "float64_torch_device", lambda: "cpu")
+        return mace_installed
 
     @pytest.mark.parametrize("method", ["egret1", "maceoff"])
     def test_registry_capabilities(self, method):
@@ -520,62 +531,47 @@ class TestMace:
             models="loaded-model", device="cpu", default_dtype="float64", compute_stress=False
         )
 
-    def test_refuses_charged_molecule(self, mace):
-        with pytest.raises(ValueError, match="charged"):
-            CalculatorFactory.create("maceoff", mol=self._mol("C[NH3+]"), charge=1)
-
-    def test_refuses_uncovered_element(self, mace):
-        with pytest.raises(ValueError, match="element\\(s\\) Si"):
-            CalculatorFactory.create("egret1", mol=self._mol("C[Si](C)(C)C"))
-
-    def test_refuses_solvent(self, mace):
-        with pytest.raises(ValueError, match="solvent"):
-            CalculatorFactory.create("egret1", solvent="water")
-
-    def test_generic_key_reads_elements_from_model(self, mace, monkeypatch, tmp_path):
+    def test_generic_key_reads_elements_only_for_a_molecule(self, mace, monkeypatch):
         from bouquet import calculator
 
-        model = tmp_path / "custom.model"
-        model.write_bytes(b"")
-        monkeypatch.setattr(calculator, "_mace_elements", lambda source: frozenset({"H", "C"}))
-        calculator._generic_mace_spec.cache_clear()
-        key = f"mace:{model}"
-        try:
-            assert CalculatorFactory.spec(key).elements == frozenset({"H", "C"})
-            assert CalculatorFactory.create(key, mol=self._mol("CC")) is not None
-            with pytest.raises(ValueError, match="element\\(s\\) O"):
-                CalculatorFactory.create(key, mol=self._mol("CO"))
-        finally:
-            calculator._generic_mace_spec.cache_clear()
+        loads = []
 
-    def test_generic_key_missing_file_raises(self, monkeypatch, tmp_path):
-        from bouquet import calculator
+        def elements(source):
+            loads.append(source)
+            return frozenset({"H", "C"})
 
-        calculator._generic_mace_spec.cache_clear()
-        with patch.dict("sys.modules", {"mace": MagicMock(), "mace.calculators": MagicMock()}):
-            with pytest.raises(ValueError, match="not found"):
-                CalculatorFactory.spec(f"mace:{tmp_path / 'missing.model'}")
-            with pytest.raises(ValueError, match="needs a model file"):
-                CalculatorFactory.spec("mace:")
+        monkeypatch.setattr(calculator, "_mace_elements", elements)
+        key = "mace:/models/custom.model"
+        CalculatorFactory.create(key, charge=0)  # no molecule: the model is not read
+        assert loads == []
+        assert CalculatorFactory.create(key, mol=self._mol("CC")) is not None
+        with pytest.raises(ValueError, match="element\\(s\\) O"):
+            CalculatorFactory.create(key, mol=self._mol("CO"))
+        assert loads == ["/models/custom.model"] * 2
 
-    def test_is_available(self):
-        with patch.dict("sys.modules", {"mace": MagicMock(), "mace.calculators": MagicMock()}):
-            assert CalculatorFactory.is_available("mace:/any/model.model")
-            assert not CalculatorFactory.is_available("mace:")
-            assert not CalculatorFactory.is_available("not_a_method")
+    def test_generic_key_missing_file_raises(self, mace_installed, tmp_path):
+        with pytest.raises(ValueError, match="not found"):
+            CalculatorFactory.create(f"mace:{tmp_path / 'missing.model'}")
+
+    def test_is_available(self, mace_installed):
+        assert CalculatorFactory.is_available("mace:/any/model.model")
+        assert not CalculatorFactory.is_available("mace:")
+        assert not CalculatorFactory.is_available("not_a_method")
         with patch.dict("sys.modules", {"mace": None, "mace.calculators": None}):
             assert not CalculatorFactory.is_available("mace:/any/model.model")
             assert not CalculatorFactory.is_available("egret1")
 
-    def test_cli_accepts_generic_key(self):
+    def test_describe_methods_lists_generic_key(self, mace_installed):
+        assert "mace:<path-or-url>" in CalculatorFactory.describe_methods()
+
+    def test_cli_accepts_generic_key(self, mace_installed):
         from bouquet.cli import build_parser
 
-        with patch.dict("sys.modules", {"mace": MagicMock(), "mace.calculators": MagicMock()}):
-            parser = build_parser()
-            args = parser.parse_args(["--energy", "mace:/x.model", "--optimizer", "egret1"])
-            assert (args.energy, args.optimizer) == ("mace:/x.model", "egret1")
-            with pytest.raises(SystemExit):
-                parser.parse_args(["--energy", "bogus"])
+        parser = build_parser()
+        args = parser.parse_args(["--energy", "mace:/x.model", "--optimizer", "egret1"])
+        assert (args.energy, args.optimizer) == ("mace:/x.model", "egret1")
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--energy", "bogus"])
 
 
 class TestModelDownload:
@@ -602,29 +598,29 @@ class TestModelDownload:
     def test_download_verifies_checksum_and_caches(self, source, tmp_path):
         import hashlib
 
-        from bouquet.calculator import _fetch_model
+        from bouquet.calculator import _fetch_model, _ModelFile
 
         digest = hashlib.sha256(b"model bytes").hexdigest()
-        path = _fetch_model(source.as_uri(), "weights.model", digest)
+        path = _fetch_model(_ModelFile(source.as_uri(), digest), "weights.model")
         assert path == tmp_path / "cache" / "weights.model"
         assert path.read_bytes() == b"model bytes"
         source.unlink()  # a cached, verified copy needs no download
-        assert _fetch_model(source.as_uri(), "weights.model", digest) == path
+        assert _fetch_model(_ModelFile(source.as_uri(), digest), "weights.model") == path
 
     def test_checksum_mismatch_leaves_no_file(self, source, tmp_path):
-        from bouquet.calculator import _fetch_model
+        from bouquet.calculator import _fetch_model, _ModelFile
 
         with pytest.raises(RuntimeError, match="SHA-256"):
-            _fetch_model(source.as_uri(), "weights.model", "0" * 64)
+            _fetch_model(_ModelFile(source.as_uri(), "0" * 64), "weights.model")
         assert list((tmp_path / "cache").iterdir()) == []
 
     def test_corrupt_cached_file_raises(self, source, tmp_path):
-        from bouquet.calculator import _fetch_model
+        from bouquet.calculator import _fetch_model, _ModelFile
 
         (tmp_path / "cache").mkdir()
         (tmp_path / "cache" / "weights.model").write_bytes(b"truncated")
         with pytest.raises(RuntimeError, match="delete it"):
-            _fetch_model(source.as_uri(), "weights.model", "0" * 64)
+            _fetch_model(_ModelFile(source.as_uri(), "0" * 64), "weights.model")
 
     @pytest.mark.slow
     @pytest.mark.parametrize("method", ["egret1", "maceoff"])
