@@ -504,11 +504,6 @@ class RunOptions:
     # One-rotor-at-a-time rotamer polish of the final structure.
     rotamer_polish: bool = DEFAULT_ROTAMER_POLISH
 
-    # Optimizer for every tight relaxation (--tight-optimizer): "tric" (bouquet.tric,
-    # internal coordinates; takes FixInternals pins as native constraints) or "lbfgs"
-    # (ASE L-BFGS, FixInternals pins).
-    tight_optimizer: str = DEFAULT_TIGHT_OPTIMIZER
-
     # Benchmark-only logging. cert_log_path (--certificate-log) writes a per-BO-step
     # stopping-rule certificate CSV with one lower bound mu - beta*sigma per value in
     # cert_betas (--certificate-betas, comma-separated). geom_log_path
@@ -548,6 +543,12 @@ class RunOptions:
     ensemble_steps: int = DEFAULT_ENSEMBLE_STEPS
     ensemble_diversity: float = DEFAULT_ENSEMBLE_DIVERSITY
     ensemble_explore_mode: str = DEFAULT_ENSEMBLE_EXPLORE_MODE
+
+    # Optimizer for every tight relaxation (--tight-optimizer): "tric" (bouquet.tric,
+    # internal coordinates; takes FixInternals pins as native constraints) or "lbfgs"
+    # (ASE L-BFGS, FixInternals pins). Declared last so the fields before it keep
+    # their positional slots.
+    tight_optimizer: str = DEFAULT_TIGHT_OPTIMIZER
 
     def __post_init__(self):
         _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")

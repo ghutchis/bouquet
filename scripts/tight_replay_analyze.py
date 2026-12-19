@@ -12,8 +12,12 @@ against a baseline arm (default ``lbfgs``):
   more than the ensemble dedup RMSD away (heavy atoms), or with a changed bond set;
 * sanity: the baseline's stage energy drops against the original run's summary CSV.
 
+Only molecules where both stages of both arms finished with status ok enter the
+statistics; the rest are listed as failed pairs.
+
 Go criterion (plans/ml_methods_plan.md, 6.9): Wilcoxon p < 0.05 on wall time with a
-median speedup >= 20%, and no basin losses.
+median speedup >= 20%, no basin losses and no failures of the arm under test. Baseline
+failures do not block it, but the verdict says how many pairs they removed.
 
 Usage (repo root):
     pixi run python scripts/tight_replay_analyze.py [--out tight_replay] [--arm tric]
@@ -38,6 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOSS_KCAL = 0.01  # arm above the baseline by more than this is a basin loss
 SANITY_KCAL = 0.01  # baseline vs the original run
 GO_P, GO_SPEEDUP = 0.05, 0.20
+STAGES = ("pinned", "released")
 
 
 def _boot_median_ci(x: np.ndarray, n: int = 10000, seed: int = 0) -> tuple[float, float]:
@@ -88,19 +93,31 @@ def main() -> None:
     df = pd.read_csv(a.out / "results.csv")
     df = df[df["arm"].isin([base, arm])]
     meta = json.loads((a.out / "meta.json").read_text())
-    # Keep molecules with both arms complete.
-    complete = df.groupby("name")["arm"].nunique().pipe(lambda s: s[s == 2].index)
-    df = df[df["name"].isin(complete)]
-    print(
-        f"{arm} (arm) vs {base} (base): {len(complete)} molecules  ({meta.get('host')}, {meta['versions']})"
-    )
     print("status counts:")
     print(df.groupby(["arm", "status"]).size().to_string(), "\n")
+    # An arm succeeded on a molecule when both of its stages are status ok.
+    ok_arm = df.groupby(["name", "arm"])["status"].agg(
+        lambda s: len(s) == len(STAGES) and (s == "ok").all()
+    )
+    ok_arm = ok_arm.unstack("arm").reindex(columns=[base, arm]).fillna(False).astype(bool)
+    complete = ok_arm.index[ok_arm.all(axis=1)]
+    failed = ok_arm[~ok_arm.all(axis=1)]
+    arm_failed, base_failed = int((~failed[arm]).sum()), int((~failed[base]).sum())
+    print(
+        f"{arm} (arm) vs {base} (base): {len(complete)} molecules with every stage ok  "
+        f"({meta.get('host')}, {meta['versions']})"
+    )
+    if len(failed):
+        print(f"failed pairs (excluded from the statistics): {len(failed)} "
+              f"({arm} failed {arm_failed}, {base} failed {base_failed})")  # fmt: skip
+        rows = df[df["name"].isin(failed.index) & (df["status"] != "ok")]
+        print(rows[["name", "arm", "stage", "status", "error"]].to_string(index=False), "\n")
+    df = df[df["name"].isin(complete)]
 
     tot = df.pivot_table(index=["name", "d"], columns="arm", values=["wall_s", "force_calls"],
                          aggfunc="sum").reset_index()  # fmt: skip
     stage = df.pivot_table(index=["name", "stage"], columns="arm", values="wall_s").reset_index()
-    out: dict = {}
+    out: dict = {"failed_pairs": len(failed), "arm_failed": arm_failed, "base_failed": base_failed}
 
     print(f"== Timing (per-molecule totals of both stages; speedup = 1 - t_{arm}/t_{base})")
     out["wall"] = _paired(tot[("wall_s", base)], tot[("wall_s", arm)])
@@ -194,10 +211,13 @@ def main() -> None:
     out["sanity_mismatches"] = len(bad)
 
     w = out["wall"]
-    go = w["p"] < GO_P and w["speedup_median"] >= GO_SPEEDUP and not len(losses)
+    go = w["p"] < GO_P and w["speedup_median"] >= GO_SPEEDUP and not len(losses) and not arm_failed
+    verdict = "GO" if go else "NO GO"
+    if go and base_failed:
+        verdict += f" (conditional: {base_failed} pairs with a failed {base} excluded)"
     print(f"\n== GO criterion: p={w['p']:.2g} (< {GO_P}), median speedup "
-          f"{w['speedup_median']:.1%} (>= {GO_SPEEDUP:.0%}), basin losses {len(losses)} (0) "
-          f"-> {'GO' if go else 'NO GO'}")  # fmt: skip
+          f"{w['speedup_median']:.1%} (>= {GO_SPEEDUP:.0%}), basin losses {len(losses)} (0), "
+          f"{arm} failures {arm_failed} (0) -> {verdict}")  # fmt: skip
     out["go"] = bool(go)
     (a.out / f"summary_{arm}_vs_{base}.json").write_text(json.dumps(out, indent=2) + "\n")
 

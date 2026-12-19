@@ -21,7 +21,7 @@ so the panel finishes in minutes on GFN-FF. It checks coverage of code paths,
 not search quality.
 
 Wall-clock fields (``structures.csv:time``, ``cert.csv:wall_s`` and ``t_*``,
-``result.json:wall_s``) are excluded from the comparison. An output file that
+``result.json:wall_s`` and ``tight_relax.seconds``) are excluded from the comparison. An output file that
 only the current tree has is reported as a note, not a failure, and so are
 ``run_params.json`` changes, because removing or renaming a flag changes it
 legitimately.
@@ -153,9 +153,18 @@ def _csv_rows(path: Path) -> list[dict]:
         return [{k: v for k, v in row.items() if not _is_timing(k)} for row in csv.DictReader(fp)]
 
 
-def _json_changed_keys(fa: Path, fb: Path, ignore) -> list[str]:
-    ja, jb = json.loads(fa.read_text()), json.loads(fb.read_text())
+def _json_changed_keys(fa: Path, fb: Path, ignore, normalize=lambda j: j) -> list[str]:
+    ja, jb = normalize(json.loads(fa.read_text())), normalize(json.loads(fb.read_text()))
     return sorted(k for k in ja.keys() | jb.keys() if not ignore(k) and ja.get(k) != jb.get(k))
+
+
+def _drop_tight_seconds(result: dict) -> dict:
+    """result.json with ``tight_relax.seconds`` (wall clock) removed; the tight
+    optimizer, count and fallbacks are still compared."""
+    tight = result.get("tight_relax")
+    if isinstance(tight, dict):
+        result["tight_relax"] = {k: v for k, v in tight.items() if k != "seconds"}
+    return result
 
 
 def _compare_run(a: Path, b: Path) -> list[str]:
@@ -173,7 +182,7 @@ def _compare_run(a: Path, b: Path) -> list[str]:
             if changed:
                 print(f"    note {a.name}: run_params keys changed: {changed}")
         elif fname == "result.json":
-            changed = _json_changed_keys(fa, fb, _is_timing)
+            changed = _json_changed_keys(fa, fb, _is_timing, _drop_tight_seconds)
             if changed:
                 problems.append(f"result.json: differs in {changed}")
         elif fname.endswith(".csv"):

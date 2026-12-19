@@ -36,6 +36,10 @@ EV_ANG_TO_HA_BOHR = BOHR / HARTREE
 # Energy rise (Hartree) still treated as no change: SCF noise is far smaller, and a
 # converged step this close to the minimum is accepted rather than rejected.
 ENERGY_TOL = 1e-6
+# Largest pinned-dihedral residual (rad) a geometry may have to count as constrained;
+# _enforce_constraints' Newton loop converges to 1e-10, so only a failed projection
+# misses it (1e-8 rad = 6e-7 deg, well inside the 1e-4 deg pin checks).
+PIN_TOL = 1e-8
 
 
 def _wrap_angle(diff: np.ndarray) -> np.ndarray:
@@ -322,10 +326,15 @@ class InternalCoords:
         # Bridged dihedrals across linear 2-coordinate chains (e.g. R-C#C-R')
         linear_atoms = {j for (_, j, _) in lin_list if len(adj[j]) == 2}
 
-        def walk(end: int, prev: int) -> tuple[int, int]:
+        def walk(end: int, prev: int) -> tuple[int, int] | None:
             """Follow a linear chain from ``end`` (coming from ``prev``) to its first
-            non-linear atom; return (that atom, its predecessor)."""
+            non-linear atom; return (that atom, its predecessor), or None when the chain
+            closes on itself (a ring of linear atoms has no ends to bridge)."""
+            seen = {prev}
             while end in linear_atoms:
+                if end in seen:
+                    return None
+                seen.add(end)
                 nxt = [x for x in adj[end] if x != prev]
                 if not nxt:
                     break
@@ -334,8 +343,10 @@ class InternalCoords:
 
         visited_bridges: set[tuple[int, int]] = set()
         for lat in linear_atoms:
-            end1, prev1 = walk(adj[lat][0], lat)
-            end2, prev2 = walk(adj[lat][1], lat)
+            side1, side2 = walk(adj[lat][0], lat), walk(adj[lat][1], lat)
+            if side1 is None or side2 is None:
+                continue
+            (end1, prev1), (end2, prev2) = side1, side2
             pair = (min(end1, end2), max(end1, end2))
             if end1 == end2 or pair in visited_bridges:
                 continue
@@ -668,8 +679,9 @@ def _trust_region_step(
         # Hard case (g has ~no component on the negative mode): fill the trust radius
         # along that mode.
         s_eig = np.where(evals + lo > 1e-12, -g_eig / (evals + lo), 0.0)
+        s_eig[0] = 0.0
         rem = max(0.0, trust * trust - float(np.dot(s_eig, s_eig)))
-        s_eig[0] += np.sqrt(rem) * (-1.0 if g_eig[0] >= 0 else 1.0)
+        s_eig[0] = np.sqrt(rem) * (-1.0 if g_eig[0] >= 0 else 1.0)
         return finish(s_eig)
 
     # Bracket the root of ||s(mu)|| = trust and solve it.
@@ -782,6 +794,7 @@ class TRICOptimizer:
         self.trust_min = trust_min
         self.trust_max = trust_max
         self.nsteps = 0
+        self._accepted: np.ndarray | None = None  # last accepted positions (Bohr)
 
     def _extract_pins(self) -> list[tuple[float, tuple[int, int, int, int]]]:
         pins = [c for c in self.atoms.constraints if isinstance(c, FixInternals)]
@@ -796,15 +809,19 @@ class TRICOptimizer:
         pos_bohr: np.ndarray,
         tol_rad: float = 1e-10,
         max_iter: int = 20,
-    ) -> np.ndarray:
-        """Project pos_bohr onto the exact nonlinear dihedral constraint manifold."""
+    ) -> tuple[np.ndarray, bool]:
+        """Project pos_bohr onto the exact nonlinear dihedral constraint manifold.
+
+        Returns the projected positions and whether every pin ends within PIN_TOL.
+        """
         if len(ic.constrained_local_idx) == 0:
-            return pos_bohr
+            return pos_bohr, True
         x = pos_bohr.copy()
-        for _ in range(max_iter):
+        for it in range(max_iter + 1):
             vals, Bc = ic.calc_constrained_q_and_B(x)
             res = _wrap_angle(ic.constrained_targets - vals)
-            if float(np.max(np.abs(res))) < tol_rad:
+            worst = float(np.max(np.abs(res)))
+            if worst < tol_rad or it == max_iter:
                 break
             G = Bc @ Bc.T  # K x K, K = number of pinned dihedrals
             dx = Bc.T @ np.linalg.solve(G + 1e-12 * np.eye(len(G)), res)
@@ -813,7 +830,7 @@ class TRICOptimizer:
             if dx_norm > 0.5:
                 dx *= 0.5 / dx_norm
             x = x + dx.reshape(-1, 3)
-        return x
+        return x, worst <= PIN_TOL
 
     @staticmethod
     def _project_out_pins(ic: InternalCoords, B: np.ndarray):
@@ -872,8 +889,11 @@ class TRICOptimizer:
 
         # First-order predictor using the caller's already-factored subspace
         solve, err = _lstsq_from_subspace(U0, V_inv0)
-        x = pos_bohr + solve(dq_target).reshape(-1, 3)
-        x = TRICOptimizer._enforce_constraints(ic, x)
+        x, pins_ok = TRICOptimizer._enforce_constraints(
+            ic, pos_bohr + solve(dq_target).reshape(-1, 3)
+        )
+        if not pins_ok:
+            return x, False
 
         # In redundant internal coordinates, a finite tangent step dq lies O(||dq||^2) off
         # the nonlinear manifold q(x), so the nullspace component (I - U U^T) r cannot
@@ -898,8 +918,11 @@ class TRICOptimizer:
                     dx_step *= 0.5 / step_norm
                 # Try the full step, then half of it once if it overshoots
                 for frac in (1.0, 0.5):
-                    x_try = x + frac * dx_step.reshape(-1, 3)
-                    x_try = TRICOptimizer._enforce_constraints(ic, x_try)
+                    x_try, pins_ok = TRICOptimizer._enforce_constraints(
+                        ic, x + frac * dx_step.reshape(-1, 3)
+                    )
+                    if not pins_ok:
+                        continue
                     r_try, err_try = residual(x_try)
                     if err_try < best_err:
                         x, r, best_err = x_try, r_try, err_try
@@ -924,17 +947,35 @@ class TRICOptimizer:
         return energy_ev / HARTREE, (-forces_ev_ang.ravel()) * EV_ANG_TO_HA_BOHR
 
     def run(self, fmax: float = 1e-3, steps: int = 500) -> bool:
-        """Minimize to projected Cartesian fmax (eV/A) within ``steps`` force calls."""
+        """Minimize to projected Cartesian fmax (eV/A) within ``steps`` force calls.
+
+        If anything raises (e.g. the calculator fails on a trial geometry), the atoms
+        are put back at the last accepted geometry -- the input one if the starting
+        point was never evaluated -- before the exception propagates, so a fallback
+        optimizer starts from a geometry TRIC vouched for.
+        """
+        start = self.atoms.positions.copy()
+        self._accepted = None
+        try:
+            return self._minimize(fmax, steps)
+        except Exception:
+            self.atoms.positions[:] = start if self._accepted is None else self._accepted * BOHR
+            raise
+
+    def _minimize(self, fmax: float, steps: int) -> bool:
         fmax_au = fmax * EV_ANG_TO_HA_BOHR
         pins = self._extract_pins()
         numbers = self.atoms.numbers
         pos = self.atoms.positions.copy() / BOHR
 
         ic = InternalCoords(pos, numbers, pinned_dihedrals=pins)
-        pos = self._enforce_constraints(ic, pos)
+        pos, pins_ok = self._enforce_constraints(ic, pos)
+        if not pins_ok:
+            raise RuntimeError("TRIC could not move the structure onto its dihedral pins")
         H = _PrimitiveHessian(ic.guess_hessian_diag(pos))
         E, g_cart = self._eval_energy_and_grad(pos)
         q, U, V_inv, g_q, g_red, cur_fmax = self._project_B_and_grad(ic, pos, g_cart)
+        self._accepted = pos
 
         trust = self.trust0
         self.nsteps = 0
@@ -959,9 +1000,14 @@ class TRICOptimizer:
                 trust = max(0.5 * trust, self.trust_min)
                 if trust > self.trust_min * 1.01:
                     continue
-                # Take damped first-order Cartesian step
-                dx = V_inv @ dq_red
-                pos_new = self._enforce_constraints(ic, pos + 0.5 * dx.reshape(-1, 3))
+                # Take a damped first-order Cartesian step, shorter if it leaves the pins
+                dx = (V_inv @ dq_red).reshape(-1, 3)
+                for frac in (0.5, 0.25, 0.125):
+                    pos_new, pins_ok = self._enforce_constraints(ic, pos + frac * dx)
+                    if pins_ok:
+                        break
+                else:
+                    raise RuntimeError("TRIC could not keep a trial step on its dihedral pins")
 
             E_new, g_cart_new = self._eval_energy_and_grad(pos_new)
             self.nsteps += 1
@@ -977,6 +1023,7 @@ class TRICOptimizer:
             if dE_act <= ENERGY_TOL:
                 pos, E, g_cart = pos_new, E_new, g_cart_new
                 q, U, V_inv, g_q, g_red, cur_fmax = new_state
+                self._accepted = pos
                 consecutive_rejects = 0
                 if rho > 0.75 and step_len >= 0.75 * trust:
                     factor = 1.6 if (0.85 <= rho <= 1.15) else 1.35

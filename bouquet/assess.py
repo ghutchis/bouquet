@@ -55,8 +55,8 @@ class TightRelaxLog:
 
     Set for a run by :func:`tight_relaxation` (solver.run_optimization does this from
     ``RunOptions.tight_optimizer``), so every tight-relaxation caller follows it
-    without being passed the option. ``fallbacks`` counts TRIC failures finished
-    with L-BFGS.
+    without being passed the option. ``fallbacks`` counts TRIC failures handed to
+    L-BFGS: fallback attempts, whether or not L-BFGS then converged within its cap.
     """
 
     optimizer: str = DEFAULT_TIGHT_OPTIMIZER
@@ -100,7 +100,7 @@ def _run_tight(atoms: Atoms, log: TightRelaxLog) -> None:
             return
         except Exception:
             logger.warning(
-                "%s tight relaxation failed; finishing with L-BFGS.", log.optimizer, exc_info=True
+                "%s tight relaxation failed; falling back to L-BFGS.", log.optimizer, exc_info=True
             )
             log.fallbacks += 1
             reset_calculators(atoms.calc)

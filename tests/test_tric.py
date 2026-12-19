@@ -96,7 +96,8 @@ def test_enforce_constraints_restores_pins():
     chains = [tuple(int(i) for i in ic0.dihedrals[k]) for k in (0, 5)]
     targets = [atoms.get_dihedral(*c) + 20.0 for c in chains]
     ic = tric.InternalCoords(pos, atoms.numbers, pinned_dihedrals=list(zip(targets, chains)))
-    x = tric.TRICOptimizer._enforce_constraints(ic, pos)
+    x, ok = tric.TRICOptimizer._enforce_constraints(ic, pos)
+    assert ok
     vals, _ = ic.calc_constrained_q_and_B(x)
     drift = (np.degrees(vals) - targets + 180.0) % 360.0 - 180.0
     assert np.abs(drift).max() < 1e-8
@@ -151,6 +152,30 @@ def test_gram_least_squares_matches_pseudoinverse(pinned):
     r = 0.01 * np.random.default_rng(3).standard_normal(ic.nprim)
     np.testing.assert_allclose(solve(r), solve_ref(r), rtol=1e-3, atol=1e-8)
     assert err(r) == pytest.approx(err_ref(r), rel=1e-5)
+
+
+@pytest.mark.parametrize("g0", [0.0, 0.5e-12, -0.5e-12])
+def test_hard_case_step_fills_exactly_the_trust_radius(g0):
+    """Negative curvature with (almost) no gradient along it: the step spends the
+    radius left after the other components on the lowest mode, downhill in g."""
+    evals, evecs = np.array([-1.0, 1.0, 2.0]), np.eye(3)
+    trust = 0.4
+    g = np.array([g0 * trust, 0.1, 0.05])
+    step, dE = tric._trust_region_step(evals, evecs, g, trust)
+    assert np.linalg.norm(step) == pytest.approx(trust, rel=1e-9)
+    assert dE < 0.0
+    if g0:
+        assert np.sign(step[0]) == -np.sign(g0)
+
+
+def test_ring_of_linear_atoms_does_not_hang():
+    """A closed chain of linear centers (cyclo[30]carbon) has no ends to bridge."""
+    n = 30
+    radius = 1.28 / (2.0 * np.sin(np.pi / n))
+    phi = 2.0 * np.pi * np.arange(n) / n
+    pos = np.column_stack([radius * np.cos(phi), radius * np.sin(phi), np.zeros(n)])
+    ic = tric.InternalCoords(pos / tric.BOHR, np.full(n, 6))
+    assert ic.nl == n and not ic.dihedral_bridged.any()
 
 
 def test_reduced_model_matches_eigen_trust_step():
@@ -261,3 +286,41 @@ def test_holds_pins_through_a_run():
     assert tric.TRICOptimizer(atoms).run(fmax=1e-3, steps=500)
     drift = [(atoms.get_dihedral(*c) - t + 180.0) % 360.0 - 180.0 for c, t in zip(chains, targets)]
     assert np.abs(drift).max() < 1e-6
+
+
+def test_unreachable_pins_raise_and_leave_the_input_geometry():
+    atoms, mol = _structure("CCCCCO")
+    ic = tric.InternalCoords(atoms.positions / tric.BOHR, atoms.numbers)
+    chain = [int(i) for i in ic.dihedrals[0]]
+    atoms.set_constraint(FixInternals(dihedrals_deg=[(60.0, chain), (90.0, chain)]))
+    atoms.calc = RDKitMMFFCalculator(mol)
+    start = atoms.positions.copy()
+    with pytest.raises(RuntimeError, match="pins"):
+        tric.TRICOptimizer(atoms).run(fmax=1e-3, steps=50)
+    assert np.array_equal(atoms.positions, start)
+
+
+@pytest.mark.parametrize("fail_at", [2, 5])
+def test_failed_evaluation_restores_the_last_accepted_geometry(fail_at):
+    """A calculator that raises after the starting point was evaluated: the atoms go
+    back to a geometry TRIC accepted, never the trial that failed."""
+    atoms, mol = _structure("CCCCCO")
+    atoms.rattle(0.05, seed=3)
+    start = atoms.positions.copy()
+    seen = []
+
+    class Failing(RDKitMMFFCalculator):
+        def calculate(self, atoms=None, *args, **kwargs):
+            seen.append(atoms.positions.copy())
+            if len(seen) == fail_at:
+                raise RuntimeError("SCF did not converge")
+            super().calculate(atoms, *args, **kwargs)
+
+    atoms.calc = Failing(mol)
+    with pytest.raises(RuntimeError, match="SCF"):
+        tric.TRICOptimizer(atoms).run(fmax=1e-3, steps=50)
+    assert len(seen) == fail_at
+    assert not np.array_equal(atoms.positions, seen[-1])
+    assert any(np.array_equal(atoms.positions, x) for x in seen[:-1])
+    if fail_at == 2:  # only the start was evaluated (round-tripped through Bohr)
+        assert np.allclose(atoms.positions, start, rtol=0.0, atol=1e-12)

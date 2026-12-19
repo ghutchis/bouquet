@@ -1105,7 +1105,7 @@ def _write_run_result(
         }
         logger.info(
             f"Tight relaxations ({tight.optimizer}): {tight.count} in {tight.seconds:.2f} s"
-            + (f", {tight.fallbacks} finished by L-BFGS" if tight.fallbacks else "")
+            + (f", {tight.fallbacks} fell back to L-BFGS" if tight.fallbacks else "")
         )
     if core_first_meta is not None:
         result["core_first"] = core_first_meta

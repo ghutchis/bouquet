@@ -219,6 +219,42 @@ def replay_arm(arm: str, mol_row: dict, frame, dihedrals, charge: int, mult: int
     return rows, atoms
 
 
+def _completed_arms(out: Path, results: Path) -> set[tuple[str, str]]:
+    """(name, arm) pairs with both stage rows and a readable final geometry.
+
+    Rows of any other (name, arm) -- an arm interrupted part-way -- are removed from
+    ``results`` so its retry does not duplicate them.
+    """
+    import ase.io
+
+    if not results.exists():
+        return set()
+    with results.open(newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    stages: dict[tuple[str, str], set[str]] = {}
+    for r in rows:
+        stages.setdefault((r["name"], r["arm"]), set()).add(r["stage"])
+
+    def complete(name: str, arm: str) -> bool:
+        if stages[name, arm] != set(STAGES):
+            return False
+        try:
+            ase.io.read(out / "geoms" / f"{name}_{arm}.xyz")
+        except Exception:
+            return False
+        return True
+
+    done = {key for key in stages if complete(*key)}
+    keep = [r for r in rows if (r["name"], r["arm"]) in done]
+    if len(keep) != len(rows):
+        print(f"dropping {len(rows) - len(keep)} rows of incomplete arms from {results}")
+        with results.open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(keep)
+    return done
+
+
 def run(a) -> None:
     import ase.io
     import numpy as np
@@ -235,12 +271,8 @@ def run(a) -> None:
     unknown = set(arms) - set(ARMS)
     if unknown:
         raise SystemExit(f"unknown arm(s) {sorted(unknown)}; choose from {ARMS}")
-    done = (
-        {(r["name"], r["arm"]) for r in csv.DictReader(results.open())}
-        if results.exists()
-        else set()
-    )
     (a.out / "geoms").mkdir(parents=True, exist_ok=True)
+    done = _completed_arms(a.out, results)
 
     meta_path = a.out / "meta.json"
     if not meta_path.exists():
@@ -283,10 +315,10 @@ def run(a) -> None:
             summary = []
             for k, arm in enumerate(order):
                 rows, final = replay_arm(arm, row, frame, dihedrals, charge, mult)
+                ase.io.write(a.out / "geoms" / f"{name}_{arm}.xyz", final)
                 for r in rows:
                     r["order"] = k
                     w.writerow(r)
-                ase.io.write(a.out / "geoms" / f"{name}_{arm}.xyz", final)
                 summary.append(
                     f"{arm} {sum(float(r['wall_s']) for r in rows):6.2f}s "
                     f"{sum(r['force_calls'] for r in rows):4d} calls"

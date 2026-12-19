@@ -78,7 +78,7 @@ def main() -> None:
           f"{len(diverged)}: {list(diverged['name'])}")  # fmt: skip
     wide = wide[wide["search_identical"]]
     fb = int(wide["tight_fallbacks_tric"].sum())
-    print(f"TRIC tight relaxations finished by L-BFGS: {fb}\n")
+    print(f"TRIC tight relaxations that fell back to L-BFGS: {fb}\n")
 
     print("== Timing (per run; speedup = 1 - t_tric/t_lbfgs)")
     print(_paired(wide["wall_s_lbfgs"], wide["wall_s_tric"], "total wall time"))
