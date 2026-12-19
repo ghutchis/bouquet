@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import csv
 import json
+from io import StringIO
 
+import numpy as np
 import pytest
+from ase.io import read
 
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.config import RUN_RESULT_SCHEMA
@@ -13,14 +17,14 @@ from bouquet.structure import get_initial_structure
 from bouquet.topology import detect_dihedrals
 
 
-def _run(smiles: str, out_dir, **kwargs):
+def _run(smiles: str, out_dir, n_steps: int = 4, **kwargs):
     atoms, mol = get_initial_structure(smiles, seed=1)
     dihs = detect_dihedrals(mol)
     calc = RDKitMMFFCalculator(mol)
     result = run_optimization(
         atoms,
         dihs,
-        n_steps=4,
+        n_steps=n_steps,
         calc=calc,
         relax_calc=calc,
         init_steps=2,
@@ -67,6 +71,26 @@ def test_zero_rotor_result(tmp_path):
     assert res["n_calls"] == 1
     assert res["best_step"] is None
     assert res["e_e0_final_eV"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("n_steps", [0, 4])
+def test_current_best_written_even_without_bo_improvement(tmp_path, n_steps):
+    # current_best.xyz is the best structure so far. It used to be written only when
+    # a BO step improved, so a run whose best stayed the start or an initial guess
+    # (n_steps=0 forces that) ended with no current_best.xyz at all.
+    _, res, _ = _run("CCCCO", tmp_path, n_steps=n_steps)
+    if n_steps == 0:
+        assert res["best_step"] is None
+    best = read(tmp_path / "current_best.xyz")
+    csv.field_size_limit(10**9)
+    with (tmp_path / "structures.csv").open() as fp:
+        rows = list(csv.DictReader(fp))
+    # The search's incumbent: the lowest-energy of the first n_calls rows (start +
+    # initial guesses + BO steps); the final relaxation appends its rows after them.
+    search_rows = rows[: res["n_calls"]]
+    incumbent = min(search_rows, key=lambda r: float(r["energy"]))
+    expected = read(StringIO(incumbent["xyz"]), format="xyz")
+    np.testing.assert_allclose(best.positions, expected.positions, atol=1e-5)
 
 
 def test_no_out_dir_writes_nothing(tmp_path, monkeypatch):
