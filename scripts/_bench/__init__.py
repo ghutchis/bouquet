@@ -15,7 +15,9 @@ The individual scripts only differ in (a) the configurations being compared and
   - :mod:`_bench.cli`      -- the shared run/analyze/traj command line;
   - :mod:`_bench.logparse` -- reading a run's result.json / runtime log;
   - :mod:`_bench.refset`    -- the reference.py global minima (:class:`ReferenceSet`);
-  - :mod:`_bench.units`    -- unit constants shared by the analysis scripts.
+  - :mod:`_bench.units`    -- unit constants shared by the analysis scripts;
+  - :mod:`_bench.synthetic` -- the synthetic gradient-GP problem of the acquisition
+    micro-benchmarks (acq_microbench.py, fast_gp_bench.py).
 
 Scripts in ``scripts/`` import it as ``_bench`` (Python puts a script's own directory
 on ``sys.path``).

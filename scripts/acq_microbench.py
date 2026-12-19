@@ -27,101 +27,26 @@ print([l for l in torch.__config__.show().splitlines() if "BLAS" in l or "LAPACK
 torch.manual_seed(0)
 
 import botorch.generation.gen as bgen
+from _bench.synthetic import fake_feasible, make_problem, time_ms
 from botorch.acquisition.analytic import LogExpectedImprovement
 
 from bouquet import surrogate as S
-from bouquet.config import ENERGY_CLIP_OFFSET
 
 D = int(os.environ.get("D", 12))
 N_OBS = int(os.environ.get("NOBS", 1000))
 CAP = int(os.environ.get("CAP", 4000))
-rng = np.random.default_rng(1)
 
-# ---- synthetic surface: E(theta) in eV, theta in degrees ----
-K = 3
-A = rng.uniform(0.005, 0.05, size=(D, K))
-PH = rng.uniform(0, 2 * np.pi, size=(D, K))
-pairs = [(i, j) for i in range(D) for j in range(i + 1, D) if rng.random() < 0.25]
-B = rng.uniform(0.005, 0.03, size=len(pairs))
-PS = rng.uniform(0, 2 * np.pi, size=len(pairs))
-
-
-def energy_grad(theta_deg):
-    t = np.deg2rad(theta_deg)
-    k = np.arange(1, K + 1)
-    arg = t[:, :, None] * k + PH  # (n, D, K)
-    E = (A * np.cos(arg)).sum((1, 2))
-    G = -(A * k * np.sin(arg)).sum(2)  # dE/dtheta (rad)
-    for (i, j), b, ps in zip(pairs, B, PS):
-        a = t[:, i] - t[:, j] + ps
-        E += b * np.cos(a)
-        G[:, i] += -b * np.sin(a)
-        G[:, j] += b * np.sin(a)
-    return E, G
-
-
-# ---- a BO-like observation set: 30% space-filling, 70% clustered near low E ----
-n_sf = int(0.3 * N_OBS)
-X = rng.uniform(0, 360, size=(n_sf, D))
-E, _ = energy_grad(X)
-best = X[np.argsort(E)[:20]]
-Xc = best[rng.integers(0, len(best), size=N_OBS - n_sf)] + rng.normal(0, 25, size=(N_OBS - n_sf, D))
-X = np.vstack([X, np.mod(Xc, 360)])
-E, G = energy_grad(X)
-E = E - E[0]
-
-train_X = torch.tensor(X, dtype=torch.float64)
-train_E = torch.tensor(E, dtype=torch.float64)
-train_G = torch.tensor(G, dtype=torch.float64)
-
-
-def prep(n):
-    tx = train_X[:n] / 360.0
-    raw_y = train_E[:n]
-    cap = ENERGY_CLIP_OFFSET + torch.log10(torch.clamp(raw_y, min=1))
-    neg = (-torch.minimum(raw_y, cap))[:, None]
-    ystd = neg.std(0, keepdim=True)
-    ty = (neg - neg.mean(0, keepdim=True)) / ystd
-    return tx, ty, raw_y, cap, ystd
-
-
-# Cold fit on a small prefix (mimics gradfreeze dense phase), then condition at n=N_OBS.
+# Synthetic surface + BO-like observations; cold fit on a 150-point prefix (the
+# gradfreeze dense phase), then condition-only at n=N_OBS (see _bench.synthetic).
 t0 = time.perf_counter()
-tx, ty, raw_y, cap, ystd = prep(150)
-gp_c = S.fit_gradient_gp(
-    tx,
-    ty,
-    raw_y,
-    cap,
-    train_G[:150],
-    ystd,
-    gradient_matrix_cap=CAP,
-    gradient_window_min=50,
-    gradient_keep="both",
-)
-hyp = {k: v.detach().clone() for k, v in gp_c.state_dict().items()}
+P = make_problem(D, N_OBS, CAP)
+gp_c, gp, ty = P.gp_cold, P.gp, P.ty
 print(
-    f"cold fit n=150: {time.perf_counter() - t0:.2f}s  ls={gp_c.kernel.lengthscale.item():.3f} "
-    f"os={gp_c.outputscale.item():.3f}"
+    f"setup incl. cold fit n=150: {time.perf_counter() - t0:.2f}s  "
+    f"ls={gp_c.kernel.lengthscale.item():.3f} os={gp_c.outputscale.item():.3f}"
 )
-
-tx, ty, raw_y, cap, ystd = prep(N_OBS)
-t0 = time.perf_counter()
-gp = S.fit_gradient_gp(
-    tx,
-    ty,
-    raw_y,
-    cap,
-    train_G[:N_OBS],
-    ystd,
-    frozen_hypers=hyp,
-    gradient_matrix_cap=CAP,
-    gradient_window_min=50,
-    gradient_keep="both",
-)
-t_cond = time.perf_counter() - t0
 Nk = gp._L.shape[0]
-print(f"condition n={N_OBS}: N={Nk}  W={gp._n_grad}  {t_cond:.2f}s")
+print(f"condition n={N_OBS}: N={Nk}  W={gp._n_grad}  {P.t_condition:.2f}s")
 
 acqf = LogExpectedImprovement(gp, best_f=ty.max(), maximize=True)
 
@@ -142,13 +67,10 @@ def timed_post(X, *a, **k):
 gp.posterior = timed_post
 
 
-# fake clash test: deterministic ~12% feasible
-def feasible(deg):
-    h = np.sin(deg @ np.arange(1, D + 1) * 0.0137) * 43758.5453
-    return (h - np.floor(h)) < 0.12
+feasible = fake_feasible(D)  # deterministic ~12% feasible
 
 
-bounds = torch.stack([torch.zeros(D, dtype=torch.float64), torch.ones(D, dtype=torch.float64)])
+bounds = S.unit_bounds(D, torch.float64, torch.device("cpu"))
 
 nit_log = []
 orig_min = bgen.minimize_with_timeout
@@ -186,20 +108,15 @@ print("\n=== per-call cost (forward+backward of LogEI) vs M, f64 ===")
 gp.posterior = orig_post
 for M in [1, 8, 24, 96, 1024]:
     Xq = torch.rand(M, 1, D, dtype=torch.float64, requires_grad=True)
-    for _ in range(2):
+
+    def fwd_bwd(Xq=Xq):
+        Xq.grad = None
         acqf(Xq).sum().backward()
+
     reps = 10 if M <= 96 else 3
-    t = time.perf_counter()
-    for _ in range(reps):
-        Xq.grad = None
-        v = acqf(Xq).sum()
-    tf = (time.perf_counter() - t) / reps
-    t = time.perf_counter()
-    for _ in range(reps):
-        Xq.grad = None
-        acqf(Xq).sum().backward()
-    tfb = (time.perf_counter() - t) / reps
-    print(f"M={M:5d}: fwd {tf * 1e3:7.1f} ms   fwd+bwd {tfb * 1e3:7.1f} ms")
+    tf = time_ms(lambda Xq=Xq: acqf(Xq).sum(), reps)
+    tfb = time_ms(fwd_bwd, reps)
+    print(f"M={M:5d}: fwd {tf:7.1f} ms   fwd+bwd {tfb:7.1f} ms")
 
 # component split at M=24
 print("\n=== component split at M=24 (forward only, no grad) ===")
@@ -207,13 +124,7 @@ Xf = torch.rand(24, D, dtype=torch.float64)
 s = gp.outputscale.detach()
 Xg = gp._train_X[gp._grad_idx]
 with torch.no_grad():
-
-    def tm(f, reps=10):
-        f()
-        t = time.perf_counter()
-        for _ in range(reps):
-            f()
-        return (time.perf_counter() - t) / reps * 1e3
+    tm = time_ms
 
     t_vv = tm(lambda: gp.kernel.value_value(Xf, gp._train_X))
     t_vg = tm(lambda: gp.kernel.value_grad(Xf, Xg))

@@ -58,8 +58,10 @@ from gpytorch.utils.warnings import GPInputWarning
 from linear_operator.utils.warnings import NumericalWarning, PerformanceWarning
 
 from bouquet.config import (
+    ACQ_ENGINES,
     ACQ_NUM_RESTARTS,
     ACQ_RAW_SAMPLES,
+    DEFAULT_ACQ_ENGINE,
     DEFAULT_CERTIFICATE_BETAS,
     DEFAULT_HIERARCHICAL_LENGTHSCALE_STD,
     DEFAULT_PRIOR_EXPONENT_FLOOR,
@@ -68,6 +70,7 @@ from bouquet.config import (
     KERNEL_ARMS,
     check_choice,
 )
+from bouquet.gradient_gp import _JITTER as _GP_JITTER
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
 from bouquet.periodic_grad_kernel import StructuredPeriodicKernel, lengthscale_kwargs
 from bouquet.topology import has_symmetric_rotor
@@ -555,6 +558,54 @@ def botorch_fast_path_blockers() -> list[str]:
     return list(get_reasons_against_fast_path("L-BFGS-B", True, {}, None))
 
 
+def _restart_seeds(
+    acqf,
+    score,
+    bounds: torch.Tensor,
+    num_restarts: int,
+    raw_samples: int,
+    feasible,
+    seed_offset: int = 0,
+    periods_deg: np.ndarray | float = 360.0,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Starting points (b, d) for the L-BFGS-B restarts, shared by both engines.
+
+    With a clash test: the ``num_restarts`` best points of the clash-free Sobol pool
+    under ``score`` ((m, d) -> (m,)). Without one, or when nothing feasible turned up:
+    BoTorch's raw-sample initializer on ``acqf`` -- the one optimize_acqf would run
+    itself, done here so its scoring stays out of the refinement counters. Returns
+    ``(x0, fallback)``: ``fallback`` is the best clash-free pool point (1, d), for when
+    every refined optimum drifts into a clash, or None on the unconstrained path.
+    """
+    pool = (
+        None
+        if feasible is None
+        else _draw_feasible_pool(
+            feasible,
+            bounds.shape[1],
+            num_restarts,
+            bounds.dtype,
+            bounds.device,
+            seed_offset=seed_offset,
+            periods_deg=periods_deg,
+        )
+    )
+    if pool is None:
+        x0 = gen_batch_initial_conditions(
+            acq_function=acqf,
+            bounds=bounds,
+            q=1,
+            num_restarts=num_restarts,
+            raw_samples=raw_samples,
+            options={},
+        )
+        return x0.squeeze(1), None
+    with torch.no_grad():
+        values = score(pool)
+    x0 = pool[torch.topk(values, min(num_restarts, len(pool))).indices]  # best first
+    return x0, x0[:1]
+
+
 def optimize_acqf_clash_free(
     acqf,
     bounds: torch.Tensor,
@@ -591,55 +642,27 @@ def optimize_acqf_clash_free(
     calls; ``acq_points / acq_restarts`` is the mean evaluations per restart) and
     ``acq_restarts``. Initialization scoring (feasible pool or raw samples) is excluded.
     """
-    num_dims = bounds.shape[1]
-    pool = (
-        None
-        if feasible is None
-        else _draw_feasible_pool(
-            feasible,
-            num_dims,
-            num_restarts,
-            bounds.dtype,
-            bounds.device,
-            seed_offset=seed_offset,
-            periods_deg=periods_deg,
-        )
+    x0, fallback = _restart_seeds(
+        acqf,
+        lambda X: acqf(X.unsqueeze(1)),
+        bounds,
+        num_restarts,
+        raw_samples,
+        feasible,
+        seed_offset,
+        periods_deg,
     )
-    if pool is None:
-        # Unconstrained: the same raw-sample initialization optimize_acqf would run
-        # itself, done here so its scoring calls stay out of the refinement counters
-        # below (matching the feasible branch, whose pool scoring is also excluded).
-        restart_kwargs = {
-            "num_restarts": num_restarts,
-            "batch_initial_conditions": gen_batch_initial_conditions(
-                acq_function=acqf,
-                bounds=bounds,
-                q=1,
-                num_restarts=num_restarts,
-                raw_samples=raw_samples,
-                options={},
-            ),
-        }
-    else:
-        # Clash-free: start the restarts from the best-scoring feasible pool points.
-        with torch.no_grad():
-            values = acqf(pool.unsqueeze(1))
-        n_ic = min(num_restarts, len(pool))
-        top = torch.topk(values, n_ic).indices
-        restart_kwargs = {
-            "num_restarts": n_ic,
-            "batch_initial_conditions": pool[top].unsqueeze(1),
-        }
-
     if stats is not None:
-        stats["acq_restarts"] = restart_kwargs["num_restarts"]
+        stats["acq_restarts"] = len(x0)
     with _count_module_calls(acqf, stats, "acq_calls", "acq_points"):
-        candidate, _ = optimize_acqf(acqf, bounds=bounds, q=1, **restart_kwargs)
+        candidate, _ = optimize_acqf(
+            acqf, bounds=bounds, q=1, num_restarts=len(x0), batch_initial_conditions=x0.unsqueeze(1)
+        )
 
-    if pool is None or bool(feasible(candidate.detach().cpu().numpy() * periods_deg)[0]):
+    if fallback is None or bool(feasible(candidate.detach().cpu().numpy() * periods_deg)[0]):
         return candidate
     # The refined optimum drifted into a clash: fall back to the best pool point.
-    return pool[top[0]].unsqueeze(0)
+    return fallback
 
 
 def _compute_certificate(
@@ -650,6 +673,7 @@ def _compute_certificate(
     y_std: torch.Tensor,
     neg_mean: torch.Tensor,
     betas: tuple[float, ...],
+    mean_var=None,
 ) -> dict:
     """Compute the per-step GP stopping-rule certificate, in run energy units.
 
@@ -672,6 +696,12 @@ def _compute_certificate(
     The pool reuses the observed coordinates and the chosen candidate (so the
     incumbent basin is always represented, which guarantees ``lb <= e_best``)
     plus a fixed Sobol space-filling set over the normalized [0, 1]^d cube.
+
+    ``mean_var`` (optional) maps an (M, d) pool to the posterior mean and raw
+    variance in place of ``gp.posterior``. The fast engine passes its search-dtype
+    :class:`bouquet.fast_gp.PeriodicPosteriorCache`: ~1e-10 from ``gp.posterior`` in
+    float64; in float32 the variance near observed points loses precision to
+    cancellation (it is floored at the GP jitter), a deliberate speed trade.
     """
     device = train_x.device
     num_dims = train_x.shape[1]
@@ -688,9 +718,13 @@ def _compute_certificate(
     pool = torch.cat([sobol, train_x.to(dtype), cand], dim=0).unsqueeze(1)  # (M, 1, d)
 
     with torch.no_grad():
-        posterior = gp.posterior(pool)
-        mu_std = posterior.mean.reshape(-1)  # maximize-space mean
-        var_std = posterior.variance.reshape(-1)
+        if mean_var is None:
+            posterior = gp.posterior(pool)
+            mu_std = posterior.mean.reshape(-1)  # maximize-space mean
+            var_std = posterior.variance.reshape(-1)
+        else:
+            mu_std, var_std = (t.to(dtype) for t in mean_var(pool.squeeze(1)))
+            var_std = var_std.clamp_min(_GP_JITTER)  # the posterior's own floor
         sd_std = var_std.clamp_min(0).sqrt()
         # Plain EI from the SAME posterior: calling base_acqf(pool) would re-run the
         # posterior on the identical ~1024+n pool, doubling the certificate's cost
@@ -698,10 +732,9 @@ def _compute_certificate(
         # The expression below is LogExpectedImprovement.forward verbatim (same
         # 1e-12 variance clamp, same helpers); base_acqf supplies best_f/maximize and
         # must stay the UNWRAPPED log-EI (no PiBO term) so the rule sees unbiased EI.
-        sigma = var_std.clamp_min(1e-12).sqrt()
-        log_ei = _log_ei_over_sigma(mu_std, sigma, base_acqf.best_f.to(mu_std), base_acqf.maximize)
+        log_ei = _log_ei(mu_std, var_std, base_acqf.best_f.to(mu_std), base_acqf.maximize)
         # exp() recovers plain EI; scale standardized -> energy units by y_std.
-        ei_energy = torch.exp(log_ei + sigma.log()) * y_std_s
+        ei_energy = torch.exp(log_ei) * y_std_s
 
     # min predicted energy = -(max standardized mean) mapped back.
     mu_min = -(float(mu_std.max()) * y_std_s + neg_mean_s)
@@ -740,11 +773,15 @@ class SurrogateSettings:
     prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
     # Confidence multipliers for the certificate lower bound mu - beta * sigma.
     cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS
+    # Gradient-GP acquisition optimizer (see config.ACQ_ENGINES). Appended after the
+    # existing fields to keep their positional slots.
+    acq_engine: str = DEFAULT_ACQ_ENGINE
 
     def __post_init__(self) -> None:
         orders = self.symmetry_orders
         normalized = tuple(orders) if has_symmetric_rotor(orders) else None
         object.__setattr__(self, "symmetry_orders", normalized)
+        check_choice("acq_engine", self.acq_engine, ACQ_ENGINES)
 
     @classmethod
     def from_run_options(
@@ -785,18 +822,18 @@ def feasible_pool_seed(seed: int, stream: int) -> int:
     return seed + stream * _FEASIBLE_MAX_CHUNKS
 
 
-def _log_ei_over_sigma(
-    mean: torch.Tensor, sigma: torch.Tensor, best_f, maximize: bool
+def _log_ei(
+    mean: torch.Tensor, var: torch.Tensor, best_f, maximize: bool, var_floor: float = 1e-12
 ) -> torch.Tensor:
-    """``log(EI / sigma)`` from a posterior mean and standard deviation, exactly as
-    BoTorch's ``LogExpectedImprovement.forward`` computes it before adding ``log(sigma)``.
+    """``log EI`` from a posterior mean and variance, exactly as BoTorch's
+    ``LogExpectedImprovement.forward`` computes it (``var_floor`` is its 1e-12 clamp).
 
     BoTorch's private helpers (stable through 0.18) are used rather than the textbook
     ``u * Phi(u) + phi(u)``: that form cancels catastrophically for ``u << 0``, which is
     where the stopping certificate operates.
     """
-    u = _scaled_improvement(mean, sigma, best_f, maximize)
-    return _log_ei_helper(u)
+    sigma = var.clamp_min(var_floor).sqrt()
+    return _log_ei_helper(_scaled_improvement(mean, sigma, best_f, maximize)) + sigma.log()
 
 
 def standardize_targets(
@@ -951,17 +988,43 @@ def select_next_point(
             gp, targets, settings, prior_module, prior_exponent
         )
         acq_stats: dict | None = {} if return_certificate else None
-        with _count_module_calls(prior, acq_stats, time_key="t_prior"):
-            candidate = optimize_acqf_clash_free(
-                acqf,
-                unit_bounds(num_dims, train_x.dtype, train_x.device),
+        bounds = unit_bounds(num_dims, train_x.dtype, train_x.device)
+        # The fast engine covers plain log-EI on the gradient GP; value-only GPs and
+        # PiBO-wrapped steps (prior still above its floor) stay on BoTorch.
+        cache = None
+        if (
+            settings.acq_engine != "botorch"
+            and prior is None
+            and isinstance(gp, GradientEnhancedPeriodicGP)
+        ):
+            from bouquet.fast_gp import FAST_ENGINES, PeriodicPosteriorCache, optimize_acqf_fast
+
+            dtype = FAST_ENGINES[settings.acq_engine].search_dtype
+            cache = PeriodicPosteriorCache(gp, dtype)
+            candidate = optimize_acqf_fast(
+                base_acqf,
+                settings.acq_engine,
+                bounds,
                 settings.acq_num_restarts,
                 settings.acq_raw_samples,
                 feasible,
                 seed_offset=feasible_seed_offset,
                 periods_deg=periods_deg,
                 stats=acq_stats,
+                cache=cache,
             )
+        else:
+            with _count_module_calls(prior, acq_stats, time_key="t_prior"):
+                candidate = optimize_acqf_clash_free(
+                    acqf,
+                    bounds,
+                    settings.acq_num_restarts,
+                    settings.acq_raw_samples,
+                    feasible,
+                    seed_offset=feasible_seed_offset,
+                    periods_deg=periods_deg,
+                    stats=acq_stats,
+                )
         t_acq = time.perf_counter() - t_acq0
 
     # The certificate is evaluated on the just-fitted GP while it is in hand (deriving
@@ -972,7 +1035,15 @@ def select_next_point(
         t_cert0 = time.perf_counter()
         certificate.update(
             _compute_certificate(
-                gp, base_acqf, train_x, candidate, y_std, neg_mean, settings.cert_betas
+                gp,
+                base_acqf,
+                train_x,
+                candidate,
+                y_std,
+                neg_mean,
+                settings.cert_betas,
+                # The search-dtype cache: float32 for the fast-f32-* arms.
+                mean_var=None if cache is None else cache.mean_var,
             )
         )
         certificate["t_cert"] = time.perf_counter() - t_cert0

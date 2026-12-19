@@ -186,6 +186,16 @@ class PeriodicKernelGrad(StructuredPeriodicKernel):
         curv = (4.0 * PI**2) / (ell * period.pow(2)) * torch.cos(2.0 * u) if need_curv else None
         return k11, g, curv
 
+    def cos_form_params(self, num_dims: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Per-dimension ``(1 / l_m, 2 pi / p_m)``, each (*batch, num_dims): the cosine
+        form ``K = exp(sum_m (cos(w_m (x1_m - x2_m)) - 1) / l_m)`` that :meth:`value_value`
+        evaluates (``-2 sin^2(u) = cos(2u) - 1``)."""
+        ell, period = self._perdim_params()
+        batch = ell.shape[:-3]
+        inv_l = (1.0 / ell[..., 0, 0, :]).expand(*batch, num_dims)
+        omega = (2.0 * PI / period[..., 0, 0, :]).expand(*batch, num_dims)
+        return inv_l, omega
+
     def value_value(self, x1, x2):
         """cov(f_i, f_j), shape (..., n1, n2).
 
@@ -199,11 +209,8 @@ class PeriodicKernelGrad(StructuredPeriodicKernel):
         (n1, n2) buffers is what keeps it cheap. Agrees with the direct form to
         ~1e-14.
         """
-        d = x1.shape[-1]
-        ell, period = self._perdim_params()
-        batch = ell.shape[:-3]
-        inv_l = (1.0 / ell[..., 0, 0, :]).expand(*batch, d)  # (*batch, d)
-        omega = (2.0 * PI / period[..., 0, 0, :]).unsqueeze(-2)  # (*batch, 1, ard)
+        inv_l, omega = self.cos_form_params(x1.shape[-1])  # (*batch, d) each
+        omega = omega.unsqueeze(-2)  # (*batch, 1, d)
         a1, a2 = x1 * omega, x2 * omega
         scale = torch.cat([inv_l, inv_l], dim=-1).unsqueeze(-2)  # (*batch, 1, 2d)
         f1 = torch.cat([torch.cos(a1), torch.sin(a1)], dim=-1) * scale

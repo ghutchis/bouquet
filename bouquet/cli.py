@@ -10,6 +10,7 @@ from pathlib import Path
 
 from bouquet.calculator import CalculatorFactory
 from bouquet.config import (
+    ACQ_ENGINES,
     DEFAULT_CLASH_RATIO,
     DEFAULT_ENERGY_METHOD,
     DEFAULT_GC_EVERY,
@@ -371,6 +372,7 @@ def build_parser() -> ArgumentParser:
     run_option("--structure-log", dest="structure_log_path", type=_optional_path, hidden=True)
     run_option("--acq-num-restarts", dest="acq_num_restarts", type=int, hidden=True)
     run_option("--acq-raw-samples", dest="acq_raw_samples", type=int, hidden=True)
+    run_option("--acq-engine", dest="acq_engine", choices=ACQ_ENGINES, hidden=True)
     run_option(
         "--gradient-window",
         dest="gradient_window",

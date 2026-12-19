@@ -185,6 +185,13 @@ ACQ_NUM_RESTARTS = 24
 # 24 -> 8 buys only 1.6x on acquisition time (10.3 -> 6.4 s/step) and nothing in quality,
 # so the restart count is NOT the high-d cost lever -- GRADIENT_MATRIX_CAP is.
 ACQ_RAW_SAMPLES = 24
+# Acquisition optimizer for the gradient-enhanced GP (--acq-engine). "botorch" is
+# optimize_acqf on the model's autograd posterior; the fast-* arms use the closed-form
+# posterior cache in bouquet.fast_gp with BoTorch's batched L-BFGS-B: float64 in the
+# [0, 1] box, float32 search re-scored in float64, or float32 on the unbounded torus.
+# Value-only GPs and PiBO-wrapped steps always use "botorch".
+ACQ_ENGINES = ("botorch", "fast-f64-box", "fast-f32-box", "fast-f32-torus")
+DEFAULT_ACQ_ENGINE = "botorch"
 
 # Gradient-GP size cap. The gradient-enhanced GP conditions on an augmented covariance
 # of size N = n + W*d (values for every point, gradients for W of them). A FIXED W does
@@ -549,6 +556,9 @@ class RunOptions:
     # (ASE L-BFGS, FixInternals pins). Declared last so the fields before it keep
     # their positional slots.
     tight_optimizer: str = DEFAULT_TIGHT_OPTIMIZER
+    # Gradient-GP acquisition optimizer (--acq-engine; see ACQ_ENGINES). Appended
+    # after the existing fields to keep their positional slots.
+    acq_engine: str = DEFAULT_ACQ_ENGINE
 
     def __post_init__(self):
         _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")
@@ -562,6 +572,7 @@ class RunOptions:
         check_choice("kernel_arm", self.kernel_arm, KERNEL_ARMS)
         check_choice("lengthscale_prior", self.lengthscale_prior, LENGTHSCALE_PRIORS)
         check_choice("tight_optimizer", self.tight_optimizer, TIGHT_OPTIMIZERS)
+        check_choice("acq_engine", self.acq_engine, ACQ_ENGINES)
         _check_min(
             "gradient_window", self.gradient_window, 0, note="0 = derive from gradient_matrix_cap"
         )
