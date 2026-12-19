@@ -21,6 +21,11 @@ __lazy_modules__ = [
 
 import logging
 import os
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 import numpy as np
 from ase import Atoms
@@ -32,6 +37,7 @@ from bouquet.clash import DegenerateDihedralError, TorsionGeometry
 from bouquet.config import (
     DEFAULT_FMAX,
     DEFAULT_RELAXATION_STEPS,
+    DEFAULT_TIGHT_OPTIMIZER,
     FAILURE_ENERGY_EV,
     RELAX_FAILURE_ENERGY_EV,
     TIGHT_FMAX,
@@ -41,6 +47,64 @@ from bouquet.gradients import compute_torsion_gradient
 from bouquet.topology import DihedralInfo
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TightRelaxLog:
+    """Which optimizer the tight relaxations use, and what they cost in one run.
+
+    Set for a run by :func:`tight_relaxation` (solver.run_optimization does this from
+    ``RunOptions.tight_optimizer``), so every tight-relaxation caller follows it
+    without being passed the option. ``fallbacks`` counts TRIC failures finished
+    with L-BFGS.
+    """
+
+    optimizer: str = DEFAULT_TIGHT_OPTIMIZER
+    count: int = 0
+    seconds: float = 0.0
+    fallbacks: int = 0
+
+
+_TIGHT_LOG: ContextVar[TightRelaxLog | None] = ContextVar("tight_relax_log", default=None)
+
+
+@contextmanager
+def tight_relaxation(optimizer: str = DEFAULT_TIGHT_OPTIMIZER) -> Iterator[TightRelaxLog]:
+    """Use ``optimizer`` for every tight relaxation in this context; yields its log."""
+    log = TightRelaxLog(optimizer)
+    token = _TIGHT_LOG.set(log)
+    try:
+        yield log
+    finally:
+        _TIGHT_LOG.reset(token)
+
+
+def current_tight_log() -> TightRelaxLog | None:
+    """The active :class:`TightRelaxLog`, or None outside :func:`tight_relaxation`."""
+    return _TIGHT_LOG.get()
+
+
+def _run_tight(atoms: Atoms, log: TightRelaxLog) -> None:
+    """Tight relaxation to TIGHT_FMAX, capped at TIGHT_MAX_STEPS, with ``log``'s optimizer.
+
+    The cap keeps noisy potentials (ML/SCF noise floors) from running indefinitely.
+    TRIC takes a FixInternals pin set on ``atoms`` as its own internal-coordinate
+    constraints. If it raises (e.g. its coordinate setup fails on an unusual
+    geometry), L-BFGS finishes from wherever it stopped.
+    """
+    if log.optimizer == "tric":
+        from bouquet.tric import TRICOptimizer
+
+        try:
+            TRICOptimizer(atoms).run(fmax=TIGHT_FMAX, steps=TIGHT_MAX_STEPS)
+            return
+        except Exception:
+            logger.warning(
+                "%s tight relaxation failed; finishing with L-BFGS.", log.optimizer, exc_info=True
+            )
+            log.fallbacks += 1
+            reset_calculators(atoms.calc)
+    LBFGS(atoms, logfile=os.devnull).run(fmax=TIGHT_FMAX, steps=TIGHT_MAX_STEPS)
 
 
 def is_failed(energy: float) -> bool:
@@ -74,7 +138,7 @@ def evaluate_energy(
         calc (Calculator): Calculator used to evaluate the potential energy of the (constrained) structure.
         relax_calc (Calculator): Calculator assigned to the Atoms for geometry optimization when relaxation is enabled.
         relax (bool): If True, relax non-dihedral degrees of freedom after fixing dihedrals; if False, return the energy of the constrained structure as-is.
-        steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight L-BFGS relaxation (`TIGHT_FMAX`, capped at `TIGHT_MAX_STEPS`).
+        steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight relaxation (`TIGHT_FMAX`, capped at `TIGHT_MAX_STEPS`; TRIC unless :func:`tight_relaxation` selects L-BFGS).
 
     Returns:
         Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying the dihedrals and optional relaxation; the relaxation's FixInternals constraint is removed before returning. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
@@ -147,8 +211,9 @@ def relax_structure(
     Two relaxation regimes are selected by `steps`:
       * a positive step limit runs a quick FIRE2 / ABC-FIRE relaxation to
         `DEFAULT_FMAX`, used during the Bayesian-optimization search; and
-      * `None` runs a tight L-BFGS relaxation to `TIGHT_FMAX`, capped at
-        `TIGHT_MAX_STEPS`, used for the final geometry.
+      * `None` runs a tight relaxation to `TIGHT_FMAX`, capped at
+        `TIGHT_MAX_STEPS`, used for the final geometry: TRIC, or L-BFGS when
+        :func:`tight_relaxation` selects it.
 
     Constraints on dihedral angles should be applied to `atoms` before calling.
 
@@ -163,6 +228,10 @@ def relax_structure(
     """
 
     atoms.calc = relax_calc
+    tight_log = None
+    if steps is None:
+        tight_log = current_tight_log() or TightRelaxLog()
+        t0 = time.perf_counter()
 
     try:
         if steps is not None:
@@ -171,10 +240,7 @@ def relax_structure(
             dyn = FIRE2(atoms, logfile=os.devnull, use_abc=True)
             dyn.run(fmax=DEFAULT_FMAX, steps=steps)
         else:
-            # Tight final relaxation: L-BFGS to TIGHT_FMAX with a safety cap so
-            # noisy potentials (ML/SCF noise floors) cannot hang indefinitely.
-            dyn = LBFGS(atoms, logfile=os.devnull)
-            dyn.run(fmax=TIGHT_FMAX, steps=TIGHT_MAX_STEPS)
+            _run_tight(atoms, tight_log)
     except Exception:
         logger.debug("Relaxation step raised; evaluating the partial geometry.", exc_info=True)
         # The optimizer step failed -- either a non-convergent line search
@@ -194,6 +260,9 @@ def relax_structure(
         # can tell it from a real minimum. Resetting means that evaluation is a
         # clean SCF on the partially relaxed geometry.
         reset_calculators(relax_calc, energy_calc)
+    if tight_log is not None:
+        tight_log.count += 1
+        tight_log.seconds += time.perf_counter() - t0
 
     # if the energy calculation fails, return a high energy
     try:

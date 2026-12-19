@@ -29,6 +29,12 @@ DEFAULT_RELAXATION_STEPS = 10
 DEFAULT_FMAX = 5e-2
 TIGHT_FMAX = 1e-3
 TIGHT_MAX_STEPS = 500
+# Optimizer for the tight relaxations (final relaxation, rotamer polish, ring grafts,
+# ensemble tight-opt): "tric" is bouquet's internal-coordinate minimizer (bouquet/tric.py),
+# about 12x faster than "lbfgs" (ASE L-BFGS with FixInternals pins) on GFN2 final
+# relaxations, with ~13x fewer force calls.
+TIGHT_OPTIMIZERS = ("tric", "lbfgs")
+DEFAULT_TIGHT_OPTIMIZER = "tric"
 
 # Supported GP covariance arms (declared here so CLI parsing stays lightweight
 # without importing torch/gpytorch/botorch).
@@ -498,6 +504,11 @@ class RunOptions:
     # One-rotor-at-a-time rotamer polish of the final structure.
     rotamer_polish: bool = DEFAULT_ROTAMER_POLISH
 
+    # Optimizer for every tight relaxation (--tight-optimizer): "tric" (bouquet.tric,
+    # internal coordinates; takes FixInternals pins as native constraints) or "lbfgs"
+    # (ASE L-BFGS, FixInternals pins).
+    tight_optimizer: str = DEFAULT_TIGHT_OPTIMIZER
+
     # Benchmark-only logging. cert_log_path (--certificate-log) writes a per-BO-step
     # stopping-rule certificate CSV with one lower bound mu - beta*sigma per value in
     # cert_betas (--certificate-betas, comma-separated). geom_log_path
@@ -549,6 +560,7 @@ class RunOptions:
         check_choice("ensemble_explore_mode", self.ensemble_explore_mode, ENSEMBLE_EXPLORE_MODES)
         check_choice("kernel_arm", self.kernel_arm, KERNEL_ARMS)
         check_choice("lengthscale_prior", self.lengthscale_prior, LENGTHSCALE_PRIORS)
+        check_choice("tight_optimizer", self.tight_optimizer, TIGHT_OPTIMIZERS)
         _check_min(
             "gradient_window", self.gradient_window, 0, note="0 = derive from gradient_matrix_cap"
         )

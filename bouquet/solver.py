@@ -15,6 +15,8 @@ __lazy_modules__ = [
     "ase.calculators.calculator",
 ]
 
+import functools
+import inspect
 import itertools
 import logging
 import time
@@ -29,11 +31,13 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator
 
 from bouquet.assess import (
+    current_tight_log,
     evaluate_energy,
     evaluate_energy_with_gradient,
     is_failed,
     relax_structure,
     reset_calculators,
+    tight_relaxation,
 )
 from bouquet.clash import build_feasibility
 from bouquet.config import (
@@ -1089,6 +1093,20 @@ def _write_run_result(
         },
         "wall_s": time.perf_counter() - t_start,
     }
+    tight = current_tight_log()
+    if tight is not None:
+        # Tight relaxations (final, polish, grafts, ensemble) are otherwise folded
+        # into wall_s; reported separately to benchmark the tight optimizer.
+        result["tight_relax"] = {
+            "optimizer": tight.optimizer,
+            "count": tight.count,
+            "seconds": tight.seconds,
+            "fallbacks": tight.fallbacks,
+        }
+        logger.info(
+            f"Tight relaxations ({tight.optimizer}): {tight.count} in {tight.seconds:.2f} s"
+            + (f", {tight.fallbacks} finished by L-BFGS" if tight.fallbacks else "")
+        )
     if core_first_meta is not None:
         result["core_first"] = core_first_meta
     write_run_result(out_dir, result)
@@ -1583,6 +1601,22 @@ def _run_core_stage1(
     )
 
 
+def _scoped_tight_relaxation(func):
+    """Run ``func`` with its ``opts.tight_optimizer`` selected for every tight
+    relaxation it triggers (see assess.tight_relaxation), without threading the
+    option through each caller of relax_structure."""
+    signature = inspect.signature(func)
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        opts = signature.bind(*args, **kwargs).arguments.get("opts") or RunOptions()
+        with tight_relaxation(opts.tight_optimizer):
+            return func(*args, **kwargs)
+
+    return wrapper
+
+
+@_scoped_tight_relaxation
 def run_optimization(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],

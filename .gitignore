@@ -27,3 +27,7 @@ repro_panel/
 
 # internal planning notes (kept local, not published)
 plans/
+
+# Tight-optimizer benchmark outputs (scripts/tight_replay.py, scripts/tight_fullrun.py)
+tight_replay*/
+tight_fullrun/
