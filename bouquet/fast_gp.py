@@ -53,7 +53,7 @@ import numpy as np
 import torch
 
 from bouquet.gradient_gp import _JITTER, GradientEnhancedPeriodicGP
-from bouquet.surrogate import _log_ei_over_sigma, _restart_seeds
+from bouquet.surrogate import _log_ei, _restart_seeds
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,66 +94,75 @@ class PeriodicPosteriorCache:
             X = gp._train_X
             n, d = X.shape
             kw = dict(dtype=dtype, device=X.device)
-            inv_l, omega = gp.kernel.cos_form_params(d)
+            inv_l, omega = (t.detach().to(**kw) for t in gp.kernel.cos_form_params(d))
 
             self.d, self.n, self.dtype = d, n, dtype
             self.n_grad = gp._n_grad
             self.grad_idx = gp._grad_idx
             self.s = gp.outputscale.detach().to(**kw)
-            self.c = gp.mean_const.detach().to(**kw)
-            self.omega = omega.detach().to(**kw)
-            self.sum_inv_l = inv_l.detach().to(**kw).sum()
-            # a_m * w, the value-gradient covariance factor.
-            self.aw = inv_l.detach().to(**kw) * self.omega
+            # clone: a float64 .to() would alias the mutable nn.Parameter.
+            self.c = gp.mean_const.detach().to(**kw).clone()
+            self.omega = omega
+            self.sum_inv_l = inv_l.sum()
+            self.aw = inv_l * omega  # a_m * w, the value-gradient covariance factor
+            self.aw_omega = self.aw * omega
 
-            ang = X.detach().to(**kw) * self.omega
+            ang = X.detach().to(**kw) * omega
             self.cosX, self.sinX = torch.cos(ang), torch.sin(ang)  # (n, d)
             # value_value's GEMM operand with the 1/l_m scale folded in: (2d, n).
-            scale = torch.cat([inv_l, inv_l]).to(**kw)[:, None]
-            self.F2T = (torch.cat([self.cosX, self.sinX], dim=-1).T * scale).contiguous()
-            self.cosXg = self.cosX[self.grad_idx]  # (n_g, d)
-            self.sinXg = self.sinX[self.grad_idx]
+            self.F2T = torch.cat([self.cosX.T * inv_l[:, None], self.sinX.T * inv_l[:, None]])
+            # Gradient-point trig, laid out like kc's m-major gradient block.
+            self.cosXgT = self.cosX[self.grad_idx].T.contiguous()  # (d, n_g)
+            self.sinXgT = self.sinX[self.grad_idx].T.contiguous()  # (d, n_g)
+            self.csXg = torch.stack([self.cosXgT, self.sinXgT], dim=-1)  # (d, n_g, 2)
 
             self.L = gp._L.detach().to(**kw)
             self.alpha = gp._alpha.detach().to(**kw).reshape(-1)
 
-    def _split(self, v: torch.Tensor):
-        """Split a conditioning-order vector (..., N) into its value part (..., n) and
-        its m-major gradient part reshaped to (..., n_g, d)."""
-        grad = v[..., self.n :].reshape(*v.shape[:-1], self.d, self.n_grad).transpose(-1, -2)
-        return v[..., : self.n], grad
-
     def _parts(self, X: torch.Tensor):
-        """Cross-covariance pieces for test inputs ``X`` (M, d)."""
-        ang = X.to(self.dtype) * self.omega
-        cx, sx = torch.cos(ang), torch.sin(ang)  # (M, d)
-        k = torch.exp(torch.cat([cx, sx], dim=-1) @ self.F2T - self.sum_inv_l)  # (M, n)
+        """``cos``/``sin`` of the test angles (M, d) and the cross-covariance ``kc``
+        (M, N), assembled in place: ``s k`` then the m-major block ``s k a_p w_p S``."""
+        M = X.shape[0]
+        ang = X.to(self.omega) * self.omega
+        cx, sx = torch.cos(ang), torch.sin(ang)
+        kc = torch.empty((M, self.n + self.n_grad * self.d), dtype=self.dtype, device=ang.device)
+        sk = kc[:, : self.n]
+        torch.matmul(torch.cat([cx, sx], dim=-1), self.F2T, out=sk)
+        sk.sub_(self.sum_inv_l).exp_().mul_(self.s)
         if self.n_grad:
-            kg = k[:, self.grad_idx]  # (M, n_g)
-            # sin(w (x - X)) by the angle-difference identity, from cached trig.
-            S = sx[:, None, :] * self.cosXg[None] - cx[:, None, :] * self.sinXg[None]
-            h = kg[:, :, None] * self.aw * S  # (M, n_g, d)
-            kc = torch.cat([k, h.transpose(1, 2).reshape(X.shape[0], -1)], dim=-1) * self.s
-        else:
-            kg = S = None
-            kc = k * self.s
-        return cx, sx, k, kg, S, kc
+            # S = sin(w (x - X)) by the angle-difference identity, from cached trig.
+            kc_g = kc[:, self.n :].view(M, self.d, self.n_grad)
+            torch.mul((sx * self.aw)[:, :, None], self.cosXgT, out=kc_g)
+            kc_g.addcmul_((cx * self.aw)[:, :, None], self.sinXgT, value=-1.0)
+            kc_g.mul_(sk[:, self.grad_idx].unsqueeze(1))
+        return cx, sx, kc
 
     def _mean_var_z(self, kc: torch.Tensor):
         """Mean, unclamped variance (M,) and ``z = L^-1 kc^T`` (N, M)."""
         z = torch.linalg.solve_triangular(self.L, kc.T, upper=False)
         return self.c + kc @ self.alpha, self.s - z.pow(2).sum(0), z
 
-    def _dot_grad(self, cx, sx, k, kg, S, wv, W):
-        """``sum_e w_e d kc_e / dx`` (M, d) for per-point weights [wv (M, n); W (M, n_g, d)]."""
-        kw = k * wv  # (M, n)
+    def _dot_grad(self, cx, sx, kc, weights):
+        """``sum_e w_e d kc_e / dx`` (M, d) for conditioning-order weights (M, N).
+
+        Both blocks' ``-sin`` terms share the value block's factor, so the gradient
+        block's ``sum_p kc_g W`` is folded into the value weights before the GEMMs;
+        only its ``cos`` term needs its own (batched) product.
+        """
+        M = kc.shape[0]
+        sk = kc[:, : self.n]
+        kw = sk * weights[:, : self.n]
+        if self.n_grad:
+            kc_g = kc[:, self.n :].view(M, self.d, self.n_grad)
+            W = weights[:, self.n :].reshape(M, self.d, self.n_grad)
+            kw[:, self.grad_idx] += (kc_g * W).sum(dim=1)
         # sum_i kw_i sin(w (x_q - X_iq)) without an (M, n, d) tensor.
         out = -(sx * (kw @ self.cosX) - cx * (kw @ self.sinX)) * self.aw
         if self.n_grad:
-            C = cx[:, None, :] * self.cosXg[None] + sx[:, None, :] * self.sinXg[None]
-            T = (S * self.aw * W).sum(-1, keepdim=True)  # (M, n_g, 1)
-            out = out + torch.einsum("mj,mjq->mq", kg, self.omega * W * C - T * S) * self.aw
-        return out * self.s
+            skW = W * sk[:, self.grad_idx].unsqueeze(1)  # (M, d, n_g)
+            cs = torch.bmm(skW.transpose(0, 1), self.csXg)  # (d, M, 2)
+            out = out + (cx * cs[:, :, 0].T + sx * cs[:, :, 1].T) * self.aw_omega
+        return out
 
     @torch.no_grad()
     def mean_var(self, X: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -170,8 +179,8 @@ class PeriodicPosteriorCache:
         Its gradient is linear in the weights of ``d kc / dx``, so the mean and
         variance terms are folded into ONE weighted pass: ``g_m alpha - 2 g_v L^-T z``.
         """
-        parts = self._parts(X)
-        mean, var, z = self._mean_var_z(parts[-1])
+        cx, sx, kc = self._parts(X)
+        mean, var, z = self._mean_var_z(kc)
         with torch.enable_grad():
             m = mean.double().requires_grad_(True)
             v = var.double().requires_grad_(True)
@@ -180,8 +189,7 @@ class PeriodicPosteriorCache:
         gm, gv = (g.to(self.dtype)[:, None] for g in grads)
         w = torch.linalg.solve_triangular(self.L.T, z, upper=True).T  # (M, N)
         weights = gm * self.alpha - 2.0 * gv * w
-        wv, W = self._split(weights)
-        return val.detach(), self._dot_grad(*parts[:5], wv, W).double()
+        return val.detach(), self._dot_grad(cx, sx, kc, weights).double()
 
 
 def log_ei(mean: torch.Tensor, var: torch.Tensor, best_f: float) -> torch.Tensor:
@@ -190,24 +198,12 @@ def log_ei(mean: torch.Tensor, var: torch.Tensor, best_f: float) -> torch.Tensor
     The gradient GP's posterior clamps the variance at ``_JITTER`` (1e-6), which
     makes LogEI's own 1e-12 floor a no-op.
     """
-    sigma = var.clamp_min(_JITTER).sqrt()
-    return _log_ei_over_sigma(mean, sigma, torch.as_tensor(best_f).to(mean), True) + sigma.log()
+    return _log_ei(mean, var, torch.as_tensor(best_f).to(mean), True, var_floor=_JITTER)
 
 
 def log_ei_and_grad(cache: PeriodicPosteriorCache, X: torch.Tensor, best_f: float):
     """Log-EI (M,) and its input gradient (M, d), both float64."""
     return cache.value_and_grad(X, lambda m, v: log_ei(m, v, best_f))
-
-
-def engine_caches(
-    gp: GradientEnhancedPeriodicGP, engine: str
-) -> tuple[PeriodicPosteriorCache, PeriodicPosteriorCache]:
-    """``(cache64, search_cache)`` for one step: the float64 cache that chooses the
-    candidate, and the cache in the engine's search dtype (the same object for
-    ``fast-f64-box``). The search cache also scores the step's certificate."""
-    cache64 = PeriodicPosteriorCache(gp, torch.float64)
-    dtype = FAST_ENGINES[engine].search_dtype
-    return cache64, cache64 if dtype == torch.float64 else PeriodicPosteriorCache(gp, dtype)
 
 
 def optimize_acqf_fast(
@@ -221,7 +217,7 @@ def optimize_acqf_fast(
     periods_deg: np.ndarray | float = 360.0,
     stats: dict | None = None,
     lbfgs_options: dict | None = None,
-    caches: tuple[PeriodicPosteriorCache, PeriodicPosteriorCache] | None = None,
+    cache: PeriodicPosteriorCache | None = None,
 ) -> torch.Tensor:
     """Fast-engine counterpart of :func:`bouquet.surrogate.optimize_acqf_clash_free`.
 
@@ -241,9 +237,10 @@ def optimize_acqf_fast(
 
     spec = FAST_ENGINES[engine]
     gp, best_f = base_acqf.model, float(base_acqf.best_f)
-    cache64, cache = caches or engine_caches(gp, engine)
+    if cache is None:
+        cache = PeriodicPosteriorCache(gp, spec.search_dtype)
 
-    x0, pool, top = _restart_seeds(
+    x0, fallback = _restart_seeds(
         base_acqf,
         lambda X: log_ei(*cache.mean_var(X), best_f),
         bounds,
@@ -279,16 +276,23 @@ def optimize_acqf_fast(
     cand = torch.from_numpy(xs).to(bounds)
     cand = torch.remainder(cand, 1.0) if spec.torus else cand.clamp(bounds[0], bounds[1])
 
-    # Choose in float64, best first, among the clash-free refined restarts.
-    order = torch.argsort(log_ei(*cache64.mean_var(cand), best_f), descending=True)
+    # Choose in float64, best first, among the clash-free refined restarts (a float32
+    # search cache defers to BoTorch's own float64 log-EI for this one small batch).
+    with torch.no_grad():
+        scores = (
+            log_ei(*cache.mean_var(cand), best_f)
+            if cache.dtype == torch.float64
+            else base_acqf(cand.unsqueeze(1))
+        )
+    order = torch.argsort(scores, descending=True)
     if stats is not None:
         stats["acq_calls"] += 1
         stats["acq_points"] += int(cand.shape[0])
-    if pool is None:
+    if fallback is None:
         return cand[order[0]].unsqueeze(0)
     ok = np.asarray(feasible(cand.detach().cpu().numpy() * periods_deg), dtype=bool)
     for i in order.tolist():
         if ok[i]:
             return cand[i].unsqueeze(0)
     # Every refined optimum drifted into a clash: fall back to the best pool point.
-    return pool[top[0]].unsqueeze(0)
+    return fallback

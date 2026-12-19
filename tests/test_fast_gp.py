@@ -25,17 +25,21 @@ from bouquet.fast_gp import (  # noqa: E402
     log_ei_and_grad,
     optimize_acqf_fast,
 )
-from bouquet.gradient_gp import GradientEnhancedPeriodicGP, _softplus_inv  # noqa: E402
+from bouquet.gradient_gp import _JITTER, GradientEnhancedPeriodicGP, _softplus_inv  # noqa: E402
 from bouquet.surrogate import unit_bounds  # noqa: E402
 
 
 def _make_gp(d=4, n=30, arm="product", symmetry=None, window=True, seed=0):
+    """Gradient GP on a smooth toy surface. ``window``: True keeps gradients on 2/3 of
+    the points, False on all, "none" on none (value-only conditioning, n_grad = 0)."""
     g = torch.Generator().manual_seed(seed)
     X = torch.rand(n, d, generator=g, dtype=torch.float64)
     y = torch.sin(2 * math.pi * X).sum(-1, keepdim=True)
     grad = 2 * math.pi * torch.cos(2 * math.pi * X)
     mask = None
-    if window:
+    if window == "none":
+        mask = torch.zeros(n, dtype=torch.bool)
+    elif window:
         mask = torch.ones(n, dtype=torch.bool)
         mask[::3] = False
     gp = GradientEnhancedPeriodicGP(
@@ -62,6 +66,7 @@ CASES = [
     dict(arm="product", symmetry=(1, 3, 1, 2)),
     dict(arm="ard", window=False),
     dict(arm="product", d=1),
+    dict(arm="product", window="none"),
 ]
 
 
@@ -74,7 +79,7 @@ def test_mean_var_matches_posterior(case):
     mean, var = cache.mean_var(Xs)
     torch.testing.assert_close(mean, post.mean.reshape(-1), rtol=1e-10, atol=1e-10)
     torch.testing.assert_close(
-        var.clamp_min(1e-6), post.variance.reshape(-1), rtol=1e-9, atol=1e-10
+        var.clamp_min(_JITTER), post.variance.reshape(-1), rtol=1e-9, atol=1e-10
     )
 
 
@@ -197,6 +202,41 @@ def test_optimizer_skips_clashed_restarts_before_pool_fallback(monkeypatch):
     order = torch.argsort(scores, descending=True).tolist()
     expected = next(i for i in order if i != 0)
     torch.testing.assert_close(cand, x0[expected].unsqueeze(0))
+
+
+def test_optimizer_falls_back_to_best_pool_point_when_all_refined_clash(monkeypatch):
+    gp, y = _make_gp(d=2, n=20)
+    bounds = unit_bounds(2, torch.float64, torch.device("cpu"))
+    n_feasible_calls = 0
+
+    def feasible(x_deg):  # the pool draw passes; every refined optimum "clashes"
+        nonlocal n_feasible_calls
+        n_feasible_calls += 1
+        return np.full(len(x_deg), n_feasible_calls == 1)
+
+    seen = {}
+
+    def fake_lbfgs(func, x0, **kw):  # refinement moves every restart off its seed
+        seen["x0"] = x0.copy()
+        return x0 * 0.5, None, None
+
+    monkeypatch.setattr("botorch.optim.batched_lbfgs_b.fmin_l_bfgs_b_batched", fake_lbfgs)
+    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    cand = optimize_acqf_fast(acqf, "fast-f64-box", bounds, 4, 4, feasible)
+    # The best-scoring seed (seeds are passed best first) is the fallback.
+    torch.testing.assert_close(cand, torch.from_numpy(seen["x0"][:1]))
+
+
+@pytest.mark.parametrize("engine", sorted(FAST_ENGINES))
+def test_optimizer_unconstrained_path(engine):
+    """feasible=None seeds from BoTorch's raw-sample initializer and returns the best."""
+    gp, y = _make_gp(d=3, n=25, seed=2)
+    bounds = unit_bounds(3, torch.float64, torch.device("cpu"))
+    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    stats = {}
+    cand = optimize_acqf_fast(acqf, engine, bounds, 5, 16, None, stats=stats)
+    assert cand.shape == (1, 3) and bool(((cand >= 0) & (cand <= 1)).all())
+    assert stats["acq_restarts"] == 5
 
 
 def _deg_data(n=14, d=3, seed=0):

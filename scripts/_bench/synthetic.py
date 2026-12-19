@@ -16,7 +16,6 @@ import numpy as np
 import torch
 
 from bouquet import surrogate as S
-from bouquet.config import ENERGY_CLIP_OFFSET
 
 _K = 3  # Fourier harmonics per torsion
 
@@ -24,24 +23,11 @@ _K = 3  # Fourier harmonics per torsion
 @dataclass
 class Problem:
     D: int
-    train_X: torch.Tensor  # (n_obs, D) degrees
-    train_E: torch.Tensor  # (n_obs,) relative eV
-    train_G: torch.Tensor  # (n_obs, D) dE/dtheta, eV/rad
     gp_cold: object  # gradient GP cold-fit on the 150-point prefix
     gp: object  # condition-only gradient GP at n_obs (frozen cold-fit hypers)
     t_condition: float  # seconds for the n_obs condition-only fit
-    tx: torch.Tensor  # standardized inputs/targets of gp (see prep)
-    ty: torch.Tensor
-
-
-def prep(train_X, train_E, n):
-    """Unit-cube inputs and the standardized, clipped GP targets for the first n points."""
-    tx = train_X[:n] / 360.0
-    raw_y = train_E[:n]
-    cap = ENERGY_CLIP_OFFSET + torch.log10(torch.clamp(raw_y, min=1))
-    neg = (-torch.minimum(raw_y, cap))[:, None]
-    ystd = neg.std(0, keepdim=True)
-    return tx, (neg - neg.mean(0, keepdim=True)) / ystd, raw_y, cap, ystd
+    tx: torch.Tensor  # gp's unit-cube inputs (n_obs, D)
+    ty: torch.Tensor  # gp's standardized targets (n_obs, 1)
 
 
 def make_problem(D: int, n_obs: int, cap: int = 4000, seed: int = 1) -> Problem:
@@ -78,13 +64,19 @@ def make_problem(D: int, n_obs: int, cap: int = 4000, seed: int = 1) -> Problem:
     train_G = torch.tensor(G, dtype=torch.float64)
 
     kw = dict(gradient_matrix_cap=cap, gradient_window_min=50, gradient_keep="both")
-    tx, ty, raw_y, ycap, ystd = prep(train_X, train_E, 150)
-    gp_cold = S.fit_gradient_gp(tx, ty, raw_y, ycap, train_G[:150], ystd, **kw)
+
+    def fit(n, **extra):  # the production target standardization, on the first n points
+        ty, ycap, ystd, _ = S.standardize_targets(train_E[:n])
+        gp = S.fit_gradient_gp(
+            train_X[:n] / 360.0, ty, train_E[:n], ycap, train_G[:n], ystd, **kw, **extra
+        )
+        return gp, ty
+
+    gp_cold, _ = fit(150)
     hyp = {k: v.detach().clone() for k, v in gp_cold.state_dict().items()}
-    tx, ty, raw_y, ycap, ystd = prep(train_X, train_E, n_obs)
     t0 = time.perf_counter()
-    gp = S.fit_gradient_gp(tx, ty, raw_y, ycap, train_G[:n_obs], ystd, frozen_hypers=hyp, **kw)
-    return Problem(D, train_X, train_E, train_G, gp_cold, gp, time.perf_counter() - t0, tx, ty)
+    gp, ty = fit(n_obs, frozen_hypers=hyp)
+    return Problem(D, gp_cold, gp, time.perf_counter() - t0, train_X[:n_obs] / 360.0, ty)
 
 
 def fake_feasible(D: int):

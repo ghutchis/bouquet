@@ -70,7 +70,7 @@ gp.posterior = timed_post
 feasible = fake_feasible(D)  # deterministic ~12% feasible
 
 
-bounds = torch.stack([torch.zeros(D, dtype=torch.float64), torch.ones(D, dtype=torch.float64)])
+bounds = S.unit_bounds(D, torch.float64, torch.device("cpu"))
 
 nit_log = []
 orig_min = bgen.minimize_with_timeout
@@ -108,20 +108,15 @@ print("\n=== per-call cost (forward+backward of LogEI) vs M, f64 ===")
 gp.posterior = orig_post
 for M in [1, 8, 24, 96, 1024]:
     Xq = torch.rand(M, 1, D, dtype=torch.float64, requires_grad=True)
-    for _ in range(2):
+
+    def fwd_bwd(Xq=Xq):
+        Xq.grad = None
         acqf(Xq).sum().backward()
+
     reps = 10 if M <= 96 else 3
-    t = time.perf_counter()
-    for _ in range(reps):
-        Xq.grad = None
-        v = acqf(Xq).sum()
-    tf = (time.perf_counter() - t) / reps
-    t = time.perf_counter()
-    for _ in range(reps):
-        Xq.grad = None
-        acqf(Xq).sum().backward()
-    tfb = (time.perf_counter() - t) / reps
-    print(f"M={M:5d}: fwd {tf * 1e3:7.1f} ms   fwd+bwd {tfb * 1e3:7.1f} ms")
+    tf = time_ms(lambda Xq=Xq: acqf(Xq).sum(), reps)
+    tfb = time_ms(fwd_bwd, reps)
+    print(f"M={M:5d}: fwd {tf:7.1f} ms   fwd+bwd {tfb:7.1f} ms")
 
 # component split at M=24
 print("\n=== component split at M=24 (forward only, no grad) ===")
