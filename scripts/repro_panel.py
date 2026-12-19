@@ -21,7 +21,7 @@ so the panel finishes in minutes on GFN-FF. It checks coverage of code paths,
 not search quality.
 
 Wall-clock fields (``structures.csv:time``, ``cert.csv:wall_s`` and ``t_*``,
-``result.json:wall_s``) are excluded from the comparison. An output file that
+``result.json:wall_s`` and, at any depth, ``seconds``) are excluded from the comparison. An output file that
 only the current tree has is reported as a note, not a failure, and so are
 ``run_params.json`` changes, because removing or renaming a flag changes it
 legitimately.
@@ -85,7 +85,7 @@ BIVARIATE_ENV = "BOUQUET_PANEL_BIVARIATE"  # optional bivariate prior JSON for "
 RUN_TIMEOUT_S = 1800  # a panel run takes minutes; anything longer is hung
 
 # Columns/keys that carry wall-clock time and so differ run to run.
-_TIMING_COLS = {"time", "wall_s"}
+_TIMING_COLS = {"time", "wall_s", "seconds"}
 # The child's exit status, written by `run`; `compare` requires 0 on both sides.
 _RETURNCODE_FILE = "returncode"
 # Outputs that legitimately differ run to run (timestamps, paths) and are not compared.
@@ -153,9 +153,17 @@ def _csv_rows(path: Path) -> list[dict]:
         return [{k: v for k, v in row.items() if not _is_timing(k)} for row in csv.DictReader(fp)]
 
 
+def _strip(obj, ignore):
+    """``obj`` with every dict key ``ignore`` accepts removed, at any depth."""
+    if isinstance(obj, dict):
+        return {k: _strip(v, ignore) for k, v in obj.items() if not ignore(k)}
+    return obj
+
+
 def _json_changed_keys(fa: Path, fb: Path, ignore) -> list[str]:
-    ja, jb = json.loads(fa.read_text()), json.loads(fb.read_text())
-    return sorted(k for k in ja.keys() | jb.keys() if not ignore(k) and ja.get(k) != jb.get(k))
+    ja = _strip(json.loads(fa.read_text()), ignore)
+    jb = _strip(json.loads(fb.read_text()), ignore)
+    return sorted(k for k in ja.keys() | jb.keys() if ja.get(k) != jb.get(k))
 
 
 def _compare_run(a: Path, b: Path) -> list[str]:

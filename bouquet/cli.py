@@ -32,6 +32,7 @@ from bouquet.config import (
     LOWMODE_KICK_DIRS,
     MAX_AUTO_INIT_STEPS,
     RING_SEED_SELECT_RULES,
+    TIGHT_OPTIMIZERS,
     Configuration,
     RunOptions,
     parse_certificate_betas,
@@ -399,6 +400,14 @@ def build_parser() -> ArgumentParser:
         dest="gradient_keep",
         choices=GRADIENT_KEEP_MODES,
         hidden=True,
+    )
+    run_option(
+        "--tight-optimizer",
+        dest="tight_optimizer",
+        choices=TIGHT_OPTIMIZERS,
+        help="Optimizer for the tight relaxations (final structure, rotamer polish, "
+        "ring grafts, ensemble members): 'tric' (default), bouquet's "
+        "internal-coordinate minimizer, or 'lbfgs', ASE's Cartesian L-BFGS.",
     )
     run_option(
         "--kernel",
