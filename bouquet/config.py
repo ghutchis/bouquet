@@ -185,6 +185,13 @@ ACQ_NUM_RESTARTS = 24
 # 24 -> 8 buys only 1.6x on acquisition time (10.3 -> 6.4 s/step) and nothing in quality,
 # so the restart count is NOT the high-d cost lever -- GRADIENT_MATRIX_CAP is.
 ACQ_RAW_SAMPLES = 24
+# Acquisition optimizer for the gradient-enhanced GP (--acq-engine). "botorch" is
+# optimize_acqf on the model's autograd posterior; the fast-* arms use the closed-form
+# posterior cache in bouquet.fast_gp with BoTorch's batched L-BFGS-B: float64 in the
+# [0, 1] box, float32 search re-scored in float64, or float32 on the unbounded torus.
+# Value-only GPs and PiBO-wrapped steps always use "botorch".
+ACQ_ENGINES = ("botorch", "fast-f64-box", "fast-f32-box", "fast-f32-torus")
+DEFAULT_ACQ_ENGINE = "botorch"
 
 # Gradient-GP size cap. The gradient-enhanced GP conditions on an augmented covariance
 # of size N = n + W*d (values for every point, gradients for W of them). A FIXED W does
@@ -448,6 +455,8 @@ class RunOptions:
     # --acq-raw-samples). 24/24 matched the quality of 64/64 at about half the cost.
     acq_num_restarts: int = ACQ_NUM_RESTARTS
     acq_raw_samples: int = ACQ_RAW_SAMPLES
+    # Gradient-GP acquisition optimizer (--acq-engine; see ACQ_ENGINES).
+    acq_engine: str = DEFAULT_ACQ_ENGINE
 
     # GP covariance arm (--kernel; see surrogate.make_covar_module). "product" is the shipped
     # kernel (one shared lengthscale); "ard" gives each torsion its own; "hierarchical"
@@ -562,6 +571,7 @@ class RunOptions:
         check_choice("kernel_arm", self.kernel_arm, KERNEL_ARMS)
         check_choice("lengthscale_prior", self.lengthscale_prior, LENGTHSCALE_PRIORS)
         check_choice("tight_optimizer", self.tight_optimizer, TIGHT_OPTIMIZERS)
+        check_choice("acq_engine", self.acq_engine, ACQ_ENGINES)
         _check_min(
             "gradient_window", self.gradient_window, 0, note="0 = derive from gradient_matrix_cap"
         )

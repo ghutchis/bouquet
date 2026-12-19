@@ -58,8 +58,10 @@ from gpytorch.utils.warnings import GPInputWarning
 from linear_operator.utils.warnings import NumericalWarning, PerformanceWarning
 
 from bouquet.config import (
+    ACQ_ENGINES,
     ACQ_NUM_RESTARTS,
     ACQ_RAW_SAMPLES,
+    DEFAULT_ACQ_ENGINE,
     DEFAULT_CERTIFICATE_BETAS,
     DEFAULT_HIERARCHICAL_LENGTHSCALE_STD,
     DEFAULT_PRIOR_EXPONENT_FLOOR,
@@ -68,6 +70,7 @@ from bouquet.config import (
     KERNEL_ARMS,
     check_choice,
 )
+from bouquet.gradient_gp import _JITTER as _GP_JITTER
 from bouquet.gradient_gp import GradientEnhancedPeriodicGP
 from bouquet.periodic_grad_kernel import StructuredPeriodicKernel, lengthscale_kwargs
 from bouquet.topology import has_symmetric_rotor
@@ -650,6 +653,7 @@ def _compute_certificate(
     y_std: torch.Tensor,
     neg_mean: torch.Tensor,
     betas: tuple[float, ...],
+    mean_var=None,
 ) -> dict:
     """Compute the per-step GP stopping-rule certificate, in run energy units.
 
@@ -672,6 +676,10 @@ def _compute_certificate(
     The pool reuses the observed coordinates and the chosen candidate (so the
     incumbent basin is always represented, which guarantees ``lb <= e_best``)
     plus a fixed Sobol space-filling set over the normalized [0, 1]^d cube.
+
+    ``mean_var`` (optional) maps an (M, d) pool to the posterior mean and raw
+    variance in place of ``gp.posterior`` -- the fast engine passes its float64
+    :class:`bouquet.fast_gp.PeriodicPosteriorCache`, which agrees to ~1e-10.
     """
     device = train_x.device
     num_dims = train_x.shape[1]
@@ -688,9 +696,13 @@ def _compute_certificate(
     pool = torch.cat([sobol, train_x.to(dtype), cand], dim=0).unsqueeze(1)  # (M, 1, d)
 
     with torch.no_grad():
-        posterior = gp.posterior(pool)
-        mu_std = posterior.mean.reshape(-1)  # maximize-space mean
-        var_std = posterior.variance.reshape(-1)
+        if mean_var is None:
+            posterior = gp.posterior(pool)
+            mu_std = posterior.mean.reshape(-1)  # maximize-space mean
+            var_std = posterior.variance.reshape(-1)
+        else:
+            mu_std, var_std = mean_var(pool.squeeze(1))
+            var_std = var_std.clamp_min(_GP_JITTER)  # the posterior's own floor
         sd_std = var_std.clamp_min(0).sqrt()
         # Plain EI from the SAME posterior: calling base_acqf(pool) would re-run the
         # posterior on the identical ~1024+n pool, doubling the certificate's cost
@@ -736,6 +748,8 @@ class SurrogateSettings:
     gradient_keep: str = "both"
     acq_num_restarts: int = ACQ_NUM_RESTARTS
     acq_raw_samples: int = ACQ_RAW_SAMPLES
+    # Gradient-GP acquisition optimizer (see config.ACQ_ENGINES).
+    acq_engine: str = DEFAULT_ACQ_ENGINE
     # PiBO is applied only while the decayed exponent exceeds this floor.
     prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
     # Confidence multipliers for the certificate lower bound mu - beta * sigma.
@@ -745,6 +759,7 @@ class SurrogateSettings:
         orders = self.symmetry_orders
         normalized = tuple(orders) if has_symmetric_rotor(orders) else None
         object.__setattr__(self, "symmetry_orders", normalized)
+        check_choice("acq_engine", self.acq_engine, ACQ_ENGINES)
 
     @classmethod
     def from_run_options(
@@ -951,17 +966,43 @@ def select_next_point(
             gp, targets, settings, prior_module, prior_exponent
         )
         acq_stats: dict | None = {} if return_certificate else None
-        with _count_module_calls(prior, acq_stats, time_key="t_prior"):
-            candidate = optimize_acqf_clash_free(
-                acqf,
-                unit_bounds(num_dims, train_x.dtype, train_x.device),
+        bounds = unit_bounds(num_dims, train_x.dtype, train_x.device)
+        # The fast engine covers plain log-EI on the gradient GP; value-only GPs and
+        # PiBO-wrapped steps (prior still above its floor) stay on BoTorch.
+        cache64 = None
+        if (
+            settings.acq_engine != "botorch"
+            and prior is None
+            and isinstance(gp, GradientEnhancedPeriodicGP)
+        ):
+            from bouquet.fast_gp import PeriodicPosteriorCache, optimize_acqf_fast
+
+            cache64 = PeriodicPosteriorCache(gp, torch.float64)
+            candidate = optimize_acqf_fast(
+                gp,
+                float(base_acqf.best_f),
+                settings.acq_engine,
+                bounds,
                 settings.acq_num_restarts,
                 settings.acq_raw_samples,
                 feasible,
                 seed_offset=feasible_seed_offset,
                 periods_deg=periods_deg,
                 stats=acq_stats,
+                cache64=cache64,
             )
+        else:
+            with _count_module_calls(prior, acq_stats, time_key="t_prior"):
+                candidate = optimize_acqf_clash_free(
+                    acqf,
+                    bounds,
+                    settings.acq_num_restarts,
+                    settings.acq_raw_samples,
+                    feasible,
+                    seed_offset=feasible_seed_offset,
+                    periods_deg=periods_deg,
+                    stats=acq_stats,
+                )
         t_acq = time.perf_counter() - t_acq0
 
     # The certificate is evaluated on the just-fitted GP while it is in hand (deriving
@@ -972,7 +1013,14 @@ def select_next_point(
         t_cert0 = time.perf_counter()
         certificate.update(
             _compute_certificate(
-                gp, base_acqf, train_x, candidate, y_std, neg_mean, settings.cert_betas
+                gp,
+                base_acqf,
+                train_x,
+                candidate,
+                y_std,
+                neg_mean,
+                settings.cert_betas,
+                mean_var=None if cache64 is None else cache64.mean_var,
             )
         )
         certificate["t_cert"] = time.perf_counter() - t_cert0

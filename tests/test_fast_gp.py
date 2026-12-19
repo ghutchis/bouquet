@@ -1,0 +1,280 @@
+"""Parity tests for bouquet.fast_gp (the ``--acq-engine fast-*`` acquisition).
+
+The closed-form posterior cache must agree with the gradient GP's own
+``posterior`` (mean and variance) and with autograd through BoTorch's
+``LogExpectedImprovement`` (value and input gradient), for every kernel arm, with
+symmetry folding and with a gradient window (some points value-only). The
+float32 cache only has to be close; the optimizer has to return an in-box,
+feasible candidate and honour the feasibility fallback order.
+"""
+
+import math
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("botorch")
+
+from botorch.acquisition.analytic import LogExpectedImprovement  # noqa: E402
+
+from bouquet.fast_gp import (  # noqa: E402
+    FAST_ENGINES,
+    PeriodicPosteriorCache,
+    log_ei,
+    log_ei_and_grad,
+    optimize_acqf_fast,
+)
+from bouquet.gradient_gp import GradientEnhancedPeriodicGP, _softplus_inv  # noqa: E402
+from bouquet.surrogate import unit_bounds  # noqa: E402
+
+
+def _make_gp(d=4, n=30, arm="product", symmetry=None, window=True, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    X = torch.rand(n, d, generator=g, dtype=torch.float64)
+    y = torch.sin(2 * math.pi * X).sum(-1, keepdim=True)
+    grad = 2 * math.pi * torch.cos(2 * math.pi * X)
+    mask = None
+    if window:
+        mask = torch.ones(n, dtype=torch.bool)
+        mask[::3] = False
+    gp = GradientEnhancedPeriodicGP(
+        X, y, grad, grad_mask=mask, kernel_arm=arm, symmetry_orders=symmetry, condition=False
+    )
+    # Non-trivial hyperparameters, including per-dimension ones for ARD/hierarchical.
+    with torch.no_grad():
+        ls = 0.4 + 0.3 * torch.rand(gp.kernel.raw_lengthscale.shape, generator=g)
+        gp.kernel.lengthscale = ls.to(X)
+        if gp.kernel.log_lengthscale_delta is not None:
+            gp.kernel.log_lengthscale_delta.copy_(0.2 * torch.randn(d, generator=g))
+        gp.raw_outputscale.fill_(_softplus_inv(1.7))
+        gp.raw_value_noise.fill_(_softplus_inv(1e-3))
+        gp.raw_grad_noise.fill_(_softplus_inv(2e-3))
+        gp.mean_const.fill_(0.3)
+    gp.condition()
+    return gp, y
+
+
+CASES = [
+    dict(arm="product"),
+    dict(arm="ard"),
+    dict(arm="hierarchical"),
+    dict(arm="product", symmetry=(1, 3, 1, 2)),
+    dict(arm="ard", window=False),
+    dict(arm="product", d=1),
+]
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: "-".join(f"{k}={v}" for k, v in c.items()))
+def test_mean_var_matches_posterior(case):
+    gp, _ = _make_gp(**case)
+    cache = PeriodicPosteriorCache(gp)
+    Xs = torch.rand(17, gp._d, dtype=torch.float64, generator=torch.Generator().manual_seed(5))
+    post = gp.posterior(Xs.unsqueeze(1))
+    mean, var = cache.mean_var(Xs)
+    torch.testing.assert_close(mean, post.mean.reshape(-1), rtol=1e-10, atol=1e-10)
+    torch.testing.assert_close(
+        var.clamp_min(1e-6), post.variance.reshape(-1), rtol=1e-9, atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: "-".join(f"{k}={v}" for k, v in c.items()))
+def test_log_ei_and_grad_match_autograd(case):
+    gp, y = _make_gp(**case)
+    best_f = float(y.max())
+    cache = PeriodicPosteriorCache(gp)
+    Xs = torch.rand(9, gp._d, dtype=torch.float64, generator=torch.Generator().manual_seed(7))
+    val, grad = log_ei_and_grad(cache, Xs, best_f)
+
+    acqf = LogExpectedImprovement(gp, best_f=best_f, maximize=True)
+    Xr = Xs.clone().unsqueeze(1).requires_grad_(True)
+    ref = acqf(Xr)
+    (ref_grad,) = torch.autograd.grad(ref.sum(), Xr)
+    torch.testing.assert_close(val, ref.detach(), rtol=1e-9, atol=1e-9)
+    torch.testing.assert_close(grad, ref_grad.squeeze(1), rtol=1e-7, atol=1e-8)
+
+
+def test_mean_var_grads_match_autograd_directly():
+    """Mean/variance gradients separately (log-EI can mask a wrong variance sign)."""
+    gp, _ = _make_gp(arm="ard", symmetry=(2, 1, 1, 3))
+    cache = PeriodicPosteriorCache(gp)
+    Xs = torch.rand(6, gp._d, dtype=torch.float64, generator=torch.Generator().manual_seed(3))
+    _, _, dmean, dvar = cache.mean_var_and_grads(Xs)
+    Xr = Xs.clone().unsqueeze(1).requires_grad_(True)
+    post = gp.posterior(Xr)
+    (gm,) = torch.autograd.grad(post.mean.sum(), Xr, retain_graph=True)
+    (gv,) = torch.autograd.grad(post.variance.sum(), Xr)
+    torch.testing.assert_close(dmean, gm.squeeze(1), rtol=1e-8, atol=1e-9)
+    torch.testing.assert_close(dvar, gv.squeeze(1), rtol=1e-7, atol=1e-9)
+
+
+def test_float32_cache_is_close():
+    gp, y = _make_gp(arm="product", n=60)
+    best_f = float(y.max())
+    Xs = torch.rand(20, gp._d, dtype=torch.float64, generator=torch.Generator().manual_seed(11))
+    v64, g64 = log_ei_and_grad(PeriodicPosteriorCache(gp), Xs, best_f)
+    v32, g32 = log_ei_and_grad(PeriodicPosteriorCache(gp, torch.float32), Xs, best_f)
+    assert v32.dtype == torch.float64  # always handed back to L-BFGS-B in float64
+    torch.testing.assert_close(v32, v64, rtol=1e-3, atol=1e-3)
+    torch.testing.assert_close(g32, g64, rtol=1e-2, atol=1e-2)
+
+
+def test_log_ei_floor_matches_botorch_far_from_data():
+    """In the improvement tail log-EI must not lose precision (helper used verbatim)."""
+    gp, y = _make_gp()
+    cache = PeriodicPosteriorCache(gp)
+    Xs = gp._train_X[:4]  # at data: tiny sigma, u << 0 for non-incumbents
+    best_f = float(y.max()) + 5.0
+    ref = LogExpectedImprovement(gp, best_f=best_f, maximize=True)(Xs.unsqueeze(1))
+    torch.testing.assert_close(log_ei(*cache.mean_var(Xs), best_f), ref, rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("engine", sorted(FAST_ENGINES))
+def test_optimizer_returns_feasible_in_box(engine):
+    gp, y = _make_gp(d=3, n=25)
+    bounds = unit_bounds(3, torch.float64, torch.device("cpu"))
+
+    def feasible(x_deg):  # forbid a slab of the box
+        return ~((x_deg[:, 0] > 100.0) & (x_deg[:, 0] < 200.0))
+
+    stats = {}
+    cand = optimize_acqf_fast(
+        gp, float(y.max()), engine, bounds, 6, 6, feasible, seed_offset=1, stats=stats
+    )
+    assert cand.shape == (1, 3)
+    assert bool(((cand >= 0) & (cand <= 1)).all())
+    assert bool(feasible(cand.numpy() * 360.0)[0])
+    assert stats["acq_restarts"] == 6 and stats["acq_calls"] > 1
+    assert stats["acq_points"] >= stats["acq_calls"]
+
+
+def test_optimizer_f64_matches_botorch_optimum():
+    """fast-f64-box finds the same optimum value as BoTorch's optimize_acqf."""
+    from bouquet.surrogate import optimize_acqf_clash_free
+
+    gp, y = _make_gp(d=3, n=25, seed=4)
+    best_f = float(y.max())
+    bounds = unit_bounds(3, torch.float64, torch.device("cpu"))
+
+    def feasible(x_deg):
+        return np.ones(len(x_deg), dtype=bool)
+
+    acqf = LogExpectedImprovement(gp, best_f=best_f, maximize=True)
+    ref = optimize_acqf_clash_free(acqf, bounds, 8, 8, feasible, seed_offset=2)
+    fast = optimize_acqf_fast(gp, best_f, "fast-f64-box", bounds, 8, 8, feasible, seed_offset=2)
+    with torch.no_grad():
+        a_ref = float(acqf(ref.unsqueeze(1)))
+        a_fast = float(acqf(fast.unsqueeze(1)))
+    assert a_fast == pytest.approx(a_ref, abs=1e-6)
+    torch.testing.assert_close(fast, ref, rtol=0, atol=1e-4)
+
+
+def test_optimizer_skips_clashed_restarts_before_pool_fallback(monkeypatch):
+    """When the best refined optimum clashes, the next-best clash-free one is taken."""
+    import bouquet.fast_gp as F
+
+    gp, y = _make_gp(d=2, n=20)
+    bounds = unit_bounds(2, torch.float64, torch.device("cpu"))
+    calls = []
+
+    def feasible(x_deg):
+        calls.append(len(x_deg))
+        mask = np.ones(len(x_deg), dtype=bool)
+        if len(calls) > 1:  # pool draw passes; first refined row "clashes"
+            mask[0] = False
+        return mask
+
+    real_score = {}
+
+    def fake_lbfgs(func, x0, **kw):
+        real_score["x0"] = x0.copy()
+        return x0, None, None
+
+    monkeypatch.setattr("botorch.optim.batched_lbfgs_b.fmin_l_bfgs_b_batched", fake_lbfgs)
+    cand = F.optimize_acqf_fast(gp, float(y.max()), "fast-f64-box", bounds, 4, 4, feasible)
+    x0 = torch.from_numpy(real_score["x0"])
+    scores = log_ei(*PeriodicPosteriorCache(gp).mean_var(x0), float(y.max()))
+    order = torch.argsort(scores, descending=True).tolist()
+    expected = next(i for i in order if i != 0)
+    torch.testing.assert_close(cand, x0[expected].unsqueeze(0))
+
+
+def _deg_data(n=14, d=3, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    x_deg = torch.rand(n, d, generator=g, dtype=torch.double) * 360.0
+    t = torch.deg2rad(x_deg)
+    e = 0.05 * torch.cos(t).sum(-1)
+    return x_deg, e - e.min(), -0.05 * torch.sin(t)
+
+
+@pytest.mark.parametrize("engine", ["botorch", *sorted(FAST_ENGINES)])
+def test_select_next_point_engines(engine):
+    from bouquet.surrogate import SurrogateSettings, select_next_point
+
+    x_deg, e, grad = _deg_data()
+    res = select_next_point(
+        x_deg,
+        e,
+        SurrogateSettings(acq_engine=engine, acq_num_restarts=6, acq_raw_samples=6),
+        observed_gradients=grad,
+        use_gradients=True,
+        return_certificate=True,
+        feasible=lambda x: np.ones(len(x), dtype=bool),
+    )
+    assert res.candidate_deg.shape == (3,)
+    assert np.all((res.candidate_deg >= 0) & (res.candidate_deg <= 360))
+    assert res.certificate["acq_calls"] > 0 and res.certificate["acq_restarts"] == 6
+
+
+def test_fast_engine_falls_back_for_pibo_and_value_gp(monkeypatch):
+    """PiBO-wrapped steps and value-only GPs never reach the fast optimizer."""
+    import bouquet.fast_gp as F
+    from bouquet.surrogate import SurrogateSettings, select_next_point
+
+    class FlatPrior(torch.nn.Module):  # log-prior 0 everywhere; only its presence matters
+        def forward(self, X):
+            return X.new_zeros(X.shape[:-1])
+
+    def boom(*a, **k):
+        raise AssertionError("fast engine used")
+
+    monkeypatch.setattr(F, "optimize_acqf_fast", boom)
+    x_deg, e, grad = _deg_data()
+    settings = SurrogateSettings(acq_engine="fast-f64-box", acq_num_restarts=4, acq_raw_samples=4)
+    select_next_point(x_deg, e, settings)  # value-only GP
+    prior = FlatPrior()
+    select_next_point(
+        x_deg,
+        e,
+        settings,
+        observed_gradients=grad,
+        use_gradients=True,
+        prior_module=prior,
+        prior_exponent=1.0,
+    )
+    with pytest.raises(AssertionError, match="fast engine used"):
+        select_next_point(x_deg, e, settings, observed_gradients=grad, use_gradients=True)
+
+
+def test_acq_engine_is_validated():
+    from bouquet.config import RunOptions
+    from bouquet.surrogate import SurrogateSettings
+
+    with pytest.raises(ValueError):
+        SurrogateSettings(acq_engine="fast")
+    with pytest.raises(ValueError):
+        RunOptions(acq_engine="nope")
+
+
+def test_certificate_from_cache_matches_posterior():
+    from bouquet.surrogate import _compute_certificate
+
+    gp, y = _make_gp(d=3, n=25)
+    base = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    cand = torch.rand(1, 3, dtype=torch.float64, generator=torch.Generator().manual_seed(1))
+    args = (gp, base, gp._train_X, cand, torch.tensor([[0.7]]), torch.tensor([[0.1]]), (0.5, 2.0))
+    ref = _compute_certificate(*args)
+    fast = _compute_certificate(*args, mean_var=PeriodicPosteriorCache(gp).mean_var)
+    assert fast["mu_min"] == pytest.approx(ref["mu_min"], rel=1e-10)
+    assert fast["alpha_max"] == pytest.approx(ref["alpha_max"], rel=1e-8)
+    assert fast["lb"] == pytest.approx(ref["lb"], rel=1e-10)
