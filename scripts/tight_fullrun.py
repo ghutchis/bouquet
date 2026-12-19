@@ -22,30 +22,23 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import os
 import random
-import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from _bench.runner import single_thread_env, subprocess_run
+
 ROOT = Path(__file__).resolve().parents[1]
-ARMS = {arm: ["--tight-optimizer", arm] for arm in ("lbfgs", "tric")}
+ARMS = ("lbfgs", "tric")
 PRODUCTION = ["--relax", "--auto", "--use-gradients", "--priors"]
 FIELDS = [
     "name", "d", "seed", "arm", "returncode", "proc_wall_s", "wall_s", "n_calls",
     "e_e0_final_eV", "final_energy_eV", "start_energy_eV", "tight_count", "tight_s",
     "tight_fallbacks",
 ]  # fmt: skip
-
-
-def _env() -> dict:
-    env = dict(os.environ)
-    for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
-        env[v] = "1"
-    return env
 
 
 def run_trial(a, row: dict, seed: int, arm: str) -> dict:
@@ -59,16 +52,10 @@ def run_trial(a, row: dict, seed: int, arm: str) -> dict:
         sys.executable, "-m", "bouquet.cli", "--smiles", row["smiles"], "--name", row["name"],
         "--seed", str(seed), "--energy", "gfn2", "--optimizer", "gfn2", *PRODUCTION,
         "--out-dir", str(out_dir), "--geometry-log", str(trail),
-        *ARMS[arm],
+        "--tight-optimizer", arm,
     ]  # fmt: skip
     t0 = time.perf_counter()
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, env=_env(), timeout=a.timeout or None
-        )
-        rc, log = proc.returncode, proc.stdout + proc.stderr
-    except subprocess.TimeoutExpired as exc:
-        rc, log = 124, str(exc.stdout or "") + str(exc.stderr or "")
+    log, rc = subprocess_run(cmd, timeout=a.timeout or None, env=single_thread_env())
     wall = time.perf_counter() - t0
     (out_dir / "console.log").write_text(log)
     rec = {"name": row["name"], "d": row["d"], "seed": seed, "arm": arm, "returncode": rc,

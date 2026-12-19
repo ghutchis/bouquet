@@ -24,10 +24,10 @@ import argparse
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
+from _bench.analysis import paired_speedup
+from _bench.refset import ReferenceSet
 from _bench.units import EV_TO_KCAL
-from scipy.stats import wilcoxon
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,14 +39,12 @@ def _pre_final(path: Path) -> str:
 
 
 def _paired(lb: pd.Series, tr: pd.Series, label: str) -> str:
-    speedup = 1.0 - tr / lb
-    rng = np.random.default_rng(0)
-    boot = np.median(rng.choice(speedup.to_numpy(), size=(10000, len(speedup))), axis=1)
-    p = wilcoxon(lb, tr).pvalue if len(lb) > 1 else float("nan")
+    r = paired_speedup(lb, tr)
     return (
-        f"{label:<22s} n={len(lb):2d}  lbfgs {lb.median():8.1f}s  tric {tr.median():8.1f}s  "
-        f"speedup {speedup.median():+6.1%} [{np.percentile(boot, 2.5):+6.1%}, "
-        f"{np.percentile(boot, 97.5):+6.1%}]  faster {(tr < lb).sum()}/{len(lb)}  p={p:.2g}"
+        f"{label:<22s} n={r['n']:2d}  lbfgs {r['base_median']:8.1f}s  "
+        f"tric {r['arm_median']:8.1f}s  speedup {r['speedup_median']:+6.1%} "
+        f"[{r['ci_lo']:+6.1%}, {r['ci_hi']:+6.1%}]  faster {r['arm_faster']}/{r['n']}  "
+        f"p={r['p']:.2g}"
     )
 
 
@@ -100,15 +98,14 @@ def main() -> None:
     summary = {"pairs": len(wide), "diverged": len(diverged), "fallbacks": fb}
 
     if a.reference_dir is not None:
+        e_star_abs = ReferenceSet.load(a.reference_dir.expanduser()).e_star_abs_ev()
         hits = {"lbfgs": 0, "tric": 0}
         n_ref = 0
         for r in wide.itertuples():
-            ref_path = a.reference_dir.expanduser() / f"{r.name}.json"
-            ref = json.loads(ref_path.read_text()) if ref_path.exists() else {}
-            if not ref.get("ok") or ref.get("E_star") is None:
+            e_star = e_star_abs.get(r.name)
+            if e_star is None:
                 continue
             n_ref += 1
-            e_star = ref["E_start_eV"] + ref["E_star"]
             for arm in hits:
                 gap = (getattr(r, f"final_energy_eV_{arm}") - e_star) * EV_TO_KCAL
                 hits[arm] += gap <= a.eps

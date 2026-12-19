@@ -23,6 +23,33 @@ def _wilcoxon_p(delta) -> float:
         return float("nan")
 
 
+def paired_speedup(base, arm, n_boot: int = 10000, seed: int = 0) -> dict:
+    """Paired timing comparison of two per-item series (pandas, aligned).
+
+    speedup = 1 - arm/base per item; reports its median with a bootstrap 95% CI, the
+    medians of both series, how often ``arm`` is faster, and the Wilcoxon signed-rank
+    p (NaN when there is nothing to test). Unlike ``_wilcoxon_p`` it keeps p for
+    small groups, so per-d breakdowns still show one.
+    """
+    import numpy as np
+    from scipy.stats import wilcoxon
+
+    speedup = (1.0 - arm / base).to_numpy()
+    rng = np.random.default_rng(seed)
+    meds = np.median(rng.choice(speedup, size=(n_boot, len(speedup)), replace=True), axis=1)
+    p = wilcoxon(base, arm).pvalue if len(base) > 1 and (base != arm).any() else float("nan")
+    return {
+        "n": len(base),
+        "base_median": float(base.median()),
+        "arm_median": float(arm.median()),
+        "speedup_median": float(np.median(speedup)),
+        "ci_lo": float(np.percentile(meds, 2.5)),
+        "ci_hi": float(np.percentile(meds, 97.5)),
+        "arm_faster": int((arm < base).sum()),
+        "p": float(p),
+    }
+
+
 def analyze(args: argparse.Namespace, baseline: str) -> None:
     """Per-config summaries + a paired-by-(molecule, seed) comparison vs baseline."""
     import pandas as pd

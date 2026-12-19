@@ -30,10 +30,9 @@ import json
 from pathlib import Path
 
 import ase.io
-import numpy as np
 import pandas as pd
+from _bench.analysis import paired_speedup as _paired
 from _bench.units import EV_TO_KCAL
-from scipy.stats import wilcoxon
 
 from bouquet.config import ENSEMBLE_RMSD_THRESHOLD
 from bouquet.geometry import kabsch_rmsd
@@ -43,29 +42,6 @@ LOSS_KCAL = 0.01  # arm above the baseline by more than this is a basin loss
 SANITY_KCAL = 0.01  # baseline vs the original run
 GO_P, GO_SPEEDUP = 0.05, 0.20
 STAGES = ("pinned", "released")
-
-
-def _boot_median_ci(x: np.ndarray, n: int = 10000, seed: int = 0) -> tuple[float, float]:
-    rng = np.random.default_rng(seed)
-    meds = np.median(rng.choice(x, size=(n, len(x)), replace=True), axis=1)
-    return float(np.percentile(meds, 2.5)), float(np.percentile(meds, 97.5))
-
-
-def _paired(base: pd.Series, arm: pd.Series) -> dict:
-    """Wilcoxon + median speedup for paired per-molecule totals."""
-    speedup = 1.0 - arm / base
-    lo, hi = _boot_median_ci(speedup.to_numpy())
-    p = wilcoxon(base, arm).pvalue if len(base) > 1 and (base != arm).any() else float("nan")
-    return {
-        "n": len(base),
-        "base_median": float(base.median()),
-        "arm_median": float(arm.median()),
-        "speedup_median": float(speedup.median()),
-        "ci_lo": lo,
-        "ci_hi": hi,
-        "arm_faster": int((arm < base).sum()),
-        "p": float(p),
-    }
 
 
 def _fmt(label: str, r: dict, unit: str) -> str:
@@ -124,7 +100,7 @@ def main() -> None:
     out["calls"] = _paired(tot[("force_calls", base)], tot[("force_calls", arm)])
     print(_fmt("wall time", out["wall"], "s"))
     print(_fmt("force calls", out["calls"], " "))
-    for st in ("pinned", "released"):
+    for st in STAGES:
         s = stage[stage["stage"] == st]
         out[f"wall_{st}"] = _paired(s[base], s[arm])
         print(_fmt(f"wall, {st} stage", out[f"wall_{st}"], "s"))
@@ -140,8 +116,8 @@ def main() -> None:
     print(f"\n== Basin check (released stage, {arm} vs {base})")
     rel = df[df["stage"] == "released"].pivot(index="name", columns="arm",
                                               values=["energy_eV", "bonds_changed"])  # fmt: skip
-    lb_rows = df[df["arm"] == base]
-    capped = lb_rows.groupby("name")["hit_cap"].max().astype(bool)
+    base_rows = df[df["arm"] == base]
+    capped = base_rows.groupby("name")["hit_cap"].max().astype(bool)
     rows = []
     for name in rel.index:
         geoms = {arm_: ase.io.read(a.out / "geoms" / f"{name}_{arm_}.xyz") for arm_ in (base, arm)}
@@ -188,8 +164,8 @@ def main() -> None:
         print(elsewhere[["dE_kcal", "rmsd_A", "base_capped"]].to_string())
 
     print(f"\n== Sanity: {base} stage drops vs the original run's summary CSV")
-    A = df[df["arm"] == base].pivot(index="name", columns="stage", values="energy_eV")
-    ref = df[df["arm"] == base].groupby("name").first()
+    A = base_rows.pivot(index="name", columns="stage", values="energy_eV")
+    ref = base_rows.groupby("name").first()
     ok = ref["csv_e_e0_constrained"].notna()
     d_pin = (A["pinned"] - ref["e_incumbent_eV"]) - (
         ref["csv_e_e0_constrained"] - ref["csv_e_e0_incumbent"]

@@ -21,7 +21,7 @@ import itertools
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import InitVar, dataclass, field, replace
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -1097,12 +1097,7 @@ def _write_run_result(
     if tight is not None:
         # Tight relaxations (final, polish, grafts, ensemble) are otherwise folded
         # into wall_s; reported separately to benchmark the tight optimizer.
-        result["tight_relax"] = {
-            "optimizer": tight.optimizer,
-            "count": tight.count,
-            "seconds": tight.seconds,
-            "fallbacks": tight.fallbacks,
-        }
+        result["tight_relax"] = asdict(tight)
         logger.info(
             f"Tight relaxations ({tight.optimizer}): {tight.count} in {tight.seconds:.2f} s"
             + (f", {tight.fallbacks} fell back to L-BFGS" if tight.fallbacks else "")

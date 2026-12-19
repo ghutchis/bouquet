@@ -60,12 +60,12 @@ def test_tric_is_the_default_everywhere():
         assert log.optimizer == "tric"
 
 
-def test_unscoped_tight_relaxation_uses_tric(pentanol):
+def test_unscoped_tight_relaxation_uses_tric(pentanol, spies):
     atoms, mol = pentanol
+    lbfgs, tric_run = spies
     calc = RDKitMMFFCalculator(mol)
-    with patch("bouquet.tric.TRICOptimizer.run", autospec=True, side_effect=RuntimeError) as run:
-        _, relaxed = relax_structure(atoms.copy(), calc, calc, steps=None)
-    assert run.called  # TRIC tried first; L-BFGS then finished
+    _, relaxed = relax_structure(atoms.copy(), calc, calc, steps=None)
+    assert tric_run.called and not lbfgs.called
     assert _max_force(relaxed) < TIGHT_FMAX
 
 

@@ -1012,7 +1012,7 @@ class TRICOptimizer:
             E_new, g_cart_new = self._eval_energy_and_grad(pos_new)
             self.nsteps += 1
             new_state = self._project_B_and_grad(ic, pos_new, g_cart_new)
-            q_new, _, _, g_q_new, _, fmax_new = new_state
+            q_new, _, _, g_q_new, _, _ = new_state
 
             # Actual displacement in primitive space (used for Hessian update even on reject)
             H.update(ic.diff_q(q_new, q), g_q_new - g_q)

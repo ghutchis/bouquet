@@ -99,9 +99,7 @@ def _run_tight(atoms: Atoms, log: TightRelaxLog) -> None:
             TRICOptimizer(atoms).run(fmax=TIGHT_FMAX, steps=TIGHT_MAX_STEPS)
             return
         except Exception:
-            logger.warning(
-                "%s tight relaxation failed; falling back to L-BFGS.", log.optimizer, exc_info=True
-            )
+            logger.warning("TRIC tight relaxation failed; falling back to L-BFGS.", exc_info=True)
             log.fallbacks += 1
             reset_calculators(atoms.calc)
     LBFGS(atoms, logfile=os.devnull).run(fmax=TIGHT_FMAX, steps=TIGHT_MAX_STEPS)
