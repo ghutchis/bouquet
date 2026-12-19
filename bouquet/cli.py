@@ -4,7 +4,7 @@ set up the output directory and logging, and hand off to :func:`bouquet.pipeline
 from __future__ import annotations
 
 import secrets
-from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError, BooleanOptionalAction
+from argparse import SUPPRESS, ArgumentParser, BooleanOptionalAction
 from dataclasses import fields
 from pathlib import Path
 
@@ -62,23 +62,9 @@ def _optional_path(value: str) -> Path | None:
     return Path(value) if value else None
 
 
-def _method_arg(value: str) -> str:
-    """An installed method name, or "mace:<path-or-url>" for any MACE model file
-    (a plain ``choices=`` list cannot express the open-ended key)."""
-    if CalculatorFactory.is_available(value):
-        return value
-    raise ArgumentTypeError(
-        f"invalid method {value!r} (installed: {', '.join(CalculatorFactory.available_methods())})"
-    )
-
-
 def build_parser() -> ArgumentParser:
     """Build the bouquet CLI argument parser (kept free of heavy imports)."""
     available_methods = CalculatorFactory.available_methods()
-    method_list = "{" + ",".join(available_methods) + "}"
-    for key, description in CalculatorFactory.describe_methods().items():
-        if key not in available_methods:  # an open-ended key, e.g. mace:<path-or-url>
-            method_list += f", or {key} for {description}"
 
     parser = ArgumentParser(description="Optimize molecular conformers using Bayesian optimization")
     groups = {
@@ -183,28 +169,24 @@ def build_parser() -> ArgumentParser:
     )
     groups["energy"].add_argument(
         "--method",
-        type=_method_arg,
-        metavar="METHOD",
+        choices=available_methods,
         default=None,
         help="Shorthand that sets both --energy and --optimizer to the same "
-        "method. An explicit --energy or --optimizer overrides it for that role. "
-        f"One of {method_list}.",
+        "method. An explicit --energy or --optimizer overrides it for that role.",
     )
     groups["energy"].add_argument(
         "--energy",
-        type=_method_arg,
-        metavar="METHOD",
+        choices=available_methods,
         default=None,
-        help=f"Energy method: {method_list} (only methods whose dependencies are "
-        f"installed are listed). Default: {DEFAULT_ENERGY_METHOD}, or --method if given.",
+        help="Energy method (only methods whose dependencies are installed are "
+        f"listed). Default: {DEFAULT_ENERGY_METHOD}, or --method if given.",
     )
     groups["energy"].add_argument(
         "--optimizer",
-        type=_method_arg,
-        metavar="METHOD",
+        choices=available_methods,
         default=None,
-        help=f"Optimizer method: {method_list} (only methods whose dependencies "
-        f"are installed are listed). Default: {DEFAULT_OPTIMIZER_METHOD}, or --method if given.",
+        help="Optimizer method (only methods whose dependencies are installed "
+        f"are listed). Default: {DEFAULT_OPTIMIZER_METHOD}, or --method if given.",
     )
     groups["energy"].add_argument(
         "--charge",
@@ -574,10 +556,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.list_methods:
-        methods = CalculatorFactory.describe_methods()
-        width = max(map(len, methods))
-        for name, desc in sorted(methods.items()):
-            print(f"{name:{width}s} {desc}")
+        for name, desc in sorted(CalculatorFactory.describe_methods().items()):
+            print(f"{name:10s} {desc}")
         return
 
     try:

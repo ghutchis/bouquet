@@ -104,9 +104,7 @@ def create_output_directory(name: str, seed: int, energy_method: str, args_dict:
     # params hash keeps the directory unique, and the original name is preserved in
     # run_params.json.
     slug = _slugify_name(name)
-    # The method too: a "mace:<path-or-url>" method holds path separators.
-    method = _slugify_name(energy_method)
-    out_dir = Path.cwd() / f"solutions/{slug}-{seed}-{method}-{params_hash[-6:]}"
+    out_dir = Path.cwd() / f"solutions/{slug}-{seed}-{energy_method}-{params_hash[-6:]}"
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
 

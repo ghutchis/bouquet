@@ -79,14 +79,6 @@ class TestCreateOutputDirectory:
         assert "123" in out_dir.name
         assert "gfn2" in out_dir.name
 
-    def test_model_file_method_is_one_path_segment(self, tmp_path, monkeypatch):
-        """A "mace:<path-or-url>" method's path separators do not nest directories."""
-        monkeypatch.chdir(tmp_path)
-
-        out_dir = create_output_directory("mol", 1, "mace:/models/MACE-OFF24_medium.model", {})
-        assert out_dir.parent == tmp_path / "solutions"
-        assert out_dir.name.startswith("mol-1-mace_models_MACE-OFF24_medium.model-")
-
     def test_hash_changes_with_args(self, tmp_path, monkeypatch):
         """Test that different args produce different hashes."""
         monkeypatch.chdir(tmp_path)
