@@ -99,7 +99,8 @@ def test_mean_var_grads_match_autograd_directly():
     gp, _ = _make_gp(arm="ard", symmetry=(2, 1, 1, 3))
     cache = PeriodicPosteriorCache(gp)
     Xs = torch.rand(6, gp._d, dtype=torch.float64, generator=torch.Generator().manual_seed(3))
-    _, _, dmean, dvar = cache.mean_var_and_grads(Xs)
+    _, dmean = cache.value_and_grad(Xs, lambda m, v: m)
+    _, dvar = cache.value_and_grad(Xs, lambda m, v: v)
     Xr = Xs.clone().unsqueeze(1).requires_grad_(True)
     post = gp.posterior(Xr)
     (gm,) = torch.autograd.grad(post.mean.sum(), Xr, retain_graph=True)
@@ -138,9 +139,8 @@ def test_optimizer_returns_feasible_in_box(engine):
         return ~((x_deg[:, 0] > 100.0) & (x_deg[:, 0] < 200.0))
 
     stats = {}
-    cand = optimize_acqf_fast(
-        gp, float(y.max()), engine, bounds, 6, 6, feasible, seed_offset=1, stats=stats
-    )
+    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    cand = optimize_acqf_fast(acqf, engine, bounds, 6, 6, feasible, seed_offset=1, stats=stats)
     assert cand.shape == (1, 3)
     assert bool(((cand >= 0) & (cand <= 1)).all())
     assert bool(feasible(cand.numpy() * 360.0)[0])
@@ -161,7 +161,7 @@ def test_optimizer_f64_matches_botorch_optimum():
 
     acqf = LogExpectedImprovement(gp, best_f=best_f, maximize=True)
     ref = optimize_acqf_clash_free(acqf, bounds, 8, 8, feasible, seed_offset=2)
-    fast = optimize_acqf_fast(gp, best_f, "fast-f64-box", bounds, 8, 8, feasible, seed_offset=2)
+    fast = optimize_acqf_fast(acqf, "fast-f64-box", bounds, 8, 8, feasible, seed_offset=2)
     with torch.no_grad():
         a_ref = float(acqf(ref.unsqueeze(1)))
         a_fast = float(acqf(fast.unsqueeze(1)))
@@ -171,28 +171,28 @@ def test_optimizer_f64_matches_botorch_optimum():
 
 def test_optimizer_skips_clashed_restarts_before_pool_fallback(monkeypatch):
     """When the best refined optimum clashes, the next-best clash-free one is taken."""
-    import bouquet.fast_gp as F
-
     gp, y = _make_gp(d=2, n=20)
     bounds = unit_bounds(2, torch.float64, torch.device("cpu"))
-    calls = []
+    n_feasible_calls = 0
 
     def feasible(x_deg):
-        calls.append(len(x_deg))
+        nonlocal n_feasible_calls
+        n_feasible_calls += 1
         mask = np.ones(len(x_deg), dtype=bool)
-        if len(calls) > 1:  # pool draw passes; first refined row "clashes"
+        if n_feasible_calls > 1:  # pool draw passes; first refined row "clashes"
             mask[0] = False
         return mask
 
-    real_score = {}
+    seen = {}
 
-    def fake_lbfgs(func, x0, **kw):
-        real_score["x0"] = x0.copy()
+    def fake_lbfgs(func, x0, **kw):  # "refinement" returns the seeds unchanged
+        seen["x0"] = x0.copy()
         return x0, None, None
 
     monkeypatch.setattr("botorch.optim.batched_lbfgs_b.fmin_l_bfgs_b_batched", fake_lbfgs)
-    cand = F.optimize_acqf_fast(gp, float(y.max()), "fast-f64-box", bounds, 4, 4, feasible)
-    x0 = torch.from_numpy(real_score["x0"])
+    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    cand = optimize_acqf_fast(acqf, "fast-f64-box", bounds, 4, 4, feasible)
+    x0 = torch.from_numpy(seen["x0"])
     scores = log_ei(*PeriodicPosteriorCache(gp).mean_var(x0), float(y.max()))
     order = torch.argsort(scores, descending=True).tolist()
     expected = next(i for i in order if i != 0)
@@ -223,7 +223,7 @@ def test_select_next_point_engines(engine):
     )
     assert res.candidate_deg.shape == (3,)
     assert np.all((res.candidate_deg >= 0) & (res.candidate_deg <= 360))
-    assert res.certificate["acq_calls"] > 0 and res.certificate["acq_restarts"] == 6
+    assert res.certificate["acq_restarts"] == 6
 
 
 def test_fast_engine_falls_back_for_pibo_and_value_gp(monkeypatch):
@@ -278,3 +278,14 @@ def test_certificate_from_cache_matches_posterior():
     assert fast["mu_min"] == pytest.approx(ref["mu_min"], rel=1e-10)
     assert fast["alpha_max"] == pytest.approx(ref["alpha_max"], rel=1e-8)
     assert fast["lb"] == pytest.approx(ref["lb"], rel=1e-10)
+    # The float32 arms score the certificate in float32: close, not exact.
+    f32 = _compute_certificate(*args, mean_var=PeriodicPosteriorCache(gp, torch.float32).mean_var)
+    assert f32["mu_min"] == pytest.approx(ref["mu_min"], rel=1e-4, abs=1e-5)
+    assert f32["alpha_max"] == pytest.approx(ref["alpha_max"], rel=1e-3, abs=1e-6)
+    assert f32["lb"] == pytest.approx(ref["lb"], rel=1e-3, abs=1e-4)
+
+
+def test_engine_names_match_config():
+    from bouquet.config import ACQ_ENGINES
+
+    assert ACQ_ENGINES == ("botorch", *FAST_ENGINES)

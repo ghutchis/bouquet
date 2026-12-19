@@ -24,10 +24,11 @@ import torch
 
 torch.set_num_threads(1)
 
+from _bench.synthetic import fake_feasible, make_problem
+from _bench.synthetic import time_ms as tm
 from botorch.acquisition.analytic import LogExpectedImprovement
 
 from bouquet import surrogate as S
-from bouquet.config import ENERGY_CLIP_OFFSET
 from bouquet.fast_gp import (
     FAST_ENGINES,
     PeriodicPosteriorCache,
@@ -41,69 +42,13 @@ N_OBS = int(os.environ.get("NOBS", 1000))
 CAP = int(os.environ.get("CAP", 4000))
 SEEDS = int(os.environ.get("SEEDS", 8))
 RESTARTS = int(os.environ.get("RESTARTS", 24))
-rng = np.random.default_rng(1)
 torch.manual_seed(0)
 
-K = 3
-A = rng.uniform(0.005, 0.05, size=(D, K))
-PH = rng.uniform(0, 2 * np.pi, size=(D, K))
-pairs = [(i, j) for i in range(D) for j in range(i + 1, D) if rng.random() < 0.25]
-B = rng.uniform(0.005, 0.03, size=len(pairs))
-PS = rng.uniform(0, 2 * np.pi, size=len(pairs))
-
-
-def energy_grad(theta_deg):
-    t = np.deg2rad(theta_deg)
-    k = np.arange(1, K + 1)
-    arg = t[:, :, None] * k + PH
-    E = (A * np.cos(arg)).sum((1, 2))
-    G = -(A * k * np.sin(arg)).sum(2)
-    for (i, j), b, ps in zip(pairs, B, PS, strict=True):
-        a = t[:, i] - t[:, j] + ps
-        E += b * np.cos(a)
-        G[:, i] += -b * np.sin(a)
-        G[:, j] += b * np.sin(a)
-    return E, G
-
-
-n_sf = int(0.3 * N_OBS)
-X = rng.uniform(0, 360, size=(n_sf, D))
-E, _ = energy_grad(X)
-best = X[np.argsort(E)[:20]]
-Xc = best[rng.integers(0, len(best), size=N_OBS - n_sf)] + rng.normal(0, 25, size=(N_OBS - n_sf, D))
-X = np.vstack([X, np.mod(Xc, 360)])
-E, G = energy_grad(X)
-E = E - E[0]
-train_X = torch.tensor(X, dtype=torch.float64)
-train_E = torch.tensor(E, dtype=torch.float64)
-train_G = torch.tensor(G, dtype=torch.float64)
-
-
-def prep(n):
-    tx = train_X[:n] / 360.0
-    raw_y = train_E[:n]
-    cap = ENERGY_CLIP_OFFSET + torch.log10(torch.clamp(raw_y, min=1))
-    neg = (-torch.minimum(raw_y, cap))[:, None]
-    ystd = neg.std(0, keepdim=True)
-    return tx, (neg - neg.mean(0, keepdim=True)) / ystd, raw_y, cap, ystd
-
-
-kw = dict(gradient_matrix_cap=CAP, gradient_window_min=50, gradient_keep="both")
-gp_c = S.fit_gradient_gp(*prep(150)[:4], train_G[:150], prep(150)[4], **kw)
-hyp = {k: v.detach().clone() for k, v in gp_c.state_dict().items()}
-tx, ty, raw_y, cap, ystd = prep(N_OBS)
-gp = S.fit_gradient_gp(tx, ty, raw_y, cap, train_G[:N_OBS], ystd, frozen_hypers=hyp, **kw)
-best_f = float(ty.max())
+P = make_problem(D, N_OBS, CAP)
+gp, tx = P.gp, P.tx
+best_f = float(P.ty.max())
 print(f"torch {torch.__version__}  d={D} n={N_OBS} N={gp._L.shape[0]} W={gp._n_grad}")
 acqf = LogExpectedImprovement(gp, best_f=best_f, maximize=True)
-
-
-def tm(f, reps):
-    f()
-    t = time.perf_counter()
-    for _ in range(reps):
-        f()
-    return (time.perf_counter() - t) / reps * 1e3
 
 
 # ---- per-call cost ----
@@ -131,23 +76,21 @@ for M in (1, 8, 24):
 
 
 FEAS = os.environ.get("FEAS", "hash")
+# FEAS=hash: the scattered ~12% "feasible" hash of acq_microbench (a refined optimum
+# almost always "clashes", which exaggerates the fallback rule); FEAS=all: everything
+# feasible, a pure optimizer comparison.
+_hash = fake_feasible(D)
 
 
 def feasible(deg):
-    """FEAS=hash: deterministic ~12% "feasible" hash, as in acq_microbench (scattered,
-    so a refined optimum almost always "clashes" -- exaggerates the fallback rule);
-    FEAS=all: everything feasible, a pure optimizer comparison."""
-    if FEAS == "all":
-        return np.ones(len(deg), dtype=bool)
-    h = np.sin(deg @ np.arange(1, D + 1) * 0.0137) * 43758.5453
-    return (h - np.floor(h)) < 0.12
+    return np.ones(len(deg), dtype=bool) if FEAS == "all" else _hash(deg)
 
 
 # Extra arms "<engine>@factr=<x>" via ARMS="fast-f32-box@1e10,...".
 EXTRA = [a for a in os.environ.get("ARMS", "").split(",") if a]
 
 
-bounds = torch.stack([torch.zeros(D, dtype=torch.float64), torch.ones(D, dtype=torch.float64)])
+bounds = S.unit_bounds(D, torch.float64, torch.device("cpu"))
 
 print(f"\nfull acquisition, {RESTARTS} restarts, {SEEDS} pool seeds:")
 rows = {}
@@ -165,8 +108,7 @@ for engine in ("botorch", *FAST_ENGINES, *EXTRA):
                 )
         else:
             cand = optimize_acqf_fast(
-                gp,
-                best_f,
+                acqf,
                 base,
                 bounds,
                 RESTARTS,

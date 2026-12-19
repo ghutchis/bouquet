@@ -186,6 +186,14 @@ class PeriodicKernelGrad(StructuredPeriodicKernel):
         curv = (4.0 * PI**2) / (ell * period.pow(2)) * torch.cos(2.0 * u) if need_curv else None
         return k11, g, curv
 
+    def cos_form_params(self, num_dims: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Per-dimension ``(1 / l_m, 2 pi / p_m)``, each (num_dims,), for an unbatched
+        kernel: the cosine form ``K = exp(sum_m (cos(w_m (x1_m - x2_m)) - 1) / l_m)``
+        that :meth:`value_value` evaluates (``-2 sin^2(u) = cos(2u) - 1``)."""
+        ell, period = self._perdim_params()
+        inv_l = (1.0 / ell.reshape(-1)).expand(num_dims)
+        return inv_l, (2.0 * PI / period.reshape(-1)).expand(num_dims)
+
     def value_value(self, x1, x2):
         """cov(f_i, f_j), shape (..., n1, n2).
 

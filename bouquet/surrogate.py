@@ -558,6 +558,54 @@ def botorch_fast_path_blockers() -> list[str]:
     return list(get_reasons_against_fast_path("L-BFGS-B", True, {}, None))
 
 
+def _restart_seeds(
+    acqf,
+    score,
+    bounds: torch.Tensor,
+    num_restarts: int,
+    raw_samples: int,
+    feasible,
+    seed_offset: int = 0,
+    periods_deg: np.ndarray | float = 360.0,
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """Starting points (b, d) for the L-BFGS-B restarts, shared by both engines.
+
+    With a clash test: the ``num_restarts`` best points of the clash-free Sobol pool
+    under ``score`` ((m, d) -> (m,)). Without one, or when nothing feasible turned up:
+    BoTorch's raw-sample initializer on ``acqf`` -- the one optimize_acqf would run
+    itself, done here so its scoring stays out of the refinement counters. Returns
+    ``(x0, pool, top)``; ``pool``/``top`` (the chosen pool indices, best first) are
+    None on the unconstrained path.
+    """
+    pool = (
+        None
+        if feasible is None
+        else _draw_feasible_pool(
+            feasible,
+            bounds.shape[1],
+            num_restarts,
+            bounds.dtype,
+            bounds.device,
+            seed_offset=seed_offset,
+            periods_deg=periods_deg,
+        )
+    )
+    if pool is None:
+        x0 = gen_batch_initial_conditions(
+            acq_function=acqf,
+            bounds=bounds,
+            q=1,
+            num_restarts=num_restarts,
+            raw_samples=raw_samples,
+            options={},
+        )
+        return x0.squeeze(1), None, None
+    with torch.no_grad():
+        values = score(pool)
+    top = torch.topk(values, min(num_restarts, len(pool))).indices
+    return pool[top], pool, top
+
+
 def optimize_acqf_clash_free(
     acqf,
     bounds: torch.Tensor,
@@ -594,50 +642,22 @@ def optimize_acqf_clash_free(
     calls; ``acq_points / acq_restarts`` is the mean evaluations per restart) and
     ``acq_restarts``. Initialization scoring (feasible pool or raw samples) is excluded.
     """
-    num_dims = bounds.shape[1]
-    pool = (
-        None
-        if feasible is None
-        else _draw_feasible_pool(
-            feasible,
-            num_dims,
-            num_restarts,
-            bounds.dtype,
-            bounds.device,
-            seed_offset=seed_offset,
-            periods_deg=periods_deg,
-        )
+    x0, pool, top = _restart_seeds(
+        acqf,
+        lambda X: acqf(X.unsqueeze(1)),
+        bounds,
+        num_restarts,
+        raw_samples,
+        feasible,
+        seed_offset,
+        periods_deg,
     )
-    if pool is None:
-        # Unconstrained: the same raw-sample initialization optimize_acqf would run
-        # itself, done here so its scoring calls stay out of the refinement counters
-        # below (matching the feasible branch, whose pool scoring is also excluded).
-        restart_kwargs = {
-            "num_restarts": num_restarts,
-            "batch_initial_conditions": gen_batch_initial_conditions(
-                acq_function=acqf,
-                bounds=bounds,
-                q=1,
-                num_restarts=num_restarts,
-                raw_samples=raw_samples,
-                options={},
-            ),
-        }
-    else:
-        # Clash-free: start the restarts from the best-scoring feasible pool points.
-        with torch.no_grad():
-            values = acqf(pool.unsqueeze(1))
-        n_ic = min(num_restarts, len(pool))
-        top = torch.topk(values, n_ic).indices
-        restart_kwargs = {
-            "num_restarts": n_ic,
-            "batch_initial_conditions": pool[top].unsqueeze(1),
-        }
-
     if stats is not None:
-        stats["acq_restarts"] = restart_kwargs["num_restarts"]
+        stats["acq_restarts"] = len(x0)
     with _count_module_calls(acqf, stats, "acq_calls", "acq_points"):
-        candidate, _ = optimize_acqf(acqf, bounds=bounds, q=1, **restart_kwargs)
+        candidate, _ = optimize_acqf(
+            acqf, bounds=bounds, q=1, num_restarts=len(x0), batch_initial_conditions=x0.unsqueeze(1)
+        )
 
     if pool is None or bool(feasible(candidate.detach().cpu().numpy() * periods_deg)[0]):
         return candidate
@@ -678,8 +698,10 @@ def _compute_certificate(
     plus a fixed Sobol space-filling set over the normalized [0, 1]^d cube.
 
     ``mean_var`` (optional) maps an (M, d) pool to the posterior mean and raw
-    variance in place of ``gp.posterior`` -- the fast engine passes its float64
-    :class:`bouquet.fast_gp.PeriodicPosteriorCache`, which agrees to ~1e-10.
+    variance in place of ``gp.posterior``. The fast engine passes its search-dtype
+    :class:`bouquet.fast_gp.PeriodicPosteriorCache`: ~1e-10 from ``gp.posterior`` in
+    float64; in float32 the variance near observed points loses precision to
+    cancellation (it is floored at the GP jitter), a deliberate speed trade.
     """
     device = train_x.device
     num_dims = train_x.shape[1]
@@ -701,7 +723,7 @@ def _compute_certificate(
             mu_std = posterior.mean.reshape(-1)  # maximize-space mean
             var_std = posterior.variance.reshape(-1)
         else:
-            mu_std, var_std = mean_var(pool.squeeze(1))
+            mu_std, var_std = (t.to(dtype) for t in mean_var(pool.squeeze(1)))
             var_std = var_std.clamp_min(_GP_JITTER)  # the posterior's own floor
         sd_std = var_std.clamp_min(0).sqrt()
         # Plain EI from the SAME posterior: calling base_acqf(pool) would re-run the
@@ -969,18 +991,17 @@ def select_next_point(
         bounds = unit_bounds(num_dims, train_x.dtype, train_x.device)
         # The fast engine covers plain log-EI on the gradient GP; value-only GPs and
         # PiBO-wrapped steps (prior still above its floor) stay on BoTorch.
-        cache64 = None
+        caches = None
         if (
             settings.acq_engine != "botorch"
             and prior is None
             and isinstance(gp, GradientEnhancedPeriodicGP)
         ):
-            from bouquet.fast_gp import PeriodicPosteriorCache, optimize_acqf_fast
+            from bouquet.fast_gp import engine_caches, optimize_acqf_fast
 
-            cache64 = PeriodicPosteriorCache(gp, torch.float64)
+            caches = engine_caches(gp, settings.acq_engine)
             candidate = optimize_acqf_fast(
-                gp,
-                float(base_acqf.best_f),
+                base_acqf,
                 settings.acq_engine,
                 bounds,
                 settings.acq_num_restarts,
@@ -989,7 +1010,7 @@ def select_next_point(
                 seed_offset=feasible_seed_offset,
                 periods_deg=periods_deg,
                 stats=acq_stats,
-                cache64=cache64,
+                caches=caches,
             )
         else:
             with _count_module_calls(prior, acq_stats, time_key="t_prior"):
@@ -1020,7 +1041,8 @@ def select_next_point(
                 y_std,
                 neg_mean,
                 settings.cert_betas,
-                mean_var=None if cache64 is None else cache64.mean_var,
+                # The search-dtype cache: float32 for the fast-f32-* arms.
+                mean_var=None if caches is None else caches[1].mean_var,
             )
         )
         certificate["t_cert"] = time.perf_counter() - t_cert0
