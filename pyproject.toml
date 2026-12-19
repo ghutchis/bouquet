@@ -45,7 +45,8 @@ dependencies = [
 [project.optional-dependencies]
 ani = ["torchani"]
 aimnet = ["aimnet[ase]"]
-all = ["torchani","aimnet[ase]","irmsd>=0.1.1"]
+mace = ["mace-torch"]
+all = ["torchani","aimnet[ase]","mace-torch","irmsd>=0.1.1"]
 test = ["pytest>=9.0", "pytest-cov>=7.0"]
 # Rotation/permutation-invariant RMSD for ensemble dedup. Optional because it
 # only ships wheels for some platforms (macOS 15+ arm64, manylinux x86_64; no
@@ -109,10 +110,15 @@ gcp-correction = "*"
 #dftd3 = "*"
 #dftd4 = "*"
 
+# Optional MACE-architecture ML potentials (Egret-1, MACE-OFF, any MACE model file).
+[tool.pixi.feature.mace.pypi-dependencies]
+mace-torch = "*"
+
 [tool.pixi.environments]
 default = { solve-group = "default" }
 psi4 = { features = ["psi4"], solve-group = "default" }
-all = { features = ["psi4"], solve-group = "default" }
+mace = { features = ["mace"], solve-group = "default" }
+all = { features = ["psi4", "mace"], solve-group = "default" }
 
 # Install bouquet itself editably (the pixi equivalent of `pip install -e .`) so
 # `import bouquet` and scripts/ resolve without setting PYTHONPATH. The key must

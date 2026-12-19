@@ -271,3 +271,30 @@ class TestEvaluateEnergyWithGradient:
         assert energy >= RELAX_FAILURE_ENERGY_EV
         assert grad.shape == (len(dihedrals),)
         assert np.all(np.isnan(grad))
+
+
+class TestMaceTorsionGradients:
+    """MACE forces are autograd derivatives of the energy, so the projected torsion
+    gradient must match a finite difference of the energy (what --use-gradients
+    assumes). Slow: needs mace-torch and downloads the model weights once."""
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("method", ["egret1", "maceoff"])
+    @pytest.mark.parametrize("smiles", ["CCCC", "OCCO", "CC(=O)NCC"])
+    def test_projected_gradient_matches_finite_difference(self, method, smiles):
+        pytest.importorskip("mace.calculators")
+        from bouquet.calculator import CalculatorFactory
+
+        atoms, mol = get_initial_structure(smiles)
+        dihedrals = detect_dihedrals(mol)
+        atoms = atoms.copy()
+        for offset, di in zip((40.0, 95.0, 155.0, 205.0), dihedrals, strict=False):
+            atoms.set_dihedral(*di.chain, offset, indices=di.group)
+
+        def build(mol):
+            return CalculatorFactory.create(method, mol=mol)
+
+        grad = compute_torsion_gradient(atoms, dihedrals, build(mol))
+        for i, di in enumerate(dihedrals):
+            fd = _finite_difference_gradient(atoms, di, mol, build)
+            assert grad[i] == pytest.approx(fd, rel=1e-2, abs=1e-4)

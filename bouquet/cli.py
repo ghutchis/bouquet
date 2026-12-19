@@ -4,11 +4,11 @@ set up the output directory and logging, and hand off to :func:`bouquet.pipeline
 from __future__ import annotations
 
 import secrets
-from argparse import SUPPRESS, ArgumentParser, BooleanOptionalAction
+from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError, BooleanOptionalAction
 from dataclasses import fields
 from pathlib import Path
 
-from bouquet.calculator import CalculatorFactory
+from bouquet.calculator import MACE_PREFIX, CalculatorFactory
 from bouquet.config import (
     DEFAULT_CLASH_RATIO,
     DEFAULT_ENERGY_METHOD,
@@ -62,9 +62,22 @@ def _optional_path(value: str) -> Path | None:
     return Path(value) if value else None
 
 
+def _method_arg(value: str) -> str:
+    """An installed method name, or "mace:<path-or-url>" for any MACE model file
+    (a plain ``choices=`` list cannot express the open-ended key)."""
+    if CalculatorFactory.is_available(value):
+        return value
+    raise ArgumentTypeError(
+        f"invalid method {value!r} (installed: {', '.join(CalculatorFactory.available_methods())})"
+    )
+
+
 def build_parser() -> ArgumentParser:
     """Build the bouquet CLI argument parser (kept free of heavy imports)."""
     available_methods = CalculatorFactory.available_methods()
+    method_list = "{" + ",".join(available_methods) + "}"
+    if CalculatorFactory.is_available(f"{MACE_PREFIX}model"):
+        method_list += f", or {MACE_PREFIX}<path-or-url> for any MACE model file"
 
     parser = ArgumentParser(description="Optimize molecular conformers using Bayesian optimization")
     groups = {
@@ -169,24 +182,28 @@ def build_parser() -> ArgumentParser:
     )
     groups["energy"].add_argument(
         "--method",
-        choices=available_methods,
+        type=_method_arg,
+        metavar="METHOD",
         default=None,
         help="Shorthand that sets both --energy and --optimizer to the same "
-        "method. An explicit --energy or --optimizer overrides it for that role.",
+        "method. An explicit --energy or --optimizer overrides it for that role. "
+        f"One of {method_list}.",
     )
     groups["energy"].add_argument(
         "--energy",
-        choices=available_methods,
+        type=_method_arg,
+        metavar="METHOD",
         default=None,
-        help="Energy method (only methods whose dependencies are installed are "
-        f"listed). Default: {DEFAULT_ENERGY_METHOD}, or --method if given.",
+        help=f"Energy method: {method_list} (only methods whose dependencies are "
+        f"installed are listed). Default: {DEFAULT_ENERGY_METHOD}, or --method if given.",
     )
     groups["energy"].add_argument(
         "--optimizer",
-        choices=available_methods,
+        type=_method_arg,
+        metavar="METHOD",
         default=None,
-        help="Optimizer method (only methods whose dependencies are installed "
-        f"are listed). Default: {DEFAULT_OPTIMIZER_METHOD}, or --method if given.",
+        help=f"Optimizer method: {method_list} (only methods whose dependencies "
+        f"are installed are listed). Default: {DEFAULT_OPTIMIZER_METHOD}, or --method if given.",
     )
     groups["energy"].add_argument(
         "--charge",
@@ -558,6 +575,8 @@ def main(argv=None):
     if args.list_methods:
         for name, desc in sorted(CalculatorFactory.describe_methods().items()):
             print(f"{name:10s} {desc}")
+        if CalculatorFactory.is_available(f"{MACE_PREFIX}model"):
+            print(f"{MACE_PREFIX}<path-or-url>  any MACE model file")
         return
 
     try:
