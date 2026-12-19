@@ -860,6 +860,13 @@ def _run_optimization_loop(
     # fit_gradient_gp.
     dense_until = max(0, state.opts.grad_refit_dense_until)
 
+    # current_best.xyz is the best structure so far. Seed it with the incumbent after
+    # the initial guesses: the loop below rewrites it only when a BO step improves,
+    # so a run whose best stays the start or an initial guess would otherwise end
+    # without the file (or keep a stale one from an earlier run in a reused out_dir).
+    if out_dir is not None and len(state.observed_energies):
+        save_structure(out_dir, state.incumbent_atoms, "current_best.xyz")
+
     # Geometry trail (benchmark): snapshot the best after the initial guesses, so a
     # global minimum already found in the init phase is captured before any BO step.
     if state.opts.geom_log_path is not None and len(state.observed_energies):
