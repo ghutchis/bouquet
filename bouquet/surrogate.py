@@ -769,12 +769,13 @@ class SurrogateSettings:
     gradient_keep: str = "both"
     acq_num_restarts: int = ACQ_NUM_RESTARTS
     acq_raw_samples: int = ACQ_RAW_SAMPLES
-    # Gradient-GP acquisition optimizer (see config.ACQ_ENGINES).
-    acq_engine: str = DEFAULT_ACQ_ENGINE
     # PiBO is applied only while the decayed exponent exceeds this floor.
     prior_exponent_floor: float = DEFAULT_PRIOR_EXPONENT_FLOOR
     # Confidence multipliers for the certificate lower bound mu - beta * sigma.
     cert_betas: tuple[float, ...] = DEFAULT_CERTIFICATE_BETAS
+    # Gradient-GP acquisition optimizer (see config.ACQ_ENGINES). Appended after the
+    # existing fields to keep their positional slots.
+    acq_engine: str = DEFAULT_ACQ_ENGINE
 
     def __post_init__(self) -> None:
         orders = self.symmetry_orders

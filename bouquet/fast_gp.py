@@ -198,7 +198,13 @@ def log_ei(mean: torch.Tensor, var: torch.Tensor, best_f: float) -> torch.Tensor
     The gradient GP's posterior clamps the variance at ``_JITTER`` (1e-6), which
     makes LogEI's own 1e-12 floor a no-op.
     """
-    return _log_ei(mean, var, torch.as_tensor(best_f).to(mean), True, var_floor=_JITTER)
+    return _log_ei(
+        mean,
+        var,
+        torch.as_tensor(best_f, dtype=mean.dtype, device=mean.device),
+        True,
+        var_floor=_JITTER,
+    )
 
 
 def log_ei_and_grad(cache: PeriodicPosteriorCache, X: torch.Tensor, best_f: float):

@@ -59,6 +59,14 @@ def _make_gp(d=4, n=30, arm="product", symmetry=None, window=True, seed=0):
     return gp, y
 
 
+def _logei(gp, best_f):
+    """BoTorch LogEI with a float64 threshold, as select_next_point builds it (a python
+    float would be stored as float32 and round the incumbent by ~1e-8)."""
+    return LogExpectedImprovement(
+        gp, best_f=torch.as_tensor(best_f, dtype=torch.float64), maximize=True
+    )
+
+
 CASES = [
     dict(arm="product"),
     dict(arm="ard"),
@@ -91,7 +99,7 @@ def test_log_ei_and_grad_match_autograd(case):
     Xs = torch.rand(9, gp._d, dtype=torch.float64, generator=torch.Generator().manual_seed(7))
     val, grad = log_ei_and_grad(cache, Xs, best_f)
 
-    acqf = LogExpectedImprovement(gp, best_f=best_f, maximize=True)
+    acqf = _logei(gp, best_f)
     Xr = Xs.clone().unsqueeze(1).requires_grad_(True)
     ref = acqf(Xr)
     (ref_grad,) = torch.autograd.grad(ref.sum(), Xr)
@@ -131,7 +139,7 @@ def test_log_ei_floor_matches_botorch_far_from_data():
     cache = PeriodicPosteriorCache(gp)
     Xs = gp._train_X[:4]  # at data: tiny sigma, u << 0 for non-incumbents
     best_f = float(y.max()) + 5.0
-    ref = LogExpectedImprovement(gp, best_f=best_f, maximize=True)(Xs.unsqueeze(1))
+    ref = _logei(gp, best_f)(Xs.unsqueeze(1))
     torch.testing.assert_close(log_ei(*cache.mean_var(Xs), best_f), ref, rtol=1e-9, atol=1e-9)
 
 
@@ -144,7 +152,7 @@ def test_optimizer_returns_feasible_in_box(engine):
         return ~((x_deg[:, 0] > 100.0) & (x_deg[:, 0] < 200.0))
 
     stats = {}
-    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    acqf = _logei(gp, float(y.max()))
     cand = optimize_acqf_fast(acqf, engine, bounds, 6, 6, feasible, seed_offset=1, stats=stats)
     assert cand.shape == (1, 3)
     assert bool(((cand >= 0) & (cand <= 1)).all())
@@ -164,7 +172,7 @@ def test_optimizer_f64_matches_botorch_optimum():
     def feasible(x_deg):
         return np.ones(len(x_deg), dtype=bool)
 
-    acqf = LogExpectedImprovement(gp, best_f=best_f, maximize=True)
+    acqf = _logei(gp, best_f)
     ref = optimize_acqf_clash_free(acqf, bounds, 8, 8, feasible, seed_offset=2)
     fast = optimize_acqf_fast(acqf, "fast-f64-box", bounds, 8, 8, feasible, seed_offset=2)
     with torch.no_grad():
@@ -195,7 +203,7 @@ def test_optimizer_skips_clashed_restarts_before_pool_fallback(monkeypatch):
         return x0, None, None
 
     monkeypatch.setattr("botorch.optim.batched_lbfgs_b.fmin_l_bfgs_b_batched", fake_lbfgs)
-    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    acqf = _logei(gp, float(y.max()))
     cand = optimize_acqf_fast(acqf, "fast-f64-box", bounds, 4, 4, feasible)
     x0 = torch.from_numpy(seen["x0"])
     scores = log_ei(*PeriodicPosteriorCache(gp).mean_var(x0), float(y.max()))
@@ -221,7 +229,7 @@ def test_optimizer_falls_back_to_best_pool_point_when_all_refined_clash(monkeypa
         return x0 * 0.5, None, None
 
     monkeypatch.setattr("botorch.optim.batched_lbfgs_b.fmin_l_bfgs_b_batched", fake_lbfgs)
-    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    acqf = _logei(gp, float(y.max()))
     cand = optimize_acqf_fast(acqf, "fast-f64-box", bounds, 4, 4, feasible)
     # The best-scoring seed (seeds are passed best first) is the fallback.
     torch.testing.assert_close(cand, torch.from_numpy(seen["x0"][:1]))
@@ -232,7 +240,7 @@ def test_optimizer_unconstrained_path(engine):
     """feasible=None seeds from BoTorch's raw-sample initializer and returns the best."""
     gp, y = _make_gp(d=3, n=25, seed=2)
     bounds = unit_bounds(3, torch.float64, torch.device("cpu"))
-    acqf = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    acqf = _logei(gp, float(y.max()))
     stats = {}
     cand = optimize_acqf_fast(acqf, engine, bounds, 5, 16, None, stats=stats)
     assert cand.shape == (1, 3) and bool(((cand >= 0) & (cand <= 1)).all())
@@ -310,7 +318,7 @@ def test_certificate_from_cache_matches_posterior():
     from bouquet.surrogate import _compute_certificate
 
     gp, y = _make_gp(d=3, n=25)
-    base = LogExpectedImprovement(gp, best_f=float(y.max()), maximize=True)
+    base = _logei(gp, float(y.max()))
     cand = torch.rand(1, 3, dtype=torch.float64, generator=torch.Generator().manual_seed(1))
     args = (gp, base, gp._train_X, cand, torch.tensor([[0.7]]), torch.tensor([[0.1]]), (0.5, 2.0))
     ref = _compute_certificate(*args)
@@ -329,3 +337,36 @@ def test_engine_names_match_config():
     from bouquet.config import ACQ_ENGINES
 
     assert ACQ_ENGINES == ("botorch", *FAST_ENGINES)
+
+
+def test_float64_threshold_parity():
+    """A float64 incumbent (as select_next_point passes it) must stay float64 in the
+    fast engine: log-EI, its gradient and the chosen optimum match BoTorch given the
+    same tensor threshold, with no float32 rounding of best_f on the way."""
+    gp, y = _make_gp(d=3, n=25, seed=4)
+    best_f = torch.tensor(float(y.max()) + 1.0 / 3.0, dtype=torch.float64)  # not f32-exact
+    acqf = _logei(gp, best_f)
+    assert acqf.best_f.dtype == torch.float64
+
+    Xs = torch.rand(9, 3, dtype=torch.float64, generator=torch.Generator().manual_seed(8))
+    val, grad = log_ei_and_grad(PeriodicPosteriorCache(gp), Xs, float(acqf.best_f))
+    Xr = Xs.clone().unsqueeze(1).requires_grad_(True)
+    ref = acqf(Xr)
+    (ref_grad,) = torch.autograd.grad(ref.sum(), Xr)
+    torch.testing.assert_close(val, ref.detach(), rtol=1e-12, atol=1e-12)
+    torch.testing.assert_close(grad, ref_grad.squeeze(1), rtol=1e-9, atol=1e-10)
+
+    from bouquet.surrogate import optimize_acqf_clash_free
+
+    bounds = unit_bounds(3, torch.float64, torch.device("cpu"))
+
+    def feasible(x_deg):
+        return np.ones(len(x_deg), dtype=bool)
+
+    ref_x = optimize_acqf_clash_free(acqf, bounds, 8, 8, feasible, seed_offset=2)
+    fast_x = optimize_acqf_fast(acqf, "fast-f64-box", bounds, 8, 8, feasible, seed_offset=2)
+    with torch.no_grad():
+        assert float(acqf(fast_x.unsqueeze(1))) == pytest.approx(
+            float(acqf(ref_x.unsqueeze(1))), abs=1e-9
+        )
+    torch.testing.assert_close(fast_x, ref_x, rtol=0, atol=1e-4)

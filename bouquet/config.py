@@ -455,8 +455,6 @@ class RunOptions:
     # --acq-raw-samples). 24/24 matched the quality of 64/64 at about half the cost.
     acq_num_restarts: int = ACQ_NUM_RESTARTS
     acq_raw_samples: int = ACQ_RAW_SAMPLES
-    # Gradient-GP acquisition optimizer (--acq-engine; see ACQ_ENGINES).
-    acq_engine: str = DEFAULT_ACQ_ENGINE
 
     # GP covariance arm (--kernel; see surrogate.make_covar_module). "product" is the shipped
     # kernel (one shared lengthscale); "ard" gives each torsion its own; "hierarchical"
@@ -558,6 +556,9 @@ class RunOptions:
     # (ASE L-BFGS, FixInternals pins). Declared last so the fields before it keep
     # their positional slots.
     tight_optimizer: str = DEFAULT_TIGHT_OPTIMIZER
+    # Gradient-GP acquisition optimizer (--acq-engine; see ACQ_ENGINES). Appended
+    # after the existing fields to keep their positional slots.
+    acq_engine: str = DEFAULT_ACQ_ENGINE
 
     def __post_init__(self):
         _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")
