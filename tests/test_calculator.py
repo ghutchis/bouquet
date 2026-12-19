@@ -474,3 +474,115 @@ class TestCapabilityGuard:
         config = Configuration(smiles="C[NH3+]", energy_method="mmff", optimizer_method="uff")
         with pytest.raises(ValueError, match="'uff' does not support charged"):
             prepare(config)
+
+
+class TestMace:
+    """MACE potentials: egret1 (Egret-1) and maceoff (MACE-OFF24 medium)."""
+
+    @staticmethod
+    def _mol(smiles):
+        from rdkit import Chem
+
+        return Chem.AddHs(Chem.MolFromSmiles(smiles))
+
+    @pytest.fixture
+    def mace_installed(self):
+        """A stand-in mace-torch, so the MACE methods read as installed."""
+        module = MagicMock()
+        with patch.dict("sys.modules", {"mace": MagicMock(), "mace.calculators": module}):
+            yield module
+
+    @pytest.fixture
+    def mace(self, mace_installed, monkeypatch):
+        """Installed, with model loading stubbed out; MACECalculator records its arguments."""
+        from bouquet import calculator
+
+        monkeypatch.setattr(calculator, "_mace_model", lambda source: "loaded-model")
+        monkeypatch.setattr(calculator, "float64_torch_device", lambda: "cpu")
+        return mace_installed
+
+    @pytest.mark.parametrize("method", ["egret1", "maceoff"])
+    def test_registry_capabilities(self, method):
+        """Neutral, closed-shell, gas-phase organic potentials with conservative forces."""
+        from bouquet.calculator import _MACE_ORGANIC_ELEMENTS
+
+        spec = CalculatorFactory.spec(method)
+        assert spec.category == "ml"
+        assert spec.requires == ("mace.calculators",)
+        assert spec.elements == _MACE_ORGANIC_ELEMENTS
+        assert not spec.supports_charge
+        assert not spec.supports_open_shell
+        assert not spec.supports_solvent
+        assert spec.conservative_forces
+
+    @pytest.mark.parametrize("method", ["egret1", "maceoff"])
+    def test_builder_shares_cached_float64_model(self, mace, method):
+        calc = CalculatorFactory.create(method, mol=self._mol("CCO"))
+        assert calc is mace.MACECalculator.return_value
+        mace.MACECalculator.assert_called_once_with(
+            models="loaded-model", device="cpu", default_dtype="float64", compute_stress=False
+        )
+
+    def test_listed_only_when_installed(self, mace_installed):
+        assert {"egret1", "maceoff"} <= set(CalculatorFactory.available_methods())
+        with patch.dict("sys.modules", {"mace": None, "mace.calculators": None}):
+            assert not {"egret1", "maceoff"} & set(CalculatorFactory.available_methods())
+
+
+class TestModelDownload:
+    """Model weights are fetched once into the cache and checked against a SHA-256."""
+
+    @pytest.fixture
+    def source(self, tmp_path, monkeypatch):
+        """A file:// "remote" model and an empty cache directory."""
+        remote = tmp_path / "remote" / "weights.model"
+        remote.parent.mkdir()
+        remote.write_bytes(b"model bytes")
+        monkeypatch.setenv("BOUQUET_MODEL_DIR", str(tmp_path / "cache"))
+        return remote
+
+    def test_cache_dir_env(self, monkeypatch, tmp_path):
+        from bouquet.calculator import model_cache_dir
+
+        monkeypatch.delenv("BOUQUET_MODEL_DIR", raising=False)
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+        assert model_cache_dir() == tmp_path / "bouquet" / "models"
+        monkeypatch.setenv("BOUQUET_MODEL_DIR", str(tmp_path / "offline"))
+        assert model_cache_dir() == tmp_path / "offline"
+
+    def test_download_verifies_checksum_and_caches(self, source, tmp_path):
+        import hashlib
+
+        from bouquet.calculator import _fetch_model, _ModelFile
+
+        digest = hashlib.sha256(b"model bytes").hexdigest()
+        path = _fetch_model(_ModelFile(source.as_uri(), digest))
+        assert path == tmp_path / "cache" / "weights.model"
+        assert path.read_bytes() == b"model bytes"
+        source.unlink()  # a cached, verified copy needs no download
+        assert _fetch_model(_ModelFile(source.as_uri(), digest)) == path
+
+    def test_checksum_mismatch_leaves_no_file(self, source, tmp_path):
+        from bouquet.calculator import _fetch_model, _ModelFile
+
+        with pytest.raises(RuntimeError, match="SHA-256"):
+            _fetch_model(_ModelFile(source.as_uri(), "0" * 64))
+        assert list((tmp_path / "cache").iterdir()) == []
+
+    def test_corrupt_cached_file_raises(self, source, tmp_path):
+        from bouquet.calculator import _fetch_model, _ModelFile
+
+        (tmp_path / "cache").mkdir()
+        (tmp_path / "cache" / "weights.model").write_bytes(b"truncated")
+        with pytest.raises(RuntimeError, match="delete it"):
+            _fetch_model(_ModelFile(source.as_uri(), "0" * 64))
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("method", ["egret1", "maceoff"])
+    def test_registry_elements_match_model(self, method):
+        """The hard-coded element list equals the model's own atomic-number table."""
+        pytest.importorskip("mace.calculators")
+        from bouquet import calculator
+
+        source = {"egret1": calculator._EGRET1, "maceoff": calculator._MACEOFF24_MEDIUM}[method]
+        assert calculator._mace_elements(source) == CalculatorFactory.spec(method).elements

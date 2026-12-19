@@ -39,6 +39,7 @@ from bouquet.assess import (
     reset_calculators,
     tight_relaxation,
 )
+from bouquet.calculator import float64_torch_device
 from bouquet.clash import build_feasibility
 from bouquet.config import (
     DEFAULT_CORE_SEED_SEP_DEG,
@@ -113,8 +114,7 @@ logger = logging.getLogger(__name__)
 
 def _get_device() -> torch.device:
     """Get the appropriate torch device (CUDA if available, else CPU)."""
-    # sadly Apple's MPS doesn't support float64
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(float64_torch_device())
 
 
 @dataclass(slots=True)

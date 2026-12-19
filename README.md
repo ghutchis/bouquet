@@ -25,6 +25,31 @@ Many parts of the code are available through `pip`:
 pip install '.[all]'
 ```
 
+### ML potentials
+
+The machine-learned potentials are optional extras, each a drop-in `--energy` /
+`--optimizer` choice:
+
+| Method | Model | Install |
+| --- | --- | --- |
+| `ani` | ANI-2x | `pip install '.[ani]'` |
+| `aimnet2`, `aimnet2nse` | AIMNet2 (closed-shell / open-shell) | `pip install '.[aimnet]'` |
+| `egret1` | [Egret-1](https://github.com/rowansci/egret-public) (MIT) | `pip install '.[mace]'` or `pixi install -e mace` |
+| `maceoff` | [MACE-OFF24](https://github.com/ACEsuit/mace-off) medium (academic, non-commercial license) | `pip install '.[mace]'` or `pixi install -e mace` |
+
+```bash
+bouquet --smiles "C([C@@H](C(=O)O)N)S" --method egret1 --use-gradients
+```
+
+The MACE models download their weights on first use into
+`~/.cache/bouquet/models` (or `$XDG_CACHE_HOME/bouquet/models`), checked against a
+pinned SHA-256. On a cluster without internet access, put the files in a directory
+and point `BOUQUET_MODEL_DIR` at it. They run in double precision, on a CUDA GPU
+when one is available and otherwise on the CPU. Like ANI-2x, Egret-1 and MACE-OFF
+cover neutral, closed-shell molecules in the gas phase (elements H, C, N, O, F, P,
+S, Cl, Br, I); bouquet refuses anything else with an error instead of computing
+the wrong system.
+
 ## Use
 
 `bouquet` provides a simple interface to the code. To optimize cysteine with default arguments.
@@ -67,7 +92,7 @@ Call `bouquet --help` for the full list. The most useful flags:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--method` | — | Shorthand setting both `--energy` and `--optimizer` |
-| `--energy` | `gfn2` | Energy method (`aimnet2`, `aimnet2nse`, `ani`, `b3lyp`, `b973c`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `mmff`, `mp2`, `r2scan3c`, `uff`, `wb97x`; run `--list-methods` for installed ones) |
+| `--energy` | `gfn2` | Energy method (`aimnet2`, `aimnet2nse`, `ani`, `b3lyp`, `b973c`, `egret1`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `maceoff`, `mmff`, `mp2`, `r2scan3c`, `uff`, `wb97x`; run `--list-methods` for installed ones) |
 | `--optimizer` | `gfnff` | Method used for geometry relaxation |
 | `--relax` / `--no-relax` | on | Relax non-dihedral degrees of freedom before scoring each energy |
 | `--charge` / `--spin` | auto | Total molecular charge and spin multiplicity (`2S+1`) |
