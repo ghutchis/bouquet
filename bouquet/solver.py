@@ -167,6 +167,9 @@ class OptimizationState:
     # E-E0 (eV) of the final constrained relaxation, for result.json; None until the
     # single-best finish runs it (the ensemble finish usually does not).
     e_e0_constrained: float | None = None
+    # Final re-rank summary for result.json (see _rerank_distinct_minima); None when
+    # it did not run (disabled, ensemble finish, or nothing to re-rank).
+    rerank: dict | None = None
     # Steric-clash feasibility test restricting the acquisition domain to the
     # clash-free region (None searches the full torsion box). See bouquet.clash.
     clash_feasibility: Callable | None = None
@@ -1109,6 +1112,8 @@ def _write_run_result(
             f"Tight relaxations ({tight.optimizer}): {tight.count} in {tight.seconds:.2f} s"
             + (f", {tight.fallbacks} fell back to L-BFGS" if tight.fallbacks else "")
         )
+    if searched and state.rerank is not None:
+        result["rerank"] = state.rerank
     if core_first_meta is not None:
         result["core_first"] = core_first_meta
     write_run_result(out_dir, result)
@@ -1301,6 +1306,136 @@ def _perform_final_relaxation(
 
     state.log_structure(best_atoms, best_energy, dihedrals)
     return best_atoms, best_energy - state.start_energy
+
+
+def select_rerank_indices(
+    energies: np.ndarray,
+    coords: np.ndarray,
+    periods: np.ndarray,
+    window_eV: float,
+    max_keep: int,
+) -> tuple[list[int], int]:
+    """Observation indices to re-rank: torsion-distinct points within ``window_eV``
+    of the lowest energy, lowest first, at most ``max_keep``.
+
+    ``energies``/``coords`` cover the VALID observations only. Distinctness is the
+    core-first harvest's test (periodic torsion RMS >= DEFAULT_CORE_SEED_SEP_DEG).
+    Returns ``(indices, n_distinct)``: ``indices[0]`` is the lowest-energy point (the
+    incumbent) and ``n_distinct`` counts the distinct points in the window before the
+    cap, so benchmarks can see how often the cap binds.
+    """
+    if len(energies) == 0:
+        return [], 0
+    order = np.argsort(energies, kind="stable")
+    order = order[energies[order] <= energies[order[0]] + window_eV]
+    keep = greedy_distinct(
+        coords[order],
+        DEFAULT_CORE_SEED_SEP_DEG,
+        lambda a, b: periodic_torsion_rms_deg(a, b, periods),
+    )
+    return [int(order[k]) for k in keep[:max_keep]], len(keep)
+
+
+def _rerank_distinct_minima(
+    best_atoms: Atoms,
+    best_e_e0: float,
+    state: OptimizationState,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relax_calc: Calculator,
+) -> tuple[Atoms, float]:
+    """Tight-relax the other low-energy distinct search points and keep the lowest.
+
+    The search ranks points after a quick relaxation with their dihedrals pinned.
+    Stiff structures lose almost nothing to that, but soft compact folds (strand
+    packing, stacking) can be left 1-2 kcal/mol too high, so the incumbent the final
+    relaxation releases is not always the lowest tight minimum the search visited.
+    This releases the next ones too: the torsion-distinct observations within
+    ``opts.rerank_window_kcal`` of the recorded best, at most
+    ``opts.resolve_rerank_max(d)`` of them counting the incumbent (already relaxed
+    by ``_perform_final_relaxation``). Each is tight-relaxed unconstrained and kept
+    only if it lowers the energy by ROTAMER_POLISH_MIN_GAIN_KCAL and keeps the
+    incumbent's connectivity (a formed or broken bond is a different species, which
+    xTB can place far below the real conformers). Every rejection resets the
+    calculators so a broken SCF solution can't seed the next relaxation.
+
+    Records ``state.rerank`` for result.json, including each candidate's recorded
+    and tight energy, so the cap can be calibrated from where winners rank.
+
+    Returns:
+        (best Atoms, its energy relative to state.start_energy)
+    """
+    opts = state.opts
+    window_kcal = opts.rerank_window_kcal
+    if window_kcal <= 0 or not dihedrals:
+        return best_atoms, best_e_e0
+    t0 = time.perf_counter()
+    cap = opts.resolve_rerank_max(len(dihedrals))
+    valid = state.valid_indices().detach().cpu().numpy()
+    picked, n_distinct = select_rerank_indices(
+        state.observed_energies.detach().cpu().numpy()[valid],
+        state.observed_coords.detach().cpu().numpy()[valid],
+        dihedral_periods(dihedrals),
+        window_kcal * KCAL_TO_EV,
+        cap,
+    )
+    if not picked:
+        return best_atoms, best_e_e0
+    obs = [int(valid[i]) for i in picked]
+
+    ref_bonds = geometry_bond_set(best_atoms)
+    best_energy = state.start_energy + best_e_e0
+    initial = best_energy
+    min_gain = ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV
+    winner_rank, n_rejected = 1, 0
+    # Rank 1 is the incumbent, whose tight minimum _perform_final_relaxation found.
+    candidates = [
+        {
+            "rank": 1,
+            "recorded_e_e0_eV": float(state.observed_energies[obs[0]].item()),
+            "tight_e_e0_eV": float(best_e_e0),
+        }
+    ]
+    for rank, idx in enumerate(obs[1:], start=2):
+        trial = state.observed_atoms[idx].copy()
+        trial.set_constraint()
+        energy, rel = relax_structure(trial, calc, relax_calc, None)
+        entry = {
+            "rank": rank,
+            "recorded_e_e0_eV": float(state.observed_energies[idx].item()),
+            "tight_e_e0_eV": None,
+        }
+        candidates.append(entry)
+        if is_failed(energy) or geometry_bond_set(rel) != ref_bonds:
+            n_rejected += 1
+            reset_calculators(calc, relax_calc)
+            continue
+        entry["tight_e_e0_eV"] = float(energy - state.start_energy)
+        if energy < best_energy - min_gain:
+            best_energy, best_atoms, winner_rank = float(energy), rel, rank
+
+    best_e_e0 = best_energy - state.start_energy
+    gain_kcal = (initial - best_energy) / KCAL_TO_EV
+    if winner_rank != 1:
+        state.log_structure(best_atoms, best_energy, dihedrals)
+    state.rerank = {
+        "window_kcal": float(window_kcal),
+        "cap": int(cap),
+        "n_distinct_in_window": int(n_distinct),
+        "n_relaxed": len(obs) - 1,
+        "n_rejected": n_rejected,
+        "winner_rank": winner_rank,
+        "gain_kcal": float(gain_kcal),
+        "seconds": time.perf_counter() - t0,
+        "candidates": candidates,
+    }
+    logger.info(
+        f"Final re-rank: {len(obs) - 1} distinct candidate(s) relaxed "
+        f"({n_distinct} within {window_kcal:g} kcal/mol, cap {cap}), {n_rejected} "
+        f"rejected; winner rank {winner_rank}, gain {gain_kcal:.2f} kcal/mol. "
+        f"E: {best_energy}. E-E0: {best_e_e0}"
+    )
+    return best_atoms, best_e_e0
 
 
 def _rotamer_polish(
@@ -2119,9 +2254,13 @@ def _finish_search(
         else:
             best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
     else:
-        # Final relaxation, optional post-BO alternate-ring grafts, rotamer polish.
+        # Final relaxation, re-rank of distinct minima, optional post-BO
+        # alternate-ring grafts, rotamer polish.
         ensemble = None
         best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
+        best_atoms, best_e_e0 = _rerank_distinct_minima(
+            best_atoms, best_e_e0, state, dihedrals, calc, relax_calc
+        )
         if ring_grafts:
             best_atoms, best_e_e0 = evaluate_ring_grafts(
                 ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relax_calc
