@@ -522,12 +522,6 @@ class RunOptions:
     # One-rotor-at-a-time rotamer polish of the final structure.
     rotamer_polish: bool = DEFAULT_ROTAMER_POLISH
 
-    # Final re-rank (single-best finish): tight-relax the torsion-distinct observations
-    # within rerank_window_kcal of the recorded best (0 = off), at most rerank_max of
-    # them (None = auto, max(RERANK_MIN_CAP, d)), and keep the lowest.
-    rerank_window_kcal: float = DEFAULT_RERANK_WINDOW_KCAL
-    rerank_max: int | None = None
-
     # Benchmark-only logging. cert_log_path (--certificate-log) writes a per-BO-step
     # stopping-rule certificate CSV with one lower bound mu - beta*sigma per value in
     # cert_betas (--certificate-betas, comma-separated). geom_log_path
@@ -576,6 +570,13 @@ class RunOptions:
     # Gradient-GP acquisition optimizer (--acq-engine; see ACQ_ENGINES). Appended
     # after the existing fields to keep their positional slots.
     acq_engine: str = DEFAULT_ACQ_ENGINE
+
+    # Final re-rank (single-best finish): tight-relax the torsion-distinct observations
+    # within rerank_window_kcal of the recorded best (0 = off), at most rerank_max of
+    # them (None = auto, max(RERANK_MIN_CAP, d)), and keep the lowest.
+    # Appended after the existing fields to keep their positional slots.
+    rerank_window_kcal: float = DEFAULT_RERANK_WINDOW_KCAL
+    rerank_max: int | None = None
 
     def __post_init__(self):
         _coerce_paths(self, "cert_log_path", "geom_log_path", "structure_log_path")

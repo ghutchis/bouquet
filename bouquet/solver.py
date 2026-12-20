@@ -1369,6 +1369,7 @@ def _rerank_distinct_minima(
     window_kcal = opts.rerank_window_kcal
     if window_kcal <= 0 or not dihedrals:
         return best_atoms, best_e_e0
+    t0 = time.perf_counter()
     cap = opts.resolve_rerank_max(len(dihedrals))
     valid = state.valid_indices().detach().cpu().numpy()
     picked, n_distinct = select_rerank_indices(
@@ -1381,7 +1382,6 @@ def _rerank_distinct_minima(
     if not picked:
         return best_atoms, best_e_e0
     obs = [int(valid[i]) for i in picked]
-    t0 = time.perf_counter()
 
     ref_bonds = geometry_bond_set(best_atoms)
     best_energy = state.start_energy + best_e_e0
