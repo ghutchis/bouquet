@@ -137,6 +137,7 @@ def test_result_json_reports_rerank_and_never_raises_the_energy(tmp_path):
     assert rr["window_kcal"] == 2.0 and rr["cap"] == RERANK_MIN_CAP
     assert rr["n_relaxed"] == len(rr["candidates"]) - 1 <= rr["cap"] - 1
     assert rr["winner_rank"] >= 1 and rr["gain_kcal"] >= 0.0
+    assert 0.0 <= rr["seconds"] <= on["wall_s"]
     # The search is identical (the re-rank runs after it), so the re-ranked final
     # energy can only match or beat the incumbent's.
     assert on["n_calls"] == off["n_calls"]

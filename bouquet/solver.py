@@ -1381,6 +1381,7 @@ def _rerank_distinct_minima(
     if not picked:
         return best_atoms, best_e_e0
     obs = [int(valid[i]) for i in picked]
+    t0 = time.perf_counter()
 
     ref_bonds = geometry_bond_set(best_atoms)
     best_energy = state.start_energy + best_e_e0
@@ -1425,6 +1426,7 @@ def _rerank_distinct_minima(
         "n_rejected": n_rejected,
         "winner_rank": winner_rank,
         "gain_kcal": float(gain_kcal),
+        "seconds": time.perf_counter() - t0,
         "candidates": candidates,
     }
     logger.info(
