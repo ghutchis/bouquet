@@ -169,6 +169,17 @@ ROTAMER_POLISH_MIN_GAIN_KCAL = 0.05  # smallest accepted drop (don't churn on no
 # members; every valid distinct minimum they reach joins the ensemble.
 ROTAMER_POLISH_ENSEMBLE_MEMBERS = 5
 
+# Final re-rank: the search scores each point after a quick relaxation with its
+# dihedrals pinned, which can leave soft compact folds 1-2 kcal/mol too high (an n-C18
+# hairpin was recorded 0.28 kcal/mol ABOVE all-trans but tight-relaxes to 1.39 below).
+# Before rotamer polish, tight-relax (unconstrained) the torsion-distinct observations
+# within this window of the recorded best and keep the lowest. 0 disables it.
+DEFAULT_RERANK_WINDOW_KCAL = 2.0
+# Cap on re-ranked candidates (incumbent included) when rerank_max is None (auto):
+# max(RERANK_MIN_CAP, d). The window alone keeps the list short at low d; the cap only
+# binds on long chains, where the window can hold hundreds of distinct points.
+RERANK_MIN_CAP = 10
+
 # Energy clipping for Bayesian optimization
 ENERGY_CLIP_OFFSET = 2.0
 
@@ -511,6 +522,12 @@ class RunOptions:
     # One-rotor-at-a-time rotamer polish of the final structure.
     rotamer_polish: bool = DEFAULT_ROTAMER_POLISH
 
+    # Final re-rank (single-best finish): tight-relax the torsion-distinct observations
+    # within rerank_window_kcal of the recorded best (0 = off), at most rerank_max of
+    # them (None = auto, max(RERANK_MIN_CAP, d)), and keep the lowest.
+    rerank_window_kcal: float = DEFAULT_RERANK_WINDOW_KCAL
+    rerank_max: int | None = None
+
     # Benchmark-only logging. cert_log_path (--certificate-log) writes a per-BO-step
     # stopping-rule certificate CSV with one lower bound mu - beta*sigma per value in
     # cert_betas (--certificate-betas, comma-separated). geom_log_path
@@ -600,6 +617,8 @@ class RunOptions:
             )
         _check_min("core_seeds", self.core_seeds, 1)
         _check_min("ring_grafts", self.ring_grafts, 0, note="0 = off")
+        _check_min("rerank_window_kcal", self.rerank_window_kcal, 0.0, note="0 = off")
+        _check_min("rerank_max", self.rerank_max, 1, note="None = auto", allow_none=True)
         _check_min("lowmode_modes", self.lowmode_modes, 1)
         _check_min("lowmode_warmup", self.lowmode_warmup, 0)
         _check_min("category_warmup", self.category_warmup, 0)
@@ -678,6 +697,13 @@ class RunOptions:
         if self.gc_every is not None:
             return self.gc_every
         return DEFAULT_GC_EVERY if n_dihedrals >= GC_D_THRESHOLD else 0
+
+    def resolve_rerank_max(self, n_dihedrals: int) -> int:
+        """Resolve ``rerank_max`` (``None`` = auto) to a candidate cap, incumbent
+        included: auto is ``max(RERANK_MIN_CAP, n_dihedrals)``."""
+        if self.rerank_max is not None:
+            return self.rerank_max
+        return max(RERANK_MIN_CAP, n_dihedrals)
 
     def resolve_core_stage1_steps(self, n_steps: int, n_core: int, init_count: int = 0) -> int:
         """BO step budget for Stage 1 of ``--core-first``.

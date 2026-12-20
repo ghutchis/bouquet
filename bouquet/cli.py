@@ -471,6 +471,16 @@ def build_parser() -> ArgumentParser:
         "the ensemble.",
     )
     run_option(
+        "--rerank-window",
+        dest="rerank_window_kcal",
+        type=float,
+        help="Final re-rank window in kcal/mol: before rotamer polish, tight-relax "
+        "(unconstrained) the torsion-distinct search points within this window of the "
+        "best and keep the lowest, since the search's quick pinned relaxation can rank "
+        "soft folds too high. At most max(10, d) points. 0 disables it.",
+    )
+    run_option("--rerank-max", dest="rerank_max", type=int, hidden=True)
+    run_option(
         "--no-species-guard",
         group="guards",
         dest="species_guard",

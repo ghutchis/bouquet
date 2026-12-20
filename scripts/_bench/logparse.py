@@ -17,10 +17,11 @@ def parse_log_output(log_text: str) -> dict:
         - Found first good energy on step X
         - Performed final relaxation with dihedral constraints. E: X. E-E0: X
         - Performed final relaxation without dihedral constraints. E: X. E-E0: X
+        - Final re-rank: ... E: X. E-E0: X  (optional)
         - Post-BO ring grafting: found lower-energy ... E: X. E-E0: X  (optional)
         - Rotamer polish: ... E: X. E-E0: X  (optional)
 
-    ``e_e0_unconstrained`` is the final structure's E-E0: the last of the three.
+    ``e_e0_unconstrained`` is the final structure's E-E0: the last of these records.
     """
     results = {
         "best_step": None,
@@ -59,12 +60,13 @@ def parse_log_output(log_text: str) -> dict:
         results["e_e0_constrained"] = float(match.group(1))
 
     # Final E-E0: the unconstrained final relaxation, superseded by any later
-    # post-BO step that reports a new final structure -- a lower-energy ring graft or
-    # the rotamer polish summary, both logged after it. All use the same reference
-    # (the run's start energy), so the LAST such record is the returned structure's.
+    # post-BO step that reports a new final structure -- the final re-rank summary, a
+    # lower-energy ring graft, or the rotamer polish summary, all logged after it. All
+    # use the same reference (the run's start energy), so the LAST such record is the
+    # returned structure's.
     final_records = re.findall(
-        r"(?:without dihedral constraints\.|Post-BO ring grafting: found lower-energy"
-        r"[^\n]*?|Rotamer polish: [^\n]*?) E: [^\s]+\. E-E0: ([-\d.eE]+)",
+        r"(?:without dihedral constraints\.|Final re-rank: [^\n]*?|Post-BO ring grafting: "
+        r"found lower-energy[^\n]*?|Rotamer polish: [^\n]*?) E: [^\s]+\. E-E0: ([-\d.eE]+)",
         log_text,
     )
     if final_records:
