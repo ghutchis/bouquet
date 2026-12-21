@@ -424,6 +424,56 @@ def _shortest_contact_hint(mol: Chem.Mol) -> str:
     )
 
 
+def _add_missing_hydrogens(mol: Chem.Mol, filepath: Path) -> Chem.Mol:
+    """Add the hydrogens a structure file leaves out: all of them, or the C-H ones that
+    docking output drops. Without them the search would run on a different species.
+
+    MOL and SDF files give the bond orders and charges that fix how many belong. The
+    other formats do not, and there an open valence can also be the unmarked double bond
+    or charge of a complete molecule. So hydrogens are never added to a mol2 file, or to
+    a PDB file that has some: it is refused if its C-H hydrogens are clearly gone, and
+    used as it is, with a warning, if only some carbon valence is open.
+    """
+    hydrogens = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum() == 1]
+    ext = filepath.suffix.lower()
+    if ext == ".mol2" or (ext == ".pdb" and hydrogens):
+        _check_carbon_valences(mol, filepath)
+        return mol
+
+    mol.UpdatePropertyCache(strict=False)  # an unsanitized read has no valences yet
+    n_missing = sum(atom.GetTotalNumHs() for atom in mol.GetAtoms())
+    if n_missing == 0:
+        return mol
+    # A file with no hydrogens leaves them out by convention; one with some may be damaged.
+    level = logging.WARNING if hydrogens else logging.INFO
+    logger.log(level, f"Adding {n_missing} hydrogen(s) missing from {filepath}")
+    return Chem.AddHs(mol, addCoords=True)
+
+
+def _check_carbon_valences(mol: Chem.Mol, filepath: Path) -> None:
+    """Refuse a structure without its C-H hydrogens; warn if a carbon valence is open."""
+    # RDKit's mol2 reader turns open valences into radicals. Undo that, on a copy.
+    mol = Chem.Mol(mol)
+    carbons = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum() == 6]
+    for atom in carbons:
+        atom.SetNoImplicit(False)
+        atom.SetNumRadicalElectrons(0)
+    mol.UpdatePropertyCache(strict=False)
+    open_carbons = [atom for atom in carbons if atom.GetTotalNumHs() > 0]
+    if not open_carbons:
+        return
+
+    advice = "Add all hydrogens, or use an SDF/MOL file."
+    any_ch = any(n.GetAtomicNum() == 1 for atom in carbons for n in atom.GetNeighbors())
+    # With three neighbors, the open valence may be just an unmarked C=O or C=C.
+    if not any_ch and any(atom.GetDegree() < 3 for atom in open_carbons):
+        raise ValueError(f"{filepath} appears to lack the hydrogens on its carbons. {advice}")
+    logger.warning(
+        f"{filepath}: {len(open_carbons)} carbon(s) with an open valence. Either hydrogens are "
+        f"missing or double bonds are not marked; the structure is used as it is. {advice}"
+    )
+
+
 def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
     """Generate an initial molecular structure from a file.
 
@@ -467,10 +517,7 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
     if mol is None:
         raise ValueError(f"Could not read molecule from file: {filepath}")
 
-    # Add hydrogens if not present
-    if not any(atom.GetAtomicNum() == 1 for atom in mol.GetAtoms()):
-        logger.info("No hydrogens found, adding hydrogens")
-        mol = Chem.AddHs(mol, addCoords=True)
+    mol = _add_missing_hydrogens(mol, filepath)
 
     # Ensure we have 3D coordinates
     if mol.GetNumConformers() == 0:
