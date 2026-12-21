@@ -100,3 +100,8 @@ def test_a_relaxation_that_raises_is_counted(pentapeptide):
     with tight_relaxation() as log:
         relax_structure(atoms.copy(), calc, FailingCalculator(), steps=5)
     assert log.errors == 1 and log.count == 0
+
+
+def test_jacobian_without_dihedrals_keeps_its_shape():
+    values, jac = dihedrals_and_jacobian(np.zeros((5, 3)), np.empty((0, 4), dtype=int))
+    assert values.shape == (0,) and jac.shape == (0, 15)

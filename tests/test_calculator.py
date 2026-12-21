@@ -70,8 +70,11 @@ class TestCalculatorFactory:
     @pytest.mark.parametrize("method", ["gfn2", "gfnff"])
     def test_unknown_xtb_solvent_raises(self, method):
         """xtb-python runs an unknown solvent in the gas phase without a word."""
-        with pytest.raises(ValueError, match="no solvent named 'hexane'.*nhexane"):
-            CalculatorFactory.create(method, solvent="hexane")
+        mock_module = MagicMock()
+        with patch.dict("sys.modules", {"xtb.ase.calculator": mock_module, "xtb": MagicMock()}):
+            with pytest.raises(ValueError, match="no solvent named 'hexane'.*nhexane"):
+                CalculatorFactory.create(method, solvent="hexane")
+        mock_module.XTB.assert_not_called()
         with pytest.raises(ValueError, match="no solvent named 'watr'"):
             Configuration(smiles="CCCC", energy_method=method, solvent="watr")
         check_capabilities(method, solvent="Water")  # any case, as in xtb

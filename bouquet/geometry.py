@@ -151,7 +151,7 @@ def dihedrals_and_jacobian(
     rows = np.arange(k)
     for col, grad in enumerate((gi, gj, gk, gl)):
         jac[rows, chains[:, col]] += grad
-    return values, jac.reshape(k, -1)
+    return values, jac.reshape(k, 3 * len(positions))  # explicit: k may be 0
 
 
 def distinct_torsions(
