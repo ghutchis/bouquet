@@ -348,7 +348,8 @@ def reset_calculators(*calcs: Calculator) -> None:
     labelling the damage.
 
     ``Calculator.reset()`` is standard ASE and clears the cached results; the xtb
-    calculator additionally drops its API handle and restart wavefunction.
+    calculator additionally drops its API handle and restart wavefunction. (GFN-FF's
+    topology must survive that: see ``calculator._keep_gfnff_topology``.)
     Calculators without a usable ``reset`` are skipped.
 
     Contract for new backends: ASE's base ``reset()`` only clears ``self.atoms``

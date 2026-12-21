@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ase import Atoms
     from ase.calculators.calculator import Calculator
     from rdkit import Chem
 
@@ -292,6 +293,43 @@ def _aimnet(model: str):
     return builder
 
 
+def _keep_gfnff_topology(calc: Calculator) -> None:
+    """Make an xtb-python GFN-FF calculator keep the topology of its first geometry.
+
+    GFN-FF derives its bonds from the geometry its API object is created on, and
+    xtb-python creates a new one on the next geometry after every ``reset()`` or failed
+    update. bouquet resets after each rejected evaluation, so the bonds would be
+    re-perceived on whatever the search tried next: atoms merely close to each other
+    become bonded, and every later energy shifts (by up to 100 kcal/mol). Here a new API
+    object for the same molecule is created on the first geometry, then moved.
+    """
+    from ase.units import Bohr
+
+    create = calc._create_api_calculator
+    reference: Atoms | None = None
+
+    def system(atoms):
+        charge, spin = atoms.get_initial_charges().sum(), atoms.get_initial_magnetic_moments().sum()
+        return (*atoms.numbers.tolist(), float(charge), float(spin))
+
+    def create_on_reference():
+        nonlocal reference
+        current = calc.atoms
+        if reference is None or system(reference) != system(current):
+            api = create()
+            reference = current.copy()
+            return api
+        calc.atoms = reference
+        try:
+            api = create()
+        finally:
+            calc.atoms = current
+        api.update(current.positions / Bohr, current.cell / Bohr)
+        return api
+
+    calc._create_api_calculator = create_on_reference
+
+
 def _xtb(method: str):
     # xtb's ASE calculator takes neither charge nor spin in its constructor -- it
     # reads them from each Atoms it evaluates (sum of initial charges / magnetic
@@ -308,7 +346,10 @@ def _xtb(method: str):
         kwargs = {"method": method}
         if solvent is not None:
             kwargs["solvent"] = solvent
-        return XTB(**kwargs)
+        calc = XTB(**kwargs)
+        if method == "gfnff":
+            _keep_gfnff_topology(calc)
+        return calc
 
     return builder
 
