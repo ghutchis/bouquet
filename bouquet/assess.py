@@ -170,18 +170,7 @@ def evaluate_energy(
     # expensive energy-calculator single point (e.g. GFN2/DFT) that is immediately
     # discarded. When not relaxing, evaluate directly on `calc`.
     guard_calc = relax_calc if relax else calc
-    try:
-        energy = guard_calc.get_potential_energy(atoms)
-    except Exception:
-        logger.debug("Energy evaluation raised; using the failure energy.", exc_info=True)
-        # A THROWN evaluation poisons the calculator exactly like a rejected one:
-        # xtb leaves its restart wavefunction in whatever state failed to converge
-        # and feeds it to every later call (see reset_calculators). The geometry
-        # guards reset on REJECTION, but nothing here was rejected -- the point was
-        # simply unevaluable -- so without this reset the run continues on a broken
-        # calculator and reports ~-2700 eV for perfectly intact geometries.
-        reset_calculators(guard_calc)
-        energy = RELAX_FAILURE_ENERGY_EV
+    energy = single_point(atoms, guard_calc)
 
     if not relax or is_failed(energy):
         # too high energy, just return
@@ -262,15 +251,7 @@ def relax_structure(
         tight_log.count += 1
         tight_log.seconds += time.perf_counter() - t0
 
-    # if the energy calculation fails, return a high energy
-    try:
-        energy = energy_calc.get_potential_energy(atoms)
-    except Exception:
-        logger.debug("Post-relaxation energy raised; using the failure energy.", exc_info=True)
-        reset_calculators(energy_calc)  # same poisoning risk as above
-        energy = RELAX_FAILURE_ENERGY_EV
-
-    return energy, atoms
+    return single_point(atoms, energy_calc), atoms
 
 
 def evaluate_energy_with_gradient(
@@ -324,6 +305,24 @@ def evaluate_energy_with_gradient(
 
     gradient = compute_torsion_gradient(relaxed, dihedrals, calc, per_degree=per_degree)
     return energy, relaxed, gradient
+
+
+def single_point(atoms: Atoms, calc: Calculator) -> float:
+    """Energy (eV) of ``atoms``, or ``RELAX_FAILURE_ENERGY_EV`` if the evaluation raises.
+
+    A THROWN evaluation poisons the calculator exactly like a rejected one: xtb leaves
+    its restart wavefunction in whatever state failed to converge and feeds it to every
+    later call (see :func:`reset_calculators`). The geometry guards reset on REJECTION,
+    but nothing here was rejected -- the point was simply unevaluable -- so without this
+    reset the run continues on a broken calculator and reports ~-2700 eV for perfectly
+    intact geometries.
+    """
+    try:
+        return calc.get_potential_energy(atoms)
+    except Exception:
+        logger.debug("Energy evaluation raised; using the failure energy.", exc_info=True)
+        reset_calculators(calc)
+        return RELAX_FAILURE_ENERGY_EV
 
 
 def reset_calculators(*calcs: Calculator) -> None:

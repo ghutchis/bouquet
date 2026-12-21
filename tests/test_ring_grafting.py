@@ -6,6 +6,7 @@ import pytest
 
 import bouquet.solver as solver_mod
 from bouquet.calc_rdkit import RDKitMMFFCalculator
+from bouquet.clash import build_feasibility
 from bouquet.config import DEFAULT_RING_GRAFTS, RunOptions
 from bouquet.geometry import kabsch_rmsd
 from bouquet.solver import (
@@ -64,6 +65,7 @@ def test_build_ring_graft_candidates_skips_acyclic_and_single_conformer():
 def test_build_ring_graft_candidates_produces_distinct_alternate_rings():
     cands, mol, dihs, calc = _flex_ring_setup(3)
     state = _setup_initial_state(cands[0], dihs, calc, calc, False, None)
+    state.clash_feasibility = build_feasibility(state.start_atoms, mol, dihs)
     _evaluate_initial_guesses(state, dihs, calc, calc, False, 6, seed=3, initial_conformers=None)
 
     grafts = build_ring_graft_candidates(state, mol, dihs, max_grafts=4)
@@ -200,8 +202,7 @@ def test_ensemble_relaxation_routes_only_grafts_to_validator(monkeypatch):
     # Identity "relaxation" with a per-candidate energy; no dedup/window, so the
     # returned ensemble is exactly the set of candidates that survived.
     monkeypatch.setattr(
-        ens_mod,
-        "relax_structure",
+        "bouquet.evaluation.relax_structure",
         lambda a, *args, **kw: (energy[a.info["tag"]], a),
     )
     monkeypatch.setattr(

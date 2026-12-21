@@ -117,6 +117,19 @@ class TestClashDetector:
             atol=1e-12,
         )
 
+    @pytest.mark.parametrize("threshold", [0.3, 0.55, 0.8, 5.0])
+    def test_feasible_mask_matches_ratios(self, flexible, threshold, monkeypatch):
+        """The early-exit mask must agree with the full per-candidate minimum."""
+        import bouquet.clash as clash_mod
+
+        monkeypatch.setattr(clash_mod, "_MASK_BLOCK_PAIRS", 7)  # force many passes
+        atoms, mol, dihedrals = flexible
+        det = ClashDetector(mol, threshold=threshold)
+        batch = np.random.default_rng(3).uniform(0, 360, size=(200, len(dihedrals)))
+        positions = TorsionGeometry(atoms, dihedrals).build_batch(batch)
+        expected = det.min_ratio_batch(positions) >= threshold
+        np.testing.assert_array_equal(det.feasible_mask(positions), expected)
+
     def test_no_pairs_is_always_feasible(self):
         """A molecule with nothing to clash must not be reported as infeasible."""
         from rdkit import Chem

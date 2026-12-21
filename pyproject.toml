@@ -155,7 +155,7 @@ ignore = [
     "E741",  # ambiguous names (l, I, O) are conventional in the numerics here
 ]
 # Never auto-delete "unused" imports: some modules re-export names (e.g. the
-# deprecated bouquet.setup shim, bouquet.priors) that other code imports or tests
+# deprecated bouquet.setup shim) that other code imports or tests
 # patch. Mark intentional re-exports with `name as name`.
 unfixable = ["F401"]
 

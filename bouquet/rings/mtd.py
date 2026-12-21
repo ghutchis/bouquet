@@ -101,6 +101,25 @@ def _group_rmsds(pos, pos0, systems) -> list[float]:
     return [kabsch_rmsd(pos[s.bias_idx], pos0[s.bias_idx]) for s in systems]
 
 
+def _langevin(atoms, cfg: RingMTDConfig, rng):
+    """Langevin dynamics on ``atoms`` (calculator already attached) from fresh
+    Maxwell-Boltzmann velocities; shared so calibration matches the production walk."""
+    from ase import units
+    from ase.md.langevin import Langevin
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary, ZeroRotation
+
+    MaxwellBoltzmannDistribution(atoms, temperature_K=cfg.temperature_K, rng=rng)
+    Stationary(atoms)
+    ZeroRotation(atoms)
+    return Langevin(
+        atoms,
+        timestep=cfg.timestep_fs * units.fs,
+        temperature_K=cfg.temperature_K,
+        friction=cfg.friction_inv_fs / units.fs,
+        rng=rng,
+    )
+
+
 def calibrate_alpha(atoms, calc, systems, cfg: RingMTDConfig, rng=None) -> np.ndarray:
     """Per-group Gaussian width from a short unbiased run.
 
@@ -109,25 +128,12 @@ def calibrate_alpha(atoms, calc, systems, cfg: RingMTDConfig, rng=None) -> np.nd
     must be calibrated (a fixed CREST-scale alpha would fill the neighbouring basin it is
     meant to reveal).
     """
-    from ase import units
-    from ase.md.langevin import Langevin
-    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary, ZeroRotation
-
     if rng is None:
         rng = np.random.default_rng(cfg.seed)
     a = atoms.copy()
     a.calc = calc
     _inflate_h(a, cfg.h_mass)
-    MaxwellBoltzmannDistribution(a, temperature_K=cfg.temperature_K, rng=rng)
-    Stationary(a)
-    ZeroRotation(a)
-    dyn = Langevin(
-        a,
-        timestep=cfg.timestep_fs * units.fs,
-        temperature_K=cfg.temperature_K,
-        friction=cfg.friction_inv_fs / units.fs,
-        rng=rng,
-    )
+    dyn = _langevin(a, cfg, rng)
     pos0 = a.get_positions()
     series: list[list[float]] = []
     dyn.attach(lambda: series.append(_group_rmsds(a.get_positions(), pos0, systems)), interval=10)
@@ -155,10 +161,8 @@ def _run_walker(task: dict):
     the molecule (from an RDKit binary, which keeps the atom order) and the engine, and
     starts from the supplied geometry.
     """
-    from ase import Atoms, units
+    from ase import Atoms
     from ase.calculators.mixing import SumCalculator
-    from ase.md.langevin import Langevin
-    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary, ZeroRotation
     from rdkit import Chem
 
     from bouquet.calculator import CalculatorFactory
@@ -190,16 +194,7 @@ def _run_walker(task: dict):
     )
     atoms.calc = SumCalculator([engine, bias])
 
-    MaxwellBoltzmannDistribution(atoms, temperature_K=cfg.temperature_K, rng=walker_rng)
-    Stationary(atoms)
-    ZeroRotation(atoms)
-    dyn = Langevin(
-        atoms,
-        timestep=cfg.timestep_fs * units.fs,
-        temperature_K=cfg.temperature_K,
-        friction=cfg.friction_inv_fs / units.fs,
-        rng=walker_rng,
-    )
+    dyn = _langevin(atoms, cfg, walker_rng)
     _deposit_hill(bias, atoms)  # reference 0 = the starting basin
     frames: list[np.ndarray] = []
     dyn.attach(

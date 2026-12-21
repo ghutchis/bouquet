@@ -673,13 +673,6 @@ class CalculatorFactory:
         return {name: spec.description for name, spec in _build_available_registry().items()}
 
     @classmethod
-    def methods_by_category(cls) -> dict[str, tuple[str, ...]]:
-        out: dict[str, list[str]] = {}
-        for name, spec in _build_available_registry().items():
-            out.setdefault(spec.category, []).append(name)
-        return {k: tuple(sorted(v)) for k, v in out.items()}
-
-    @classmethod
     def from_config(
         cls,
         config: Configuration,

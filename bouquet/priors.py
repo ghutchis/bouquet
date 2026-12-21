@@ -23,27 +23,20 @@ from torch import Tensor
 from torch.distributions import Categorical, MixtureSameFamily, VonMises
 
 from bouquet.config import DEFAULT_PRIOR_BACKGROUND_WEIGHT, DEFAULT_PRIOR_MAX_CONCENTRATION
-
-# Re-exported (``X as X``) for callers that imported the SMARTS types from here.
-from bouquet.torsion_types import BUILTIN_UNIVARIATE_SMARTS as BUILTIN_UNIVARIATE_SMARTS
-from bouquet.torsion_types import BivariateAssignment as BivariateAssignment
-from bouquet.torsion_types import BivariateSMARTS as BivariateSMARTS
-from bouquet.torsion_types import BivariateTopology as BivariateTopology
-from bouquet.torsion_types import DihedralPriorMatcher as DihedralPriorMatcher
-from bouquet.torsion_types import PriorTypeId as PriorTypeId
-from bouquet.torsion_types import UnivariateSMARTS as UnivariateSMARTS
+from bouquet.torsion_types import (
+    BUILTIN_UNIVARIATE_SMARTS,
+    BivariateAssignment,
+    BivariateSMARTS,
+    BivariateTopology,
+    DihedralPriorMatcher,
+    PriorTypeId,
+    UnivariateSMARTS,
+)
 
 if TYPE_CHECKING:
     from rdkit import Chem
 
 logger = logging.getLogger(__name__)
-
-# Library defaults for search priors; defined once in bouquet.config (the CLI uses
-# the same values): kappa cap 50 (~8 deg basins, climbable by the acquisition
-# optimizer; raw fits reach kappa ~ 1e4) and a 0.05 uniform background, which
-# bounds the prior's dynamic range with a smooth floor instead of a hard clamp.
-DEFAULT_MAX_CONCENTRATION: float = DEFAULT_PRIOR_MAX_CONCENTRATION
-DEFAULT_BACKGROUND_WEIGHT: float = DEFAULT_PRIOR_BACKGROUND_WEIGHT
 
 
 def _try_int(value: Any) -> PriorTypeId:
@@ -251,8 +244,8 @@ class DihedralPriorModule(nn.Module):
         bivariate_priors: dict[PriorTypeId, dict],
         fallback_type: PriorTypeId = "sp3_sp3",
         input_in_degrees: bool = True,
-        max_concentration: float | None = DEFAULT_MAX_CONCENTRATION,
-        background_weight: float = DEFAULT_BACKGROUND_WEIGHT,
+        max_concentration: float | None = DEFAULT_PRIOR_MAX_CONCENTRATION,
+        background_weight: float = DEFAULT_PRIOR_BACKGROUND_WEIGHT,
     ):
         """
         Args:
@@ -763,8 +756,8 @@ def create_prior_module(
     univariate_file: str | Path | None = None,
     bivariate_file: str | Path | None = None,
     fallback_type: PriorTypeId = "sp3_sp3",
-    max_concentration: float | None = DEFAULT_MAX_CONCENTRATION,
-    background_weight: float = DEFAULT_BACKGROUND_WEIGHT,
+    max_concentration: float | None = DEFAULT_PRIOR_MAX_CONCENTRATION,
+    background_weight: float = DEFAULT_PRIOR_BACKGROUND_WEIGHT,
 ) -> DihedralPriorModule:
     """
     Create a DihedralPriorModule for a molecule.

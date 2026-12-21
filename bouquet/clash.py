@@ -236,6 +236,8 @@ def _rotate_about_axis_batch(
 # Cap on elements in one block's (block, n_pairs, 3) difference array (~16 MB of
 # float64), bounding the clash screen's memory regardless of batch size.
 _SCREEN_BLOCK_ELEMENTS = 2_000_000
+# Pairs tested per pass of ClashDetector.feasible_mask before dropping failed candidates.
+_MASK_BLOCK_PAIRS = 256
 
 
 class ClashDetector:
@@ -279,6 +281,9 @@ class ClashDetector:
         radii = np.array([table.GetRvdw(int(zi)) for zi in z])
         self.vdw_sums = radii[i] + radii[j] if len(i) else np.empty(0)
         self._inv_vdw_sums_sq = 1.0 / (self.vdw_sums * self.vdw_sums) if len(i) else np.empty(0)
+        # Pair order for feasible_mask: shuffled (own fixed RNG, so no global stream is
+        # touched) so each block samples the whole molecule and clashes show up early.
+        self._mask_order = np.random.default_rng(0).permutation(len(i))
 
     @property
     def n_pairs(self) -> int:
@@ -309,6 +314,23 @@ class ClashDetector:
             d2 = (diff * diff).sum(axis=2)
             out[s : s + block] = (d2 * self._inv_vdw_sums_sq).min(axis=1)
         return np.sqrt(out)
+
+    def feasible_mask(self, positions: np.ndarray) -> np.ndarray:
+        """``min_ratio_batch(positions) >= threshold``, without finishing the pairs of a
+        candidate that already failed (at high d nearly all of them do)."""
+        alive = np.arange(len(positions))
+        for s in range(0, self.n_pairs, _MASK_BLOCK_PAIRS):
+            if not len(alive):
+                break
+            k = self._mask_order[s : s + _MASK_BLOCK_PAIRS]
+            p = positions[alive]
+            diff = p[:, self.i[k], :] - p[:, self.j[k], :]
+            d2 = (diff * diff).sum(axis=2)
+            ratios = np.sqrt((d2 * self._inv_vdw_sums_sq[k]).min(axis=1))
+            alive = alive[ratios >= self.threshold]
+        mask = np.zeros(len(positions), dtype=bool)
+        mask[alive] = True
+        return mask
 
     def is_feasible(self, positions: np.ndarray) -> bool:
         return self.min_ratio(positions) >= self.threshold
@@ -343,7 +365,8 @@ class TorsionFeasibility:
 
     def __call__(self, angles: np.ndarray) -> np.ndarray:
         """Feasibility mask for ``angles`` (degrees), shape (n_candidates, n_dihedrals)."""
-        mask = self.ratios(angles) >= self.detector.threshold
+        positions, degenerate = self.geometry.build_batch_flagged(angles)
+        mask = self.detector.feasible_mask(positions) & ~degenerate
         self.n_screened += len(mask)
         self.n_rejected += int((~mask).sum())
         return mask

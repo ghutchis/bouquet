@@ -26,6 +26,7 @@ __lazy_modules__ = [
 
 import logging
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -35,7 +36,7 @@ from ase.calculators.calculator import Calculator
 from botorch.models import SingleTaskGP
 from botorch.models.transforms.outcome import Standardize
 
-from bouquet.assess import is_failed_rel, relax_structure, reset_calculators
+from bouquet.assess import is_failed_rel
 from bouquet.config import (
     ENSEMBLE_BASIN_DEG,
     ENSEMBLE_BOUNDARY_HI_KCAL,
@@ -63,7 +64,7 @@ from bouquet.ensemble import (
     periodic_min_dist,
     resolve_ensemble_budget,
 )
-from bouquet.evaluation import evaluate_point
+from bouquet.evaluation import evaluate_point, relax_released
 from bouquet.geometry import boltzmann_weights, dedup_conformers
 from bouquet.surrogate import (
     cert_sobol_pool,
@@ -275,36 +276,28 @@ def tight_optimize_and_weight(
     candidate ``k``: a non-``None`` return is the rejection reason and drops it.
     ``add_entry`` (if given) records each surviving optimum in the run state.
 
-    Every dropped candidate resets the calculators, so a broken SCF solution from a
-    failed or different-species relaxation cannot carry over into the next one
-    (see :func:`bouquet.assess.reset_calculators`).
+    Every dropped candidate resets the calculators (see
+    :func:`bouquet.evaluation.relax_released`).
     """
+
+    def failed(energy: float) -> bool:
+        return is_failed_rel(energy - start_energy)  # relative cutoff, as in selection
+
     optimized: list[tuple[Atoms, float]] = []
     for k, atoms in enumerate(to_optimize):
-        a = atoms.copy()
-        a.set_constraint()  # remove any dihedral constraints
-        bonds_before = geometry_bond_set(a)  # connectivity before unconstrained opt
-        energy, a = relax_structure(a, calc, relax_calc, steps=None)
+        relaxed = relax_released(
+            atoms,
+            calc,
+            relax_calc,
+            f"Tight opt {k + 1}/{len(to_optimize)}",
+            ref_bonds=geometry_bond_set(atoms),  # connectivity before the opt
+            validate=None if validate is None else partial(validate, k),
+            failed=failed,
+        )
+        if relaxed is None:
+            continue
+        energy, a = relaxed
         rel = energy - start_energy
-        if is_failed_rel(rel):  # relative cutoff, as in candidate selection
-            reset_calculators(calc, relax_calc)
-            continue
-        # A tight, unconstrained opt that formed/broke a bond is a different species,
-        # not a conformer of the input candidate -- discard it (cf. the final-relax
-        # connectivity guard in solver.py).
-        if geometry_bond_set(a) != bonds_before:
-            logger.info(
-                f"Tight opt {k + 1}/{len(to_optimize)}: connectivity changed "
-                f"(formed/broke a bond); discarding."
-            )
-            reset_calculators(calc, relax_calc)
-            continue
-        if validate is not None:
-            reason = validate(k, a)
-            if reason is not None:
-                logger.info(f"Tight opt {k + 1}/{len(to_optimize)}: {reason}; discarding.")
-                reset_calculators(calc, relax_calc)
-                continue
         optimized.append((a, rel))
         if add_entry is not None:
             add_entry(dihedral_angles(a, dihedrals or []), a, energy)
@@ -404,10 +397,13 @@ def expand_ensemble_with_rotamers(
     if not ensemble or not moves:
         return ensemble
 
-    pool = [(a, e) for a, e, _w in ensemble]
+    def failed(energy: float) -> bool:
+        return is_failed_rel(energy - state.start_energy)
+
+    new_minima: list[tuple[Atoms, float]] = []
     parents = [a for a, _e, _w in ensemble[:max_members]]
     best_e = ensemble[0][1]
-    n_tried = n_rejected = n_valid = 0
+    n_tried = n_rejected = 0
 
     for _round in range(max_rounds):
         found_lower = None
@@ -418,22 +414,20 @@ def expand_ensemble_with_rotamers(
                 if trial is None:
                     continue
                 n_tried += 1
-                energy, rel_a = relax_structure(trial, calc, relax_calc, steps=None)
+                relaxed = relax_released(
+                    trial,
+                    calc,
+                    relax_calc,
+                    f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg",
+                    ref_bonds=ref_bonds,
+                    failed=failed,
+                )
+                if relaxed is None:
+                    n_rejected += 1
+                    continue
+                energy, rel_a = relaxed
                 rel = energy - state.start_energy
-                if is_failed_rel(rel):
-                    n_rejected += 1
-                    reset_calculators(calc, relax_calc)
-                    continue
-                if geometry_bond_set(rel_a) != ref_bonds:
-                    n_rejected += 1
-                    reset_calculators(calc, relax_calc)
-                    logger.info(
-                        f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg changed "
-                        f"connectivity; discarding."
-                    )
-                    continue
-                n_valid += 1
-                pool.append((rel_a, rel))
+                new_minima.append((rel_a, rel))
                 state.log_structure(rel_a, energy, dihedrals)
                 if rel < best_e - ROTAMER_POLISH_MIN_GAIN_KCAL * KCAL_TO_EV and (
                     found_lower is None or rel < found_lower[1]
@@ -448,11 +442,10 @@ def expand_ensemble_with_rotamers(
         best_e = found_lower[1]
         parents = [found_lower[0]]
 
-    n_before = len(ensemble)
-    expanded = _merge_new_minima([(a, e) for a, e, _w in ensemble], pool[len(ensemble) :])
+    expanded = _merge_new_minima([(a, e) for a, e, _w in ensemble], new_minima)
     logger.info(
         f"Ensemble rotamer polish: {n_tried} flip(s), {n_rejected} rejected, "
-        f"{n_valid} valid; ensemble {n_before} -> {len(expanded)} conformer(s)."
+        f"{len(new_minima)} valid; ensemble {len(ensemble)} -> {len(expanded)} conformer(s)."
     )
     return expanded
 

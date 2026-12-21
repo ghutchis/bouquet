@@ -1,7 +1,9 @@
-"""Evaluate one torsion vector during the search, with the species guard applied.
+"""Evaluate geometries with the guards that keep a bad one from doing damage.
 
-Shared by the BO loop, the initial guesses and the ensemble exploration
-(:func:`evaluate_point`), and by the collective moves (:func:`species_guard`).
+During the search: one torsion vector with the species guard applied, shared by the
+BO loop, the initial guesses and the ensemble exploration (:func:`evaluate_point`),
+and by the collective moves (:func:`species_guard`). After it: the unconstrained tight
+relaxation of a candidate structure (:func:`relax_released`).
 State is referenced only for typing, so this module imports nothing from the
 solver layer.
 """
@@ -11,6 +13,8 @@ from __future__ import annotations
 # See bouquet/__init__.py for the lazy-import rationale.
 __lazy_modules__ = ["numpy"]
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -18,10 +22,11 @@ from bouquet.assess import (
     evaluate_energy,
     evaluate_energy_with_gradient,
     is_failed,
+    relax_structure,
     reset_calculators,
 )
 from bouquet.config import RELAX_FAILURE_ENERGY_EV
-from bouquet.topology import bonds_broken, bonds_formed
+from bouquet.topology import bonds_broken, bonds_formed, geometry_bond_set
 
 if TYPE_CHECKING:
     import numpy as np
@@ -30,6 +35,8 @@ if TYPE_CHECKING:
 
     from bouquet.solver import OptimizationState
     from bouquet.topology import DihedralInfo
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -78,10 +85,10 @@ def species_guard(
     """
     rejected = False
     if state.required_bonds is not None and not is_failed(energy):
-        if state.check_bond_forms and bonds_formed(atoms, state.required_bonds):
+        if state.opts.species_guard and bonds_formed(atoms, state.required_bonds):
             state.guard_stats.bond_forms += 1
             rejected = True
-        elif state.check_bond_breaks and bonds_broken(atoms, state.required_bonds):
+        elif state.opts.retain_bonds and bonds_broken(atoms, state.required_bonds):
             state.guard_stats.bond_breaks += 1
             rejected = True
     if rejected or is_failed(energy):
@@ -118,3 +125,39 @@ def evaluate_point(
         energy = RELAX_FAILURE_ENERGY_EV
         gradient = None
     return energy, cur_atoms, gradient
+
+
+def relax_released(
+    start: Atoms,
+    calc: Calculator,
+    relax_calc: Calculator,
+    label: str,
+    *,
+    ref_bonds: set | None = None,
+    validate: Callable[[Atoms], str | None] | None = None,
+    failed: Callable[[float], bool] = is_failed,
+) -> tuple[float, Atoms] | None:
+    """Tight-relax a copy of ``start`` with its constraints released; return
+    ``(energy, atoms)``, or None if the result is rejected.
+
+    Rejected when the relaxation failed (``failed(energy)``), the connectivity differs
+    from ``ref_bonds`` (a formed or broken bond is a different species, not a
+    conformer), or ``validate(atoms)`` returns a reason. The last two are logged under
+    ``label``. Every rejection resets the calculators, so a broken SCF solution cannot
+    carry over into the next relaxation (see :func:`bouquet.assess.reset_calculators`);
+    an accepted one keeps the wavefunction restart.
+    """
+    trial = start.copy()
+    trial.set_constraint()
+    energy, relaxed = relax_structure(trial, calc, relax_calc, None)
+    if not failed(energy):
+        reason = None
+        if ref_bonds is not None and geometry_bond_set(relaxed) != ref_bonds:
+            reason = "connectivity changed (formed/broke a bond)"
+        elif validate is not None:
+            reason = validate(relaxed)
+        if reason is None:
+            return energy, relaxed
+        logger.info(f"{label}: {reason}; discarding.")
+    reset_calculators(calc, relax_calc)
+    return None

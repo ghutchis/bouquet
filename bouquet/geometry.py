@@ -104,6 +104,25 @@ def periodic_torsion_rms_deg(
     return float(rms) if rms.ndim == 0 else rms
 
 
+def distinct_torsions(
+    coords,
+    sep_deg: float,
+    periods_deg: np.ndarray,
+    *,
+    max_keep: int | None = None,
+    exclude=(),
+) -> list[int]:
+    """:func:`greedy_distinct` for torsion vectors: indices of the rows of ``coords`` (in
+    the given order) at least ``sep_deg`` apart in :func:`periodic_torsion_rms_deg`."""
+    return greedy_distinct(
+        coords,
+        sep_deg,
+        lambda a, b: periodic_torsion_rms_deg(a, b, periods_deg),
+        max_keep=max_keep,
+        exclude=exclude,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Harvest: structure comparison, deduplication, and populations
 # --------------------------------------------------------------------------- #
