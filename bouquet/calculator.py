@@ -48,6 +48,7 @@ class MethodSpec:
     charge_from_molecule: bool = False
     supports_open_shell: bool = True  # multiplicity > 1 reaches the calculation
     supports_solvent: bool = True  # --solvent reaches the calculation
+    solvents: frozenset[str] | None = None  # names accepted (any case); None = unchecked
     # Solvated forces are validated, so --solvent may be combined with relaxation on
     # this optimizer (psi4's DDX solvation is validated for single points only).
     supports_solvent_forces: bool = True
@@ -62,6 +63,12 @@ class MethodSpec:
 _ANI2X_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "S", "Cl"})
 _AIMNET2_ELEMENTS = frozenset(
     {"H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "As", "Se", "Br", "I"}
+)
+# xtb-python's solvent names (xtb.utils). It looks any other name up as None and runs in
+# the gas phase without a word, so names are checked here first.
+_XTB_SOLVENTS = frozenset(
+    "acetone acetonitrile benzene ch2cl2 chcl3 chloroform cs2 dmf dmso ether h2o methanol "
+    "n-hexane nhexane thf toluene water".split()
 )
 
 
@@ -216,6 +223,11 @@ def _capability_violations(
         reasons.append(f"does not support open-shell molecules (multiplicity={multiplicity})")
     if solvent is not None and not spec.supports_solvent:
         reasons.append("does not support implicit solvent models")
+    elif solvent is not None and spec.solvents is not None:
+        if solvent.lower() not in spec.solvents:
+            reasons.append(
+                f"has no solvent named {solvent!r} (known: {', '.join(sorted(spec.solvents))})"
+            )
     return reasons
 
 
@@ -570,6 +582,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="semiempirical",
             requires=("xtb.ase.calculator",),
             description="GFN2-xTB tight-binding method",
+            solvents=_XTB_SOLVENTS,
         ),
         "gfn0": MethodSpec(
             builder=_xtb("GFN0xTB"),
@@ -583,6 +596,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="forcefield",
             requires=("xtb.ase.calculator",),
             description="GFN-FF force field",
+            solvents=_XTB_SOLVENTS,
         ),
         # ---- DFT -------------------------------------------------------------
         "b3lyp": MethodSpec(
