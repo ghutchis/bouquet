@@ -332,6 +332,8 @@ def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple
         Tuple of (chosen Atoms, its energy in eV). When only one candidate is
         supplied its energy is ``nan`` (it is not evaluated).
     """
+    from bouquet.assess import reset_calculators
+
     if len(candidates) == 1:
         return candidates[0], float("nan")
 
@@ -342,6 +344,8 @@ def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple
             energy = calc.get_potential_energy(cand)
         except Exception as e:
             logger.warning(f"Energy evaluation failed for candidate {i}: {e}")
+            # The failed SCF must not seed the next candidate's, or the search's.
+            reset_calculators(calc)
             last_error = e
             continue
         logger.info(f"Initial candidate {i}: {energy:.6f} eV")

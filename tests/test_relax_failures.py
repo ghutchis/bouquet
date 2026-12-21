@@ -14,7 +14,11 @@ import pytest
 from ase import Atoms
 from ase.calculators.calculator import CalculationFailed, Calculator, all_changes
 
+from bouquet import solver
 from bouquet.assess import RELAX_FAILURE_ENERGY_EV, relax_structure
+from bouquet.config import RunOptions
+from bouquet.structure import get_initial_structure, select_initial_structure
+from bouquet.topology import detect_dihedrals, geometry_bond_set
 from tests.helpers import h2
 
 
@@ -191,3 +195,68 @@ def test_failure_predicates_reject_non_finite():
         assert is_failed(bad) and is_failed_rel(bad)
     assert is_failed(RELAX_FAILURE_ENERGY_EV) and not is_failed(-250.0)
     assert is_failed_rel(FAILURE_ENERGY_EV) and not is_failed_rel(0.5)
+
+
+def test_select_initial_structure_resets_after_a_failed_candidate():
+    calc = _PoisoningCalculator()
+    failed, good = h2(0.7), h2(0.8)
+
+    chosen, energy = select_initial_structure([failed, good], calc)
+
+    assert chosen is good
+    assert energy == calc.GOOD_ENERGY
+    assert calc.n_resets == 1
+
+
+@pytest.mark.parametrize("smiles", ["CCCC", "C"])  # a search, and the no-rotor shortcut
+def test_failed_start_energy_stops_the_run(smiles, tmp_path):
+    """Energies measured from the failure sentinel would make failed points look real."""
+    atoms, mol = get_initial_structure(smiles, seed=1)
+    calc = _FailingCalculator()
+
+    with pytest.raises(RuntimeError, match="energy of the starting structure"):
+        solver.run_optimization(
+            atoms,
+            detect_dihedrals(mol),
+            n_steps=2,
+            calc=calc,
+            relax_calc=calc,
+            init_steps=2,
+            out_dir=tmp_path,
+            relax=True,
+            seed=0,
+        )
+    assert not (tmp_path / "structures.csv").exists()
+
+
+def test_rejected_continuation_keeps_the_incumbent_geometry(monkeypatch):
+    """The start relaxation works in place; rejecting it must restore the geometry."""
+    atoms, mol = get_initial_structure("CCCC", seed=1)
+    before = atoms.get_positions()
+
+    def uphill(atoms, calc, relax_calc, steps):
+        atoms.positions[0] += 0.3
+        return 5.0, atoms
+
+    def evaluate(coords, start, *args, **kwargs):
+        return -2.0, start.copy()
+
+    monkeypatch.setattr(solver, "relax_structure", uphill)
+    monkeypatch.setattr(solver, "evaluate_energy", evaluate)
+    continuation = solver._StageContinuation(
+        e0=-1.0, calls=5, start_energy=-2.0, reference_bonds=geometry_bond_set(atoms)
+    )
+    calc = _PoisoningCalculator()
+    state = solver._setup_initial_state(
+        atoms,
+        detect_dihedrals(mol),
+        calc,
+        calc,
+        True,
+        None,
+        RunOptions(),
+        continuation=continuation,
+    )
+
+    np.testing.assert_array_equal(atoms.get_positions(), before)
+    np.testing.assert_array_equal(state.start_atoms.get_positions(), before)

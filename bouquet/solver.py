@@ -373,6 +373,19 @@ class _StageContinuation:
         )
 
 
+def _require_start_energy(energy: float) -> None:
+    """Stop the run if its start structure could not be evaluated.
+
+    Every energy of the run is relative to the start's. Measured from the failure
+    sentinel, failed points would sit at zero and pass for real ones.
+    """
+    if is_failed(energy):
+        raise RuntimeError(
+            "The energy of the starting structure could not be computed, so the search has "
+            "no reference. Check the geometry, --charge and --spin, or try another --seed."
+        )
+
+
 def _setup_initial_state(
     atoms: Atoms,
     dihedrals: list[DihedralInfo],
@@ -413,8 +426,10 @@ def _setup_initial_state(
     use_gradients = opts.use_gradients
     if relax:
         logger.info("Initial relaxation")
+        # Relaxation works in place, so relax a copy: ``atoms`` is what a rejected
+        # continuation falls back to.
         relaxed_energy, init_atoms = relax_structure(
-            atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS
+            atoms.copy(), calc, relax_calc, DEFAULT_RELAXATION_STEPS
         )
         if continuation is None:
             if out_dir is not None:
@@ -447,6 +462,8 @@ def _setup_initial_state(
     start_eval = start_energy
     if continuation is not None:
         start_energy = continuation.e0
+    else:
+        _require_start_energy(start_energy)
 
     # Set up logging if an output directory (or an explicit structure-log path,
     # used by the kernel benchmarks to collect every trial's trail) is provided.
@@ -1937,6 +1954,7 @@ def _run_zero_dihedral_optimization(
         best_atoms.calc = calc
         energy = single_point(best_atoms, calc)
     logger.info(f"Energy (no rotatable dihedrals): {energy}")
+    _require_start_energy(energy)
     start_energy = energy
     # Ring-pucker seeds are the ONLY conformational diversity a zero-rotor
     # molecule has: the BO loop turns rotors and there are none, so the seed
