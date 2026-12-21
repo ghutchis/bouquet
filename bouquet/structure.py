@@ -423,6 +423,14 @@ def _shortest_contact_hint(mol: Chem.Mol) -> str:
     )
 
 
+# A bond shorter than this fraction of the summed covalent radii is not a single bond. In
+# force-field geometries of 39 small molecules, the shortest bond of each one with a
+# multiple bond is at 0.79-0.91; single bonds are at 0.93 (P-OH), 0.94 (S-N) and above
+# 0.97. Si-O and B-O single bonds can be this short too, hence the element list.
+_MULTIPLE_BOND_RATIO = 0.92
+_MULTIPLE_BOND_ELEMENTS = frozenset({6, 7, 8, 15, 16})
+
+
 def _add_missing_hydrogens(mol: Chem.Mol, filepath: Path) -> Chem.Mol:
     """Add the hydrogens a structure file leaves out: all of them, or the C-H ones that
     docking output drops. Without them the search would run on a different species.
@@ -432,7 +440,9 @@ def _add_missing_hydrogens(mol: Chem.Mol, filepath: Path) -> Chem.Mol:
     valence can also be the unmarked double bond or charge of a complete molecule. So
     hydrogens are never added to a mol2 file, or to a PDB file that has some: it is
     refused if its C-H hydrogens are clearly gone, and used as it is, with a warning, if
-    only some carbon valence is open.
+    only some carbon valence is open. A PDB file without any is completed unless a bond
+    length shows that its double bonds are not marked (RDKit knows those of the standard
+    residues, so peptides are fine).
     """
     has_hydrogens = any(atom.GetAtomicNum() == 1 for atom in mol.GetAtoms())
     ext = filepath.suffix.lower()
@@ -444,10 +454,41 @@ def _add_missing_hydrogens(mol: Chem.Mol, filepath: Path) -> Chem.Mol:
     n_missing = sum(atom.GetTotalNumHs() for atom in mol.GetAtoms())
     if n_missing == 0:
         return mol
+    if ext == ".pdb" and _has_unmarked_multiple_bond(mol):
+        raise ValueError(
+            f"{filepath} has no hydrogens and does not mark its double bonds, so the missing "
+            "hydrogens cannot be counted. Add all hydrogens, or use an SDF/MOL file."
+        )
     # A file with no hydrogens leaves them out by convention; one with some may be damaged.
     level = logging.WARNING if has_hydrogens else logging.INFO
     logger.log(level, f"Adding {n_missing} hydrogen(s) missing from {filepath}")
     return Chem.AddHs(mol, addCoords=True)
+
+
+def _has_unmarked_multiple_bond(mol: Chem.Mol) -> bool:
+    """Whether a bond marked single is as short as a double or aromatic one.
+
+    Only bonds with an open valence count, and only between atoms without a marked
+    multiple bond, which would shorten their single bonds too (amides, acids).
+    """
+    from ase.data import covalent_radii
+
+    pos = mol.GetConformer().GetPositions()
+
+    def saturated(atom: Chem.Atom) -> bool:
+        return all(bond.GetBondType() == Chem.BondType.SINGLE for bond in atom.GetBonds())
+
+    for bond in mol.GetBonds():
+        a, b = bond.GetBeginAtom(), bond.GetEndAtom()
+        za, zb = a.GetAtomicNum(), b.GetAtomicNum()
+        if not {za, zb} <= _MULTIPLE_BOND_ELEMENTS or not (saturated(a) and saturated(b)):
+            continue
+        if a.GetTotalNumHs() + b.GetTotalNumHs() == 0:
+            continue
+        length = np.linalg.norm(pos[a.GetIdx()] - pos[b.GetIdx()])
+        if length < _MULTIPLE_BOND_RATIO * (covalent_radii[za] + covalent_radii[zb]):
+            return True
+    return False
 
 
 def _check_carbon_valences(mol: Chem.Mol, filepath: Path) -> None:

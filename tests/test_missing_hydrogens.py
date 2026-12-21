@@ -109,3 +109,36 @@ def test_mol2_without_any_hydrogens_is_refused(tmp_path):
     _write_mol2(_strip(_molecule(ACETANILIDE), {6, 7}), path)
     with pytest.raises(ValueError, match="lack the hydrogens on its carbons"):
         get_initial_structure_from_file(str(path))
+
+
+@pytest.mark.parametrize("smiles", [ACETANILIDE, "CC(=O)O", "CC=CC", "CC#N", "CS(=O)(=O)N"])
+def test_pdb_without_hydrogens_or_double_bonds_is_refused(tmp_path, smiles):
+    """Filling every open valence would search the saturated molecule instead."""
+    path = tmp_path / "x.pdb"
+    _write_pdb_without_bond_orders(_strip(_molecule(smiles), {6, 7, 8}), path)
+    with pytest.raises(ValueError, match="does not mark its double bonds"):
+        get_initial_structure_from_file(str(path))
+
+
+@pytest.mark.parametrize("smiles", [ACETANILIDE, "CC(=O)O", "COP(=O)(O)O"])
+def test_pdb_with_marked_double_bonds_gets_its_hydrogens(tmp_path, smiles):
+    full = _molecule(smiles)
+    path = tmp_path / "x.pdb"
+    Chem.MolToPDBFile(_strip(full, {6, 7, 8}), str(path))
+    atoms, _ = get_initial_structure_from_file(str(path))
+    assert len(atoms) == full.GetNumAtoms()
+
+
+@pytest.mark.parametrize("mol", ["CCCO", "C1CC1", "OCC(O)CSSC", "peptide"])
+def test_pdb_without_bond_orders_is_completed_when_none_are_missing(tmp_path, mol):
+    """Saturated molecules, and residues whose bond orders RDKit knows."""
+    if mol == "peptide":
+        full = Chem.AddHs(Chem.MolFromSequence("AFHW"))
+        assert AllChem.EmbedMolecule(full, randomSeed=1) == 0
+        Chem.Kekulize(full, clearAromaticFlags=True)
+    else:
+        full = _molecule(mol)
+    path = tmp_path / "x.pdb"
+    _write_pdb_without_bond_orders(_strip(full, {6, 7, 8, 16}), path)
+    atoms, _ = get_initial_structure_from_file(str(path))
+    assert len(atoms) == full.GetNumAtoms()
