@@ -53,6 +53,7 @@ def test_single_best_result(tmp_path):
     assert res["final_energy_eV"] == pytest.approx(res["start_energy_eV"] + res["e_e0_final_eV"])
     assert set(res["moves"]) == {"lowmode", "category", "graph_crossover"}
     assert res["wall_s"] >= 0
+    assert res["relax_errors"] == 0 and "errors" not in res["tight_relax"]
 
 
 def test_ensemble_result_reports_milestones(tmp_path):

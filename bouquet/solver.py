@@ -426,10 +426,8 @@ def _setup_initial_state(
     use_gradients = opts.use_gradients
     if relax:
         logger.info("Initial relaxation")
-        # Relaxation works in place, so relax a copy: ``atoms`` is what a rejected
-        # continuation falls back to.
         relaxed_energy, init_atoms = relax_structure(
-            atoms.copy(), calc, relax_calc, DEFAULT_RELAXATION_STEPS
+            atoms, calc, relax_calc, DEFAULT_RELAXATION_STEPS
         )
         if continuation is None:
             if out_dir is not None:
@@ -1244,7 +1242,7 @@ def _perform_final_relaxation(
         best_coords, observed_atoms, dihedrals, calc, relax_calc, steps=None
     )
     # Guard the constrained tight relaxation against calculator failures,
-    # connectivity changes, or energy regressions (e.g. FixInternals + BFGS
+    # connectivity changes, or energy regressions (e.g. the optimizer
     # stepping onto a higher-energy surface while still returning a finite energy
     # below RELAX_FAILURE_ENERGY_EV). Reverting BEFORE releasing constraints lets
     # the unconstrained relaxation start from the clean best observed geometry.
@@ -1282,11 +1280,7 @@ def _perform_final_relaxation(
     # Relaxation without dihedral constraints
     best_atoms = constrained_atoms.copy()
     best_atoms.set_constraint()
-    # Relax the released geometry directly. Going through evaluate_energy would
-    # reapply FixInternals (relax=True re-pins the dihedrals via
-    # set_dihedral/FixInternals), leaving final.xyz still constrained and making
-    # the --retain-bonds release check test a pinned geometry rather than a real
-    # released one.
+    # Relax directly: evaluate_energy would pin the dihedrals again.
     best_energy, best_atoms = relax_structure(best_atoms, calc, relax_calc, None)
 
     released_problem = _release_rejection_reason(

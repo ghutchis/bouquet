@@ -16,6 +16,7 @@ from ase.io import read
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdDetermineBonds, rdMolTransforms
 
+from bouquet.assess import reset_calculators
 from bouquet.config import (
     DEFAULT_ETKDG_CLUSTER_DEG,
     DEFAULT_ETKDG_FALLBACK_CLUSTER_DEG,
@@ -332,8 +333,6 @@ def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple
         Tuple of (chosen Atoms, its energy in eV). When only one candidate is
         supplied its energy is ``nan`` (it is not evaluated).
     """
-    from bouquet.assess import reset_calculators
-
     if len(candidates) == 1:
         return candidates[0], float("nan")
 
@@ -364,14 +363,14 @@ def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple
     return best_atoms, best_energy
 
 
-# RDKit reader per extension, and whether to retry sanitizing after a failed
-# sanitized read (MOL/SDF only; MOL2/PDB keep the unsanitized molecule).
 # Formats whose bond table is read from the file. For .xyz the bonds are perceived
 # from the coordinates (rdDetermineBonds), and RDKit's PDB reader adds proximity
 # bonds even when CONECT records are present, so in those formats an atomic overlap
 # is baked into the bond table rather than detectable against it.
 FILE_BOND_TABLE_FORMATS = frozenset({".mol", ".sdf", ".mdl", ".mol2"})
 
+# RDKit reader per extension, and whether to retry sanitizing after a failed
+# sanitized read (MOL/SDF only; MOL2/PDB keep the unsanitized molecule).
 _MOL_READERS = {
     ".mol": (Chem.MolFromMolFile, True),
     ".sdf": (Chem.MolFromMolFile, True),
@@ -428,15 +427,16 @@ def _add_missing_hydrogens(mol: Chem.Mol, filepath: Path) -> Chem.Mol:
     """Add the hydrogens a structure file leaves out: all of them, or the C-H ones that
     docking output drops. Without them the search would run on a different species.
 
-    MOL and SDF files give the bond orders and charges that fix how many belong. The
-    other formats do not, and there an open valence can also be the unmarked double bond
-    or charge of a complete molecule. So hydrogens are never added to a mol2 file, or to
-    a PDB file that has some: it is refused if its C-H hydrogens are clearly gone, and
-    used as it is, with a warning, if only some carbon valence is open.
+    MOL and SDF files give the bond orders and charges that fix how many belong (for XYZ
+    they were perceived from the geometry). PDB and mol2 files do not, and there an open
+    valence can also be the unmarked double bond or charge of a complete molecule. So
+    hydrogens are never added to a mol2 file, or to a PDB file that has some: it is
+    refused if its C-H hydrogens are clearly gone, and used as it is, with a warning, if
+    only some carbon valence is open.
     """
-    hydrogens = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum() == 1]
+    has_hydrogens = any(atom.GetAtomicNum() == 1 for atom in mol.GetAtoms())
     ext = filepath.suffix.lower()
-    if ext == ".mol2" or (ext == ".pdb" and hydrogens):
+    if ext == ".mol2" or (ext == ".pdb" and has_hydrogens):
         _check_carbon_valences(mol, filepath)
         return mol
 
@@ -445,7 +445,7 @@ def _add_missing_hydrogens(mol: Chem.Mol, filepath: Path) -> Chem.Mol:
     if n_missing == 0:
         return mol
     # A file with no hydrogens leaves them out by convention; one with some may be damaged.
-    level = logging.WARNING if hydrogens else logging.INFO
+    level = logging.WARNING if has_hydrogens else logging.INFO
     logger.log(level, f"Adding {n_missing} hydrogen(s) missing from {filepath}")
     return Chem.AddHs(mol, addCoords=True)
 

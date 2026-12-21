@@ -204,7 +204,8 @@ def relax_structure(
         `TIGHT_MAX_STEPS`, used for the final geometry: TRIC, or L-BFGS when
         :func:`tight_relaxation` selects it.
 
-    Constraints on dihedral angles should be applied to `atoms` before calling.
+    Constraints on dihedral angles should be applied to `atoms` before calling. `atoms`
+    itself is left as it was; the relaxed structure is a copy.
 
     Parameters:
         atoms (Atoms): The atomic configuration to relax.
@@ -216,11 +217,10 @@ def relax_structure(
         tuple: A pair `(energy, atoms)` where `energy` is the potential energy of the (possibly relaxed) structure and `atoms` is the resulting Atoms object. If the energy evaluation fails, `energy` will be `1000.0`.
     """
 
+    atoms = atoms.copy()
     atoms.calc = relax_calc
-    tight_log = None
-    if steps is None:
-        tight_log = current_tight_log() or TightRelaxLog()
-        t0 = time.perf_counter()
+    log = current_tight_log() or TightRelaxLog()  # outside a run: a throwaway
+    t0 = time.perf_counter()
 
     try:
         if steps is not None:
@@ -229,7 +229,7 @@ def relax_structure(
             dyn = FIRE2(atoms, logfile=os.devnull, use_abc=True)
             dyn.run(fmax=DEFAULT_FMAX, steps=steps)
         else:
-            _run_tight(atoms, tight_log)
+            _run_tight(atoms, log)
     except Exception:
         logger.debug("Relaxation step raised; evaluating the partial geometry.", exc_info=True)
         # The optimizer step failed -- either a non-convergent line search
@@ -249,11 +249,10 @@ def relax_structure(
         # can tell it from a real minimum. Resetting means that evaluation is a
         # clean SCF on the partially relaxed geometry.
         reset_calculators(relax_calc, energy_calc)
-        if (run_log := current_tight_log()) is not None:
-            run_log.errors += 1
-    if tight_log is not None:
-        tight_log.count += 1
-        tight_log.seconds += time.perf_counter() - t0
+        log.errors += 1
+    if steps is None:
+        log.count += 1
+        log.seconds += time.perf_counter() - t0
 
     return single_point(atoms, energy_calc), atoms
 

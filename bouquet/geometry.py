@@ -104,6 +104,17 @@ def periodic_torsion_rms_deg(
     return float(rms) if rms.ndim == 0 else rms
 
 
+def wrap_to_pi(x: np.ndarray, period_rad: np.ndarray | float = 2.0 * np.pi) -> np.ndarray:
+    """Wrap radians to [-period/2, period/2) (default [-π, π))."""
+    half = 0.5 * period_rad
+    return (x + half) % period_rad - half
+
+
+def row_dot(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Row-wise dot product of two (K, 3) arrays."""
+    return np.einsum("ij,ij->i", a, b)
+
+
 def dihedrals_and_jacobian(
     positions: np.ndarray, chains: np.ndarray, want_jacobian: bool = True
 ) -> tuple[np.ndarray, np.ndarray | None]:
@@ -113,10 +124,6 @@ def dihedrals_and_jacobian(
     radians (K,), in ASE's ``Atoms.get_dihedral`` sign convention, and the Jacobian
     (K, 3N) in radians per unit of ``positions`` (None unless ``want_jacobian``).
     """
-
-    def dot(a, b):
-        return np.einsum("ij,ij->i", a, b)
-
     b1 = positions[chains[:, 1]] - positions[chains[:, 0]]
     b2 = positions[chains[:, 2]] - positions[chains[:, 1]]
     b3 = positions[chains[:, 3]] - positions[chains[:, 2]]
@@ -125,17 +132,17 @@ def dihedrals_and_jacobian(
     b2_len = np.maximum(np.linalg.norm(b2, axis=1, keepdims=True), 1e-12)
     m1 = np.cross(n1, b2 / b2_len)
     # Negated to match ASE's sign convention.
-    values = -np.arctan2(dot(m1, n2), dot(n1, n2))
+    values = -np.arctan2(row_dot(m1, n2), row_dot(n1, n2))
     if not want_jacobian:
         return values, None
 
-    n1_sq = np.maximum(dot(n1, n1), 1e-20)[:, None]
-    n2_sq = np.maximum(dot(n2, n2), 1e-20)[:, None]
+    n1_sq = np.maximum(row_dot(n1, n1), 1e-20)[:, None]
+    n2_sq = np.maximum(row_dot(n2, n2), 1e-20)[:, None]
     b2_sq = b2_len * b2_len
     gi = -(b2_len / n1_sq) * n1
     gl = (b2_len / n2_sq) * n2
-    c1 = dot(b1, b2)[:, None] / b2_sq
-    c3 = dot(b3, b2)[:, None] / b2_sq
+    c1 = row_dot(b1, b2)[:, None] / b2_sq
+    c3 = row_dot(b3, b2)[:, None] / b2_sq
     gk = c1 * gi - (1.0 + c3) * gl
     gj = -(1.0 + c1) * gi + c3 * gl
 

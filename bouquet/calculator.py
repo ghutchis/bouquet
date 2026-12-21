@@ -221,10 +221,10 @@ def _capability_violations(
         )
     if multiplicity != 1 and not spec.supports_open_shell:
         reasons.append(f"does not support open-shell molecules (multiplicity={multiplicity})")
-    if solvent is not None and not spec.supports_solvent:
-        reasons.append("does not support implicit solvent models")
-    elif solvent is not None and spec.solvents is not None:
-        if solvent.lower() not in spec.solvents:
+    if solvent is not None:
+        if not spec.supports_solvent:
+            reasons.append("does not support implicit solvent models")
+        elif spec.solvents is not None and solvent.lower() not in spec.solvents:
             reasons.append(
                 f"has no solvent named {solvent!r} (known: {', '.join(sorted(spec.solvents))})"
             )

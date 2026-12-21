@@ -564,7 +564,7 @@ class RunOptions:
 
     # Optimizer for every tight relaxation (--tight-optimizer): "tric" (bouquet.tric,
     # internal coordinates; takes FixInternals pins as native constraints) or "lbfgs"
-    # (ASE L-BFGS, FixInternals pins). Declared last so the fields before it keep
+    # (ASE L-BFGS, FixDihedrals pins). Declared last so the fields before it keep
     # their positional slots.
     tight_optimizer: str = DEFAULT_TIGHT_OPTIMIZER
     # Gradient-GP acquisition optimizer (--acq-engine; see ACQ_ENGINES). Appended

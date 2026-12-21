@@ -16,24 +16,15 @@ from ase.calculators.calculator import CalculationFailed, Calculator, all_change
 
 from bouquet import solver
 from bouquet.assess import RELAX_FAILURE_ENERGY_EV, relax_structure
-from bouquet.config import RunOptions
+from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.structure import get_initial_structure, select_initial_structure
-from bouquet.topology import detect_dihedrals, geometry_bond_set
-from tests.helpers import h2
-
-
-class _FailingCalculator(Calculator):
-    """Raises CalculationFailed on any evaluation, mimicking xtb SCF failure."""
-
-    implemented_properties = ["energy", "forces"]
-
-    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
-        raise CalculationFailed("Self consistent charge iterator did not converge")
+from bouquet.topology import detect_dihedrals
+from tests.helpers import FailingCalculator, h2
 
 
 def test_relax_structure_swallows_calculator_failure():
     atoms = h2(0.7)
-    calc = _FailingCalculator()
+    calc = FailingCalculator()
 
     # A positive step limit selects the FIRE2 search relaxation, whose first
     # get_forces() raises. The failure must be caught and reported, not raised.
@@ -45,7 +36,7 @@ def test_relax_structure_swallows_calculator_failure():
 
 def test_relax_structure_tight_path_swallows_failure():
     atoms = h2(0.7)
-    calc = _FailingCalculator()
+    calc = FailingCalculator()
 
     # steps=None selects the tight LBFGS final relaxation; same guarantee.
     energy, _ = relax_structure(atoms, calc, calc, steps=None)
@@ -212,7 +203,7 @@ def test_select_initial_structure_resets_after_a_failed_candidate():
 def test_failed_start_energy_stops_the_run(smiles, tmp_path):
     """Energies measured from the failure sentinel would make failed points look real."""
     atoms, mol = get_initial_structure(smiles, seed=1)
-    calc = _FailingCalculator()
+    calc = FailingCalculator()
 
     with pytest.raises(RuntimeError, match="energy of the starting structure"):
         solver.run_optimization(
@@ -229,34 +220,14 @@ def test_failed_start_energy_stops_the_run(smiles, tmp_path):
     assert not (tmp_path / "structures.csv").exists()
 
 
-def test_rejected_continuation_keeps_the_incumbent_geometry(monkeypatch):
-    """The start relaxation works in place; rejecting it must restore the geometry."""
+def test_relax_structure_leaves_its_input_alone():
+    """Callers fall back to the structure they passed in: --core-first to its Stage 1
+    incumbent, a no-rotor ensemble to its seeds."""
     atoms, mol = get_initial_structure("CCCC", seed=1)
+    atoms.rattle(0.05, seed=3)  # off the MMFF minimum, so there is something to relax
     before = atoms.get_positions()
-
-    def uphill(atoms, calc, relax_calc, steps):
-        atoms.positions[0] += 0.3
-        return 5.0, atoms
-
-    def evaluate(coords, start, *args, **kwargs):
-        return -2.0, start.copy()
-
-    monkeypatch.setattr(solver, "relax_structure", uphill)
-    monkeypatch.setattr(solver, "evaluate_energy", evaluate)
-    continuation = solver._StageContinuation(
-        e0=-1.0, calls=5, start_energy=-2.0, reference_bonds=geometry_bond_set(atoms)
-    )
-    calc = _PoisoningCalculator()
-    state = solver._setup_initial_state(
-        atoms,
-        detect_dihedrals(mol),
-        calc,
-        calc,
-        True,
-        None,
-        RunOptions(),
-        continuation=continuation,
-    )
-
-    np.testing.assert_array_equal(atoms.get_positions(), before)
-    np.testing.assert_array_equal(state.start_atoms.get_positions(), before)
+    calc = RDKitMMFFCalculator(mol)
+    for steps in (10, None):
+        _, relaxed = relax_structure(atoms, calc, calc, steps)
+        assert not np.allclose(relaxed.positions, before)
+        np.testing.assert_array_equal(atoms.positions, before)

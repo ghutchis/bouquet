@@ -280,9 +280,6 @@ def tight_optimize_and_weight(
     :func:`bouquet.evaluation.relax_released`).
     """
 
-    def failed(energy: float) -> bool:
-        return is_failed_rel(energy - start_energy)  # relative cutoff, as in selection
-
     optimized: list[tuple[Atoms, float]] = []
     for k, atoms in enumerate(to_optimize):
         relaxed = relax_released(
@@ -292,7 +289,7 @@ def tight_optimize_and_weight(
             f"Tight opt {k + 1}/{len(to_optimize)}",
             ref_bonds=geometry_bond_set(atoms),  # connectivity before the opt
             validate=None if validate is None else partial(validate, k),
-            failed=failed,
+            failed=lambda e: is_failed_rel(e - start_energy),  # relative, as in selection
         )
         if relaxed is None:
             continue
@@ -397,9 +394,6 @@ def expand_ensemble_with_rotamers(
     if not ensemble or not moves:
         return ensemble
 
-    def failed(energy: float) -> bool:
-        return is_failed_rel(energy - state.start_energy)
-
     new_minima: list[tuple[Atoms, float]] = []
     parents = [a for a, _e, _w in ensemble[:max_members]]
     best_e = ensemble[0][1]
@@ -420,7 +414,7 @@ def expand_ensemble_with_rotamers(
                     relax_calc,
                     f"Ensemble rotamer polish: rotor {k} {offset:+.0f} deg",
                     ref_bonds=ref_bonds,
-                    failed=failed,
+                    failed=lambda e: is_failed_rel(e - state.start_energy),
                 )
                 if relaxed is None:
                     n_rejected += 1

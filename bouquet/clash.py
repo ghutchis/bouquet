@@ -233,9 +233,6 @@ def _rotate_about_axis_batch(
     return p * c + np.cross(ax, p) * s + ax * dot * (1.0 - c) + origin[:, None, :]
 
 
-# Cap on elements in one block's (block, n_pairs, 3) difference array (~16 MB of
-# float64), bounding the clash screen's memory regardless of batch size.
-_SCREEN_BLOCK_ELEMENTS = 2_000_000
 # Pairs tested per pass of ClashDetector.feasible_mask before dropping failed candidates.
 _MASK_BLOCK_PAIRS = 256
 
@@ -302,18 +299,8 @@ class ClashDetector:
         """Batched :meth:`min_ratio`; ``positions`` is (B, n_atoms, 3) -> (B,)."""
         if self.n_pairs == 0:
             return np.full(len(positions), np.inf)
-        # Process candidates in blocks so the (block, n_pairs, 3) temporaries stay
-        # bounded instead of scaling with the whole batch (acquisition pools are
-        # hundreds of candidates x thousands of pairs). Per-candidate minima are
-        # independent, so the result is identical to the unblocked reduction.
-        out = np.empty(len(positions))
-        block = max(1, _SCREEN_BLOCK_ELEMENTS // (3 * self.n_pairs))
-        for s in range(0, len(positions), block):
-            p = positions[s : s + block]
-            diff = p[:, self.i, :] - p[:, self.j, :]
-            d2 = (diff * diff).sum(axis=2)
-            out[s : s + block] = (d2 * self._inv_vdw_sums_sq).min(axis=1)
-        return np.sqrt(out)
+        diff = positions[:, self.i, :] - positions[:, self.j, :]
+        return np.sqrt(((diff * diff).sum(axis=2) * self._inv_vdw_sums_sq).min(axis=1))
 
     def feasible_mask(self, positions: np.ndarray) -> np.ndarray:
         """``min_ratio_batch(positions) >= threshold``, without finishing the pairs of a
@@ -351,20 +338,12 @@ class TorsionFeasibility:
         self.n_screened = 0
         self.n_rejected = 0
 
-    def ratios(self, angles: np.ndarray) -> np.ndarray:
-        """Worst-contact ratio per candidate, shape (n_candidates,).
-
-        Candidates whose dihedrals are undefined get a ratio of 0, so they are
-        rejected by any threshold. Screening must never raise: one degenerate
-        candidate in a pool of hundreds should cost that candidate, not the step.
-        """
-        angles = np.atleast_2d(np.asarray(angles, dtype=float))
-        positions, degenerate = self.geometry.build_batch_flagged(angles)
-        ratios = self.detector.min_ratio_batch(positions)
-        return np.where(degenerate, 0.0, ratios)
-
     def __call__(self, angles: np.ndarray) -> np.ndarray:
-        """Feasibility mask for ``angles`` (degrees), shape (n_candidates, n_dihedrals)."""
+        """Feasibility mask for ``angles`` (degrees), shape (n_candidates, n_dihedrals).
+
+        Candidates whose dihedrals are undefined are rejected. Screening must never
+        raise: one degenerate candidate should cost that candidate, not the step.
+        """
         positions, degenerate = self.geometry.build_batch_flagged(angles)
         mask = self.detector.feasible_mask(positions) & ~degenerate
         self.n_screened += len(mask)

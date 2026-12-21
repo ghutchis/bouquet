@@ -4,7 +4,8 @@ extraction). Uses a synthetic quadratic valley whose soft direction is known."""
 import numpy as np
 import pytest
 
-from bouquet.subspace import LowEnergySubspace, _wrap_to_pi
+from bouquet.geometry import wrap_to_pi
+from bouquet.subspace import LowEnergySubspace
 
 
 def _valley(seed=0, d=10, m=300, ksoft=1.0, kstiff=100.0):
@@ -60,7 +61,7 @@ def test_unlift_roundtrip_exact():
     ss.update(coords, E, g)
     mean, V = ss.pca_basis(2)
     z = np.array([0.7, -0.4])
-    tan = _wrap_to_pi(np.deg2rad(ss.unlift(z, mean, V)) - ss._incumbent)
+    tan = wrap_to_pi(np.deg2rad(ss.unlift(z, mean, V)) - ss._incumbent)
     assert np.allclose(tan, mean + V @ z, atol=1e-10)
 
 

@@ -161,7 +161,8 @@ class TestFeasibilityCallable:
         assert feas.n_screened == 64
         assert feas.n_rejected == int((~mask).sum())
         # Every accepted candidate really is above the threshold.
-        assert (feas.ratios(batch)[mask] >= feas.detector.threshold).all()
+        positions = feas.geometry.build_batch(batch[mask])
+        assert (feas.detector.min_ratio_batch(positions) >= feas.detector.threshold).all()
 
     def test_start_point_is_accepted(self, flexible):
         atoms, mol, dihedrals = flexible
@@ -537,15 +538,3 @@ class TestConformerAlignment:
         start = atoms.copy()
         out = align_conformers_to_mol([atoms], mol, start)
         assert out[0] is atoms
-
-
-def test_blocked_screen_matches_unblocked(flexible, monkeypatch):
-    """Blocking the contact reduction must not change any per-candidate ratio."""
-    import bouquet.clash as clash_mod
-
-    atoms, mol, dihedrals = flexible
-    feas = build_feasibility(atoms, mol, dihedrals)
-    angles = np.random.default_rng(2).uniform(0, 360, size=(37, len(dihedrals)))
-    full = feas.ratios(angles)
-    monkeypatch.setattr(clash_mod, "_SCREEN_BLOCK_ELEMENTS", 3 * feas.detector.n_pairs * 4)
-    np.testing.assert_array_equal(feas.ratios(angles), full)

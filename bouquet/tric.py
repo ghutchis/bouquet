@@ -30,7 +30,7 @@ from scipy.optimize import brentq
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from bouquet.geometry import dihedrals_and_jacobian
+from bouquet.geometry import dihedrals_and_jacobian, row_dot, wrap_to_pi
 
 BOHR = units.Bohr  # Angstrom per Bohr
 HARTREE = units.Hartree  # eV per Hartree
@@ -42,16 +42,6 @@ ENERGY_TOL = 1e-6
 # _enforce_constraints' Newton loop converges to 1e-10, so only a failed projection
 # misses it (1e-8 rad = 6e-7 deg, well inside the 1e-4 deg pin checks).
 PIN_TOL = 1e-8
-
-
-def _wrap_angle(diff: np.ndarray) -> np.ndarray:
-    """Wrap angle differences (radians) into [-pi, pi)."""
-    return (diff + np.pi) % (2.0 * np.pi) - np.pi
-
-
-def _dot(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Row-wise dot product of two (K, 3) arrays."""
-    return np.einsum("ij,ij->i", a, b)
 
 
 # --------------------------------------------------------------------------- #
@@ -403,7 +393,7 @@ class InternalCoords:
         dq = q_new - q_old
         if self.nd:
             s = slice(self.off_d, self.off_d + self.nd)
-            dq[s] = _wrap_angle(dq[s])
+            dq[s] = wrap_to_pi(dq[s])
         return dq
 
     def calc_q(self, pos_bohr: np.ndarray) -> np.ndarray:
@@ -440,7 +430,7 @@ class InternalCoords:
         if self.na:
             i, j, k = self.angles.T
             u_hat, v_hat, ru, rv = _bend_arms(pos_bohr, self.angles)
-            c = np.clip(_dot(u_hat, v_hat), -1.0, 1.0)
+            c = np.clip(row_dot(u_hat, v_hat), -1.0, 1.0)
             cross_norm = np.linalg.norm(np.cross(u_hat, v_hat), axis=1)
             q[self.off_a : self.off_l] = np.arctan2(cross_norm, c)
             if want_B:
@@ -460,10 +450,10 @@ class InternalCoords:
             s_uv = u_hat + v_hat
             for blk, e_ax in enumerate((self.lin_e1, self.lin_e2)):
                 r0 = self.off_l + blk * self.nl
-                q[r0 : r0 + self.nl] = _dot(e_ax, s_uv)
+                q[r0 : r0 + self.nl] = row_dot(e_ax, s_uv)
                 if want_B:
-                    gi = (e_ax - _dot(e_ax, u_hat)[:, None] * u_hat) / ru
-                    gk = (e_ax - _dot(e_ax, v_hat)[:, None] * v_hat) / rv
+                    gi = (e_ax - row_dot(e_ax, u_hat)[:, None] * u_hat) / ru
+                    gk = (e_ax - row_dot(e_ax, v_hat)[:, None] * v_hat) / rv
                     rows = np.arange(r0, r0 + self.nl)
                     B[rows, i] = gi
                     B[rows, k] = gk
@@ -782,7 +772,7 @@ class TRICOptimizer:
         x = pos_bohr.copy()
         for it in range(max_iter + 1):
             vals, Bc = ic.calc_constrained_q_and_B(x)
-            res = _wrap_angle(ic.constrained_targets - vals)
+            res = wrap_to_pi(ic.constrained_targets - vals)
             worst = float(np.max(np.abs(res)))
             if worst < tol_rad or it == max_iter:
                 break

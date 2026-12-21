@@ -1,7 +1,5 @@
 """Joint-Newton dihedral pins (bouquet.constraints.FixDihedrals)."""
 
-import json
-
 import numpy as np
 import pytest
 from ase.constraints import FixInternals
@@ -12,6 +10,7 @@ from bouquet.constraints import FixDihedrals
 from bouquet.geometry import dihedrals_and_jacobian
 from bouquet.structure import get_initial_structure
 from bouquet.topology import detect_dihedrals, dihedral_angles
+from tests.helpers import FailingCalculator, pin_drift
 
 # 30 rotors: ASE's pin-by-pin sweep does not converge on this one.
 PENTAPEPTIDE = (
@@ -32,11 +31,6 @@ def pentapeptide():
     return _setup(PENTAPEPTIDE)
 
 
-def _drift(atoms, dihedrals, targets):
-    diff = dihedral_angles(atoms, dihedrals) - np.asarray(targets)
-    return np.abs((diff + 180.0) % 360.0 - 180.0).max()
-
-
 def test_pins_hold_where_the_sequential_solve_fails(pentapeptide):
     atoms, _mol, dihedrals, pins = pentapeptide
     kicked = atoms.positions + np.random.default_rng(0).normal(0.0, 0.1, atoms.positions.shape)
@@ -49,7 +43,7 @@ def test_pins_hold_where_the_sequential_solve_fails(pentapeptide):
     pinned = atoms.copy()
     pinned.set_constraint(FixDihedrals(pins))
     pinned.set_positions(kicked)
-    assert _drift(pinned, dihedrals, [a for a, _ in pins]) < 1e-6
+    assert pin_drift(pinned, dihedrals, [a for a, _ in pins]) < 1e-6
     # The correction only restores the torsions: it stays comparable to the kick.
     assert np.abs(pinned.positions - kicked).max() < 1.0
 
@@ -78,7 +72,7 @@ def test_quick_relaxation_agrees_with_ase_when_ase_converges(monkeypatch):
     calc = RDKitMMFFCalculator(mol)
     angles = np.array([a for a, _ in pins]) + 20.0
     energy, relaxed = evaluate_energy(angles, atoms, dihedrals, calc, calc)
-    assert _drift(relaxed, dihedrals, angles) < 1e-6
+    assert pin_drift(relaxed, dihedrals, angles) < 1e-6
     assert not relaxed.constraints
     monkeypatch.setattr(
         "bouquet.assess.FixDihedrals", lambda pins: FixInternals(dihedrals_deg=pins)
@@ -96,29 +90,13 @@ def test_quick_relaxation_runs_at_high_dimension(pentapeptide):
         energy, relaxed = evaluate_energy(angles, atoms, dihedrals, calc, calc)
     assert log.errors == 0
     assert energy < unrelaxed - 0.1
-    assert _drift(relaxed, dihedrals, angles) < 1e-6
+    assert pin_drift(relaxed, dihedrals, angles) < 1e-6
 
 
 def test_a_relaxation_that_raises_is_counted(pentapeptide):
     atoms, mol, *_ = pentapeptide
     calc = RDKitMMFFCalculator(mol)
 
-    class Broken:
-        def get_forces(self, atoms):
-            raise RuntimeError("SCF did not converge")
-
     with tight_relaxation() as log:
-        relax_structure(atoms.copy(), calc, Broken(), steps=5)
+        relax_structure(atoms.copy(), calc, FailingCalculator(), steps=5)
     assert log.errors == 1 and log.count == 0
-
-
-def test_run_result_reports_relax_errors(tmp_path):
-    from bouquet.config import RunOptions
-    from bouquet.solver import run_optimization
-
-    atoms, mol, dihedrals, _pins = _setup("CCCO")
-    calc = RDKitMMFFCalculator(mol)
-    opts = RunOptions(acq_num_restarts=4, acq_raw_samples=4)
-    run_optimization(atoms, dihedrals, 1, calc, calc, 2, tmp_path, seed=1, mol=mol, opts=opts)
-    result = json.loads((tmp_path / "result.json").read_text())
-    assert result["relax_errors"] == 0 and "errors" not in result["tight_relax"]

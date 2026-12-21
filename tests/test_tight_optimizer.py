@@ -20,6 +20,7 @@ from bouquet.solver import run_optimization
 from bouquet.structure import get_initial_structure
 from bouquet.topology import detect_dihedrals, dihedral_angles
 from bouquet.tric import TRICOptimizer
+from tests.helpers import pin_drift
 
 _PENTANOL = "CCCCCO"
 
@@ -111,8 +112,7 @@ def test_tight_optimizers_hold_fixinternals_pins(pentanol, optimizer):
     with tight_relaxation(optimizer) as log:
         _, relaxed = relax_structure(atoms, calc, calc, steps=None)
     assert log.fallbacks == 0
-    drift = np.abs((dihedral_angles(relaxed, dihedrals) - targets + 180.0) % 360.0 - 180.0)
-    assert drift.max() < 1e-4
+    assert pin_drift(relaxed, dihedrals, targets) < 1e-4
 
 
 @pytest.mark.parametrize("optimizer", ["tric", "lbfgs"])
