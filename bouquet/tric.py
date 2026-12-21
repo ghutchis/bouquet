@@ -30,6 +30,8 @@ from scipy.optimize import brentq
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+from bouquet.geometry import dihedrals_and_jacobian
+
 BOHR = units.Bohr  # Angstrom per Bohr
 HARTREE = units.Hartree  # eV per Hartree
 EV_ANG_TO_HA_BOHR = BOHR / HARTREE
@@ -189,45 +191,6 @@ def _quat_exp_map_and_deriv(
     MC = np.einsum("rk,ijk->rij", M, C)  # (3, 3, 3)
     jac = np.einsum("rij,aj->rai", MC, yc).reshape(3, 3 * n)
     return scale * v, scale * jac
-
-
-def _dihedrals_q_and_B(
-    pos_bohr: np.ndarray,
-    chains: np.ndarray,
-    natoms: int,
-    want_B: bool = True,
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Exact Blondel-Karplus values (K,) and B-matrix (K, 3N) for dihedral chains."""
-    b1 = pos_bohr[chains[:, 1]] - pos_bohr[chains[:, 0]]
-    b2 = pos_bohr[chains[:, 2]] - pos_bohr[chains[:, 1]]
-    b3 = pos_bohr[chains[:, 3]] - pos_bohr[chains[:, 2]]
-    n1 = np.cross(b1, b2)
-    n2 = np.cross(b2, b3)
-    b2_len = np.maximum(np.linalg.norm(b2, axis=1, keepdims=True), 1e-12)
-    m1 = np.cross(n1, b2 / b2_len)
-    # Negate to match ASE's Atoms.get_dihedral / FixInternals sign convention.
-    vals = -np.arctan2(_dot(m1, n2), _dot(n1, n2))
-    if not want_B:
-        return vals, None
-
-    k = len(chains)
-    n1_sq = np.maximum(_dot(n1, n1), 1e-20)[:, None]
-    n2_sq = np.maximum(_dot(n2, n2), 1e-20)[:, None]
-    b2_sq = b2_len * b2_len
-    gi = -(b2_len / n1_sq) * n1
-    gl = (b2_len / n2_sq) * n2
-    c1 = _dot(b1, b2)[:, None] / b2_sq
-    c3 = _dot(b3, b2)[:, None] / b2_sq
-    gk = c1 * gi - (1.0 + c3) * gl
-    gj = -(1.0 + c1) * gi + c3 * gl
-
-    B = np.zeros((k, natoms, 3), dtype=np.float64)
-    rows = np.arange(k)
-    B[rows, chains[:, 0]] += gi
-    B[rows, chains[:, 1]] += gj
-    B[rows, chains[:, 2]] += gk
-    B[rows, chains[:, 3]] += gl
-    return vals, B.reshape(k, 3 * natoms)
 
 
 def _bend_arms(pos_bohr: np.ndarray, triples: np.ndarray):
@@ -454,7 +417,7 @@ class InternalCoords:
     def calc_constrained_q_and_B(self, pos_bohr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Values and Jacobian (K, 3N) of only the pinned dihedrals."""
         chains = self.dihedrals[self.constrained_local_idx]
-        return _dihedrals_q_and_B(pos_bohr, chains, self.natoms)
+        return dihedrals_and_jacobian(pos_bohr, chains)
 
     def _evaluate(self, pos_bohr: np.ndarray, want_B: bool):
         """Vectorized primitive coordinates q and, if ``want_B``, Wilson B (M, 3N)."""
@@ -508,7 +471,7 @@ class InternalCoords:
 
         # Dihedrals
         if self.nd:
-            vals, Bd = _dihedrals_q_and_B(pos_bohr, self.dihedrals, self.natoms, want_B)
+            vals, Bd = dihedrals_and_jacobian(pos_bohr, self.dihedrals, want_B)
             q[self.off_d : self.off_tr] = vals
             if want_B:
                 B[self.off_d : self.off_tr] = Bd.reshape(self.nd, self.natoms, 3)

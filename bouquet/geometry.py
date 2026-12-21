@@ -104,6 +104,49 @@ def periodic_torsion_rms_deg(
     return float(rms) if rms.ndim == 0 else rms
 
 
+def dihedrals_and_jacobian(
+    positions: np.ndarray, chains: np.ndarray, want_jacobian: bool = True
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Exact (Blondel-Karplus) dihedral values and their Cartesian derivatives.
+
+    ``chains`` is (K, 4) atom indices into ``positions`` (N, 3). Returns the values in
+    radians (K,), in ASE's ``Atoms.get_dihedral`` sign convention, and the Jacobian
+    (K, 3N) in radians per unit of ``positions`` (None unless ``want_jacobian``).
+    """
+
+    def dot(a, b):
+        return np.einsum("ij,ij->i", a, b)
+
+    b1 = positions[chains[:, 1]] - positions[chains[:, 0]]
+    b2 = positions[chains[:, 2]] - positions[chains[:, 1]]
+    b3 = positions[chains[:, 3]] - positions[chains[:, 2]]
+    n1 = np.cross(b1, b2)
+    n2 = np.cross(b2, b3)
+    b2_len = np.maximum(np.linalg.norm(b2, axis=1, keepdims=True), 1e-12)
+    m1 = np.cross(n1, b2 / b2_len)
+    # Negated to match ASE's sign convention.
+    values = -np.arctan2(dot(m1, n2), dot(n1, n2))
+    if not want_jacobian:
+        return values, None
+
+    n1_sq = np.maximum(dot(n1, n1), 1e-20)[:, None]
+    n2_sq = np.maximum(dot(n2, n2), 1e-20)[:, None]
+    b2_sq = b2_len * b2_len
+    gi = -(b2_len / n1_sq) * n1
+    gl = (b2_len / n2_sq) * n2
+    c1 = dot(b1, b2)[:, None] / b2_sq
+    c3 = dot(b3, b2)[:, None] / b2_sq
+    gk = c1 * gi - (1.0 + c3) * gl
+    gj = -(1.0 + c1) * gi + c3 * gl
+
+    k = len(chains)
+    jac = np.zeros((k, len(positions), 3), dtype=np.float64)
+    rows = np.arange(k)
+    for col, grad in enumerate((gi, gj, gk, gl)):
+        jac[rows, chains[:, col]] += grad
+    return values, jac.reshape(k, -1)
+
+
 def distinct_torsions(
     coords,
     sep_deg: float,

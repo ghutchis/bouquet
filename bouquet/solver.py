@@ -1098,6 +1098,13 @@ def _write_run_result(
         # Tight relaxations (final, polish, grafts, ensemble) are otherwise folded
         # into wall_s; reported separately to benchmark the tight optimizer.
         result["tight_relax"] = asdict(tight)
+        # Quick relaxations included, so reported on its own.
+        result["relax_errors"] = result["tight_relax"].pop("errors")
+        if tight.errors:
+            logger.warning(
+                f"{tight.errors} relaxation(s) raised and were scored on a partly "
+                f"relaxed geometry (tracebacks at DEBUG level)."
+            )
         logger.info(
             f"Tight relaxations ({tight.optimizer}): {tight.count} in {tight.seconds:.2f} s"
             + (f", {tight.fallbacks} fell back to L-BFGS" if tight.fallbacks else "")

@@ -10,6 +10,7 @@ from ase.optimize import LBFGS
 
 from bouquet import tric
 from bouquet.calc_rdkit import RDKitMMFFCalculator
+from bouquet.geometry import dihedrals_and_jacobian
 from bouquet.structure import get_initial_structure
 
 
@@ -72,7 +73,7 @@ def test_B_matrix_matches_finite_differences(case):
 def test_dihedral_sign_matches_ase():
     atoms, _ = _structure("CCCCCO")
     ic = tric.InternalCoords(atoms.positions / tric.BOHR, atoms.numbers)
-    vals, _ = tric._dihedrals_q_and_B(atoms.positions / tric.BOHR, ic.dihedrals, len(atoms), False)
+    vals, _ = dihedrals_and_jacobian(atoms.positions / tric.BOHR, ic.dihedrals, False)
     ase_vals = [atoms.get_dihedral(*d) for d in ic.dihedrals]
     diff = (np.degrees(vals) - ase_vals + 180.0) % 360.0 - 180.0
     assert np.abs(diff).max() < 1e-8

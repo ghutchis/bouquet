@@ -13,9 +13,9 @@ __lazy_modules__ = [
     "numpy",
     "ase",
     "ase.calculators.calculator",
-    "ase.constraints",
     "ase.optimize",
     "bouquet.clash",
+    "bouquet.constraints",
     "bouquet.gradients",
 ]
 
@@ -30,7 +30,6 @@ from dataclasses import dataclass
 import numpy as np
 from ase import Atoms
 from ase.calculators.calculator import Calculator
-from ase.constraints import FixInternals
 from ase.optimize import FIRE2, LBFGS
 
 from bouquet.clash import DegenerateDihedralError, TorsionGeometry
@@ -43,6 +42,7 @@ from bouquet.config import (
     TIGHT_FMAX,
     TIGHT_MAX_STEPS,
 )
+from bouquet.constraints import FixDihedrals
 from bouquet.gradients import compute_torsion_gradient
 from bouquet.topology import DihedralInfo
 
@@ -57,12 +57,15 @@ class TightRelaxLog:
     ``RunOptions.tight_optimizer``), so every tight-relaxation caller follows it
     without being passed the option. ``fallbacks`` counts TRIC failures handed to
     L-BFGS: fallback attempts, whether or not L-BFGS then converged within its cap.
+    ``errors`` counts every relaxation (quick ones too) that raised: its energy is that
+    of a partly relaxed, possibly untouched, geometry.
     """
 
     optimizer: str = DEFAULT_TIGHT_OPTIMIZER
     count: int = 0
     seconds: float = 0.0
     fallbacks: int = 0
+    errors: int = 0
 
 
 _TIGHT_LOG: ContextVar[TightRelaxLog | None] = ContextVar("tight_relax_log", default=None)
@@ -139,7 +142,7 @@ def evaluate_energy(
         steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight relaxation (`TIGHT_FMAX`, capped at `TIGHT_MAX_STEPS`; TRIC unless :func:`tight_relaxation` selects L-BFGS).
 
     Returns:
-        Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying the dihedrals and optional relaxation; the relaxation's FixInternals constraint is removed before returning. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
+        Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying the dihedrals and optional relaxation; the relaxation's dihedral pins are removed before returning. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
     """
     # Make a copy of the input
     atoms = atoms.copy()
@@ -177,8 +180,7 @@ def evaluate_energy(
         return energy, atoms
 
     # set the dihedral constraints and relax
-    atoms.set_constraint()
-    atoms.set_constraint(FixInternals(dihedrals_deg=dihedral_constraints))
+    atoms.set_constraint(FixDihedrals(dihedral_constraints))
 
     # Relax non-dihedral degrees of freedom (quick when `steps` is a limit,
     # tight when `steps` is None), then release the pins: callers store and reuse
@@ -247,6 +249,8 @@ def relax_structure(
         # can tell it from a real minimum. Resetting means that evaluation is a
         # clean SCF on the partially relaxed geometry.
         reset_calculators(relax_calc, energy_calc)
+        if (run_log := current_tight_log()) is not None:
+            run_log.errors += 1
     if tight_log is not None:
         tight_log.count += 1
         tight_log.seconds += time.perf_counter() - t0
