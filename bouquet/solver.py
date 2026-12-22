@@ -2177,6 +2177,65 @@ def _log_guard_summary(state: OptimizationState) -> None:
         logger.info(line)
 
 
+def _finish_single_best(
+    state: OptimizationState,
+    dihedrals: list[DihedralInfo],
+    calc: Calculator,
+    relax_calc: Calculator,
+    *,
+    mol: Chem.Mol | None,
+    ring_grafts: list[Atoms],
+) -> tuple[Atoms, float]:
+    """Single-best finish: final relaxation, re-rank of distinct minima, optional
+    alternate-ring grafts, rotamer polish. Returns ``(best_atoms, best_e_e0)``.
+
+    The polish is a greedy descent from one structure, so the lower start does not
+    always give the lower end. When the re-rank replaces the incumbent, both are
+    polished and the lower result is kept: the answer is then never worse than it
+    would have been without the re-rank.
+    """
+    incumbent, e_incumbent = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
+    winner, e_winner = _rerank_distinct_minima(
+        incumbent, e_incumbent, state, dihedrals, calc, relax_calc
+    )
+    reranked = winner is not incumbent
+    fallback = "incumbent"
+    # A graft's own minimum does not depend on what it is compared with, so grafts are
+    # relaxed once, against the incumbent, and then compared with the winner too.
+    if ring_grafts:
+        grafted, e_incumbent = evaluate_ring_grafts(
+            ring_grafts, incumbent, e_incumbent, state, mol, dihedrals, calc, relax_calc
+        )
+        if grafted is not incumbent:
+            incumbent, fallback = grafted, "graft"
+
+    starts = [(fallback, incumbent, e_incumbent)]
+    # A graft at or below the winner supersedes both, leaving one structure to polish.
+    if reranked and e_winner < e_incumbent:
+        starts.insert(0, ("winner", winner, e_winner))
+
+    ends = []
+    for label, atoms, e_e0 in starts:
+        if state.opts.rotamer_polish:
+            atoms, e_e0 = _rotamer_polish(atoms, e_e0, state, dihedrals, calc, relax_calc)
+        ends.append((label, atoms, e_e0))
+    kept, best_atoms, best_e_e0 = min(ends, key=lambda end: end[2])  # ties: the winner
+
+    if reranked:
+        polished = {label: float(e_e0) for label, _, e_e0 in ends}
+        state.rerank["polished_e_e0_eV"] = polished
+        state.rerank["kept"] = kept
+        # Last energy record of the finish: log parsers take the last one as the
+        # final energy, and the structure polished last is not always the one kept.
+        summary = ", ".join(f"{k} {e / KCAL_TO_EV:.2f}" for k, e in polished.items())
+        logger.info(
+            f"Final re-rank: finished from {len(ends)} structure(s) ({summary} kcal/mol "
+            f"vs start); kept the {kept}. "
+            f"E: {state.start_energy + best_e_e0}. E-E0: {best_e_e0}"
+        )
+    return best_atoms, best_e_e0
+
+
 def _finish_search(
     state: OptimizationState,
     dihedrals: list[DihedralInfo],
@@ -2235,19 +2294,8 @@ def _finish_search(
         else:
             best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
     else:
-        # Final relaxation, re-rank of distinct minima, optional post-BO
-        # alternate-ring grafts, rotamer polish.
         ensemble = None
-        best_atoms, best_e_e0 = _perform_final_relaxation(state, dihedrals, calc, relax_calc)
-        best_atoms, best_e_e0 = _rerank_distinct_minima(
-            best_atoms, best_e_e0, state, dihedrals, calc, relax_calc
+        best_atoms, best_e_e0 = _finish_single_best(
+            state, dihedrals, calc, relax_calc, mol=mol, ring_grafts=ring_grafts
         )
-        if ring_grafts:
-            best_atoms, best_e_e0 = evaluate_ring_grafts(
-                ring_grafts, best_atoms, best_e_e0, state, mol, dihedrals, calc, relax_calc
-            )
-        if opts.rotamer_polish:
-            best_atoms, best_e_e0 = _rotamer_polish(
-                best_atoms, best_e_e0, state, dihedrals, calc, relax_calc
-            )
     return best_atoms, best_e_e0, ensemble
