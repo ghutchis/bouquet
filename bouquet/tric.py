@@ -30,6 +30,8 @@ from scipy.optimize import brentq
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+from bouquet.geometry import dihedrals_and_jacobian, row_dot, wrap_to_pi
+
 BOHR = units.Bohr  # Angstrom per Bohr
 HARTREE = units.Hartree  # eV per Hartree
 EV_ANG_TO_HA_BOHR = BOHR / HARTREE
@@ -40,16 +42,6 @@ ENERGY_TOL = 1e-6
 # _enforce_constraints' Newton loop converges to 1e-10, so only a failed projection
 # misses it (1e-8 rad = 6e-7 deg, well inside the 1e-4 deg pin checks).
 PIN_TOL = 1e-8
-
-
-def _wrap_angle(diff: np.ndarray) -> np.ndarray:
-    """Wrap angle differences (radians) into [-pi, pi)."""
-    return (diff + np.pi) % (2.0 * np.pi) - np.pi
-
-
-def _dot(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Row-wise dot product of two (K, 3) arrays."""
-    return np.einsum("ij,ij->i", a, b)
 
 
 # --------------------------------------------------------------------------- #
@@ -189,45 +181,6 @@ def _quat_exp_map_and_deriv(
     MC = np.einsum("rk,ijk->rij", M, C)  # (3, 3, 3)
     jac = np.einsum("rij,aj->rai", MC, yc).reshape(3, 3 * n)
     return scale * v, scale * jac
-
-
-def _dihedrals_q_and_B(
-    pos_bohr: np.ndarray,
-    chains: np.ndarray,
-    natoms: int,
-    want_B: bool = True,
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Exact Blondel-Karplus values (K,) and B-matrix (K, 3N) for dihedral chains."""
-    b1 = pos_bohr[chains[:, 1]] - pos_bohr[chains[:, 0]]
-    b2 = pos_bohr[chains[:, 2]] - pos_bohr[chains[:, 1]]
-    b3 = pos_bohr[chains[:, 3]] - pos_bohr[chains[:, 2]]
-    n1 = np.cross(b1, b2)
-    n2 = np.cross(b2, b3)
-    b2_len = np.maximum(np.linalg.norm(b2, axis=1, keepdims=True), 1e-12)
-    m1 = np.cross(n1, b2 / b2_len)
-    # Negate to match ASE's Atoms.get_dihedral / FixInternals sign convention.
-    vals = -np.arctan2(_dot(m1, n2), _dot(n1, n2))
-    if not want_B:
-        return vals, None
-
-    k = len(chains)
-    n1_sq = np.maximum(_dot(n1, n1), 1e-20)[:, None]
-    n2_sq = np.maximum(_dot(n2, n2), 1e-20)[:, None]
-    b2_sq = b2_len * b2_len
-    gi = -(b2_len / n1_sq) * n1
-    gl = (b2_len / n2_sq) * n2
-    c1 = _dot(b1, b2)[:, None] / b2_sq
-    c3 = _dot(b3, b2)[:, None] / b2_sq
-    gk = c1 * gi - (1.0 + c3) * gl
-    gj = -(1.0 + c1) * gi + c3 * gl
-
-    B = np.zeros((k, natoms, 3), dtype=np.float64)
-    rows = np.arange(k)
-    B[rows, chains[:, 0]] += gi
-    B[rows, chains[:, 1]] += gj
-    B[rows, chains[:, 2]] += gk
-    B[rows, chains[:, 3]] += gl
-    return vals, B.reshape(k, 3 * natoms)
 
 
 def _bend_arms(pos_bohr: np.ndarray, triples: np.ndarray):
@@ -440,7 +393,7 @@ class InternalCoords:
         dq = q_new - q_old
         if self.nd:
             s = slice(self.off_d, self.off_d + self.nd)
-            dq[s] = _wrap_angle(dq[s])
+            dq[s] = wrap_to_pi(dq[s])
         return dq
 
     def calc_q(self, pos_bohr: np.ndarray) -> np.ndarray:
@@ -454,7 +407,7 @@ class InternalCoords:
     def calc_constrained_q_and_B(self, pos_bohr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Values and Jacobian (K, 3N) of only the pinned dihedrals."""
         chains = self.dihedrals[self.constrained_local_idx]
-        return _dihedrals_q_and_B(pos_bohr, chains, self.natoms)
+        return dihedrals_and_jacobian(pos_bohr, chains)
 
     def _evaluate(self, pos_bohr: np.ndarray, want_B: bool):
         """Vectorized primitive coordinates q and, if ``want_B``, Wilson B (M, 3N)."""
@@ -477,7 +430,7 @@ class InternalCoords:
         if self.na:
             i, j, k = self.angles.T
             u_hat, v_hat, ru, rv = _bend_arms(pos_bohr, self.angles)
-            c = np.clip(_dot(u_hat, v_hat), -1.0, 1.0)
+            c = np.clip(row_dot(u_hat, v_hat), -1.0, 1.0)
             cross_norm = np.linalg.norm(np.cross(u_hat, v_hat), axis=1)
             q[self.off_a : self.off_l] = np.arctan2(cross_norm, c)
             if want_B:
@@ -497,10 +450,10 @@ class InternalCoords:
             s_uv = u_hat + v_hat
             for blk, e_ax in enumerate((self.lin_e1, self.lin_e2)):
                 r0 = self.off_l + blk * self.nl
-                q[r0 : r0 + self.nl] = _dot(e_ax, s_uv)
+                q[r0 : r0 + self.nl] = row_dot(e_ax, s_uv)
                 if want_B:
-                    gi = (e_ax - _dot(e_ax, u_hat)[:, None] * u_hat) / ru
-                    gk = (e_ax - _dot(e_ax, v_hat)[:, None] * v_hat) / rv
+                    gi = (e_ax - row_dot(e_ax, u_hat)[:, None] * u_hat) / ru
+                    gk = (e_ax - row_dot(e_ax, v_hat)[:, None] * v_hat) / rv
                     rows = np.arange(r0, r0 + self.nl)
                     B[rows, i] = gi
                     B[rows, k] = gk
@@ -508,7 +461,7 @@ class InternalCoords:
 
         # Dihedrals
         if self.nd:
-            vals, Bd = _dihedrals_q_and_B(pos_bohr, self.dihedrals, self.natoms, want_B)
+            vals, Bd = dihedrals_and_jacobian(pos_bohr, self.dihedrals, want_B)
             q[self.off_d : self.off_tr] = vals
             if want_B:
                 B[self.off_d : self.off_tr] = Bd.reshape(self.nd, self.natoms, 3)
@@ -819,7 +772,7 @@ class TRICOptimizer:
         x = pos_bohr.copy()
         for it in range(max_iter + 1):
             vals, Bc = ic.calc_constrained_q_and_B(x)
-            res = _wrap_angle(ic.constrained_targets - vals)
+            res = wrap_to_pi(ic.constrained_targets - vals)
             worst = float(np.max(np.abs(res)))
             if worst < tol_rad or it == max_iter:
                 break

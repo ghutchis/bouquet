@@ -50,13 +50,8 @@ import numpy as np
 
 from bouquet.config import FAILURE_ENERGY_EV
 from bouquet.config import KCAL_TO_EV as _KCAL_TO_EV
+from bouquet.geometry import wrap_to_pi
 from bouquet.topology import has_symmetric_rotor
-
-
-def _wrap_to_pi(x: np.ndarray, period_rad: np.ndarray | float = 2.0 * np.pi) -> np.ndarray:
-    """Wrap radians to [-period/2, period/2) (default [-π, π))."""
-    half = 0.5 * period_rad
-    return (x + half) % period_rad - half
 
 
 @dataclass
@@ -149,7 +144,7 @@ class LowEnergySubspace:
         self._grad = grads[keep] if grads is not None else None
         # Incumbent = lowest-energy elite point; tangent = wrapped Δθ about it.
         self._incumbent = self._theta[np.argmin(self._energy)].copy()
-        self._tangent = _wrap_to_pi(self._theta - self._incumbent, self._period_rad)
+        self._tangent = wrap_to_pi(self._theta - self._incumbent, self._period_rad)
         return self
 
     def _select_elite(self, theta: np.ndarray, energy: np.ndarray) -> np.ndarray:
@@ -167,7 +162,7 @@ class LowEnergySubspace:
         for i in order:
             ti = theta[i]
             if m > 0:
-                d = _wrap_to_pi(kept_theta[:m] - ti, self._period_rad)  # (m, d)
+                d = wrap_to_pi(kept_theta[:m] - ti, self._period_rad)  # (m, d)
                 rms = np.sqrt((d**2).mean(axis=1))
                 if rms.min() < thresh:
                     continue

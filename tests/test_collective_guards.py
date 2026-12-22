@@ -26,8 +26,7 @@ class _State:
     def __init__(self, **kw):
         self.clash_feasibility = None
         self.required_bonds = None
-        self.check_bond_forms = True
-        self.check_bond_breaks = False
+        self.opts = RunOptions()
         self.guard_stats = GuardStats()
         self.__dict__.update(kw)
 
@@ -76,9 +75,9 @@ class TestClashPreScreen:
             threshold = 0.5
             seen = None
 
-            def min_ratio_batch(self, positions):
+            def feasible_mask(self, positions):
                 self.seen = np.array(positions)
-                return np.ones(len(positions))
+                return np.ones(len(positions), dtype=bool)
 
         det = _Detector()
         state = _State(clash_feasibility=TorsionFeasibility(TorsionGeometry(atoms, dihedrals), det))
@@ -135,7 +134,7 @@ class TestSpeciesGuardOnCollectiveResult:
             _collective_result(_State(required_bonds=reference), broken, -5.0, dihedrals)
             is not None
         )
-        state = _State(required_bonds=reference, check_bond_breaks=True)
+        state = _State(required_bonds=reference, opts=RunOptions(retain_bonds=True))
         assert _collective_result(state, broken, -5.0, dihedrals) is None
         assert state.guard_stats.bond_breaks == 1
 

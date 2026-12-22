@@ -16,6 +16,7 @@ from ase.io import read
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdDetermineBonds, rdMolTransforms
 
+from bouquet.assess import reset_calculators
 from bouquet.config import (
     DEFAULT_ETKDG_CLUSTER_DEG,
     DEFAULT_ETKDG_FALLBACK_CLUSTER_DEG,
@@ -23,11 +24,7 @@ from bouquet.config import (
     DEFAULT_RING_EMBED_POOL,
     etkdg_seed_pool_size,
 )
-from bouquet.geometry import (
-    greedy_distinct,
-    kabsch_rmsd,
-    periodic_torsion_rms_deg,
-)
+from bouquet.geometry import distinct_torsions, greedy_distinct, kabsch_rmsd
 from bouquet.topology import (
     DihedralInfo,
     count_flexible_ring_atoms,
@@ -151,11 +148,11 @@ def num_initial_embeddings(mol: Chem.Mol, cap: int) -> int:
     return max(1, min(cap, 1 + count_flexible_ring_atoms(mol)))
 
 
-def _etkdg_params(seed: int, num_threads: int, random_coords: bool = False):
+def _etkdg_params(seed: int, random_coords: bool = False):
     """ETKDGv3 parameters; the random-coordinate variant is the embedding fallback."""
     params = AllChem.ETKDGv3()
     params.randomSeed = int(seed)
-    params.numThreads = num_threads
+    params.numThreads = 1  # deterministic, Slurm-safe
     if random_coords:
         params.useRandomCoords = True
     else:
@@ -168,27 +165,24 @@ def _embed_mmff_pool(
     mol: Chem.Mol,
     num_confs: int,
     seed: int,
-    num_threads: int = 1,
 ) -> tuple[list[int], list[float]]:
     """Embed ``num_confs`` ETKDGv3 conformers into ``mol`` in-place, optimize
     with MMFF94 (UFF fallback), and stamp each conformer's ``ff_energy`` prop."""
     mol.RemoveAllConformers()
-    conf_ids = list(
-        AllChem.EmbedMultipleConfs(mol, numConfs=num_confs, params=_etkdg_params(seed, num_threads))
-    )
+    conf_ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=num_confs, params=_etkdg_params(seed)))
     if not conf_ids:
         logger.warning("ETKDG embedding failed, trying with random coordinates")
         conf_ids = list(
             AllChem.EmbedMultipleConfs(
                 mol,
                 numConfs=num_confs,
-                params=_etkdg_params(seed, num_threads, random_coords=True),
+                params=_etkdg_params(seed, random_coords=True),
             )
         )
     if not conf_ids:
         return [], []
 
-    results = ff_optimize_confs(mol, max_iters=200, num_threads=num_threads)
+    results = ff_optimize_confs(mol, max_iters=200)
     energies = [float(e) for _, e in results]
     for cid, energy in zip(conf_ids, energies):
         mol.GetConformer(cid).SetDoubleProp("ff_energy", energy)
@@ -225,8 +219,6 @@ def get_initial_candidates(
     max_confs: int = 32,
     *,
     pool_size: int | None = None,
-    dedup_rmsd: float = DEFAULT_RING_DEDUP_RMSD,
-    num_threads: int = 1,
 ) -> tuple[list[Atoms], Chem.Mol]:
     """Generate ETKDG conformers as initial-structure candidates.
 
@@ -251,9 +243,6 @@ def get_initial_candidates(
             before RMSD-deduplicating down to ``<= n_score`` candidates.
             ``None`` (default) embeds exactly ``num_initial_embeddings``
             conformers without deduplication (historical behavior).
-        dedup_rmsd: Heavy-atom Kabsch RMSD threshold (Angstrom) used when
-            deduplicating a larger ``pool_size`` down to ``n_score`` candidates.
-        num_threads: RDKit thread count (1 = deterministic, Slurm-safe).
 
     Returns:
         Tuple of (list of ASE Atoms candidates to score) and the RDKit Mol
@@ -267,16 +256,14 @@ def get_initial_candidates(
     n_score = num_initial_embeddings(mol, max_confs)
     n_embed = max(n_score, int(pool_size)) if pool_size is not None else n_score
 
-    conf_ids, energies = _embed_mmff_pool(mol, n_embed, seed=seed, num_threads=num_threads)
+    conf_ids, energies = _embed_mmff_pool(mol, n_embed, seed=seed)
     if not conf_ids:
         raise ValueError(f"Could not generate 3D coordinates for: {smiles}")
 
     # Only a pool larger than n_score needs trimming (without pool_size,
     # n_embed == n_score and every embedded conformer is a candidate).
     if len(conf_ids) > n_score:
-        selected_ids = _dedup_mmff_conformers(
-            mol, conf_ids, energies, max_keep=n_score, rmsd_thr=dedup_rmsd
-        )
+        selected_ids = _dedup_mmff_conformers(mol, conf_ids, energies, max_keep=n_score)
         logger.info(
             f"Initial conformer pool: embedded {len(conf_ids)} ETKDG+MMFF conformers, "
             f"selected {len(selected_ids)} distinct low-MMFF candidate(s) for scoring."
@@ -356,6 +343,8 @@ def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple
             energy = calc.get_potential_energy(cand)
         except Exception as e:
             logger.warning(f"Energy evaluation failed for candidate {i}: {e}")
+            # The failed SCF must not seed the next candidate's, or the search's.
+            reset_calculators(calc)
             last_error = e
             continue
         logger.info(f"Initial candidate {i}: {energy:.6f} eV")
@@ -374,14 +363,14 @@ def select_initial_structure(candidates: list[Atoms], calc: Calculator) -> tuple
     return best_atoms, best_energy
 
 
-# RDKit reader per extension, and whether to retry sanitizing after a failed
-# sanitized read (MOL/SDF only; MOL2/PDB keep the unsanitized molecule).
 # Formats whose bond table is read from the file. For .xyz the bonds are perceived
 # from the coordinates (rdDetermineBonds), and RDKit's PDB reader adds proximity
 # bonds even when CONECT records are present, so in those formats an atomic overlap
 # is baked into the bond table rather than detectable against it.
 FILE_BOND_TABLE_FORMATS = frozenset({".mol", ".sdf", ".mdl", ".mol2"})
 
+# RDKit reader per extension, and whether to retry sanitizing after a failed
+# sanitized read (MOL/SDF only; MOL2/PDB keep the unsanitized molecule).
 _MOL_READERS = {
     ".mol": (Chem.MolFromMolFile, True),
     ".sdf": (Chem.MolFromMolFile, True),
@@ -434,6 +423,98 @@ def _shortest_contact_hint(mol: Chem.Mol) -> str:
     )
 
 
+# A bond shorter than this fraction of the summed covalent radii is not a single bond. In
+# force-field geometries of 39 small molecules, the shortest bond of each one with a
+# multiple bond is at 0.79-0.91; single bonds are at 0.93 (P-OH), 0.94 (S-N) and above
+# 0.97. Si-O and B-O single bonds can be this short too, hence the element list.
+_MULTIPLE_BOND_RATIO = 0.92
+_MULTIPLE_BOND_ELEMENTS = frozenset({6, 7, 8, 15, 16})
+
+
+def _add_missing_hydrogens(mol: Chem.Mol, filepath: Path) -> Chem.Mol:
+    """Add the hydrogens a structure file leaves out: all of them, or the C-H ones that
+    docking output drops. Without them the search would run on a different species.
+
+    MOL and SDF files give the bond orders and charges that fix how many belong (for XYZ
+    they were perceived from the geometry). PDB and mol2 files do not, and there an open
+    valence can also be the unmarked double bond or charge of a complete molecule. So
+    hydrogens are never added to a mol2 file, or to a PDB file that has some: it is
+    refused if its C-H hydrogens are clearly gone, and used as it is, with a warning, if
+    only some carbon valence is open. A PDB file without any is completed unless a bond
+    length shows that its double bonds are not marked (RDKit knows those of the standard
+    residues, so peptides are fine).
+    """
+    has_hydrogens = any(atom.GetAtomicNum() == 1 for atom in mol.GetAtoms())
+    ext = filepath.suffix.lower()
+    if ext == ".mol2" or (ext == ".pdb" and has_hydrogens):
+        _check_carbon_valences(mol, filepath)
+        return mol
+
+    mol.UpdatePropertyCache(strict=False)  # an unsanitized read has no valences yet
+    n_missing = sum(atom.GetTotalNumHs() for atom in mol.GetAtoms())
+    if n_missing == 0:
+        return mol
+    if ext == ".pdb" and _has_unmarked_multiple_bond(mol):
+        raise ValueError(
+            f"{filepath} has no hydrogens and does not mark its double bonds, so the missing "
+            "hydrogens cannot be counted. Add all hydrogens, or use an SDF/MOL file."
+        )
+    # A file with no hydrogens leaves them out by convention; one with some may be damaged.
+    level = logging.WARNING if has_hydrogens else logging.INFO
+    logger.log(level, f"Adding {n_missing} hydrogen(s) missing from {filepath}")
+    return Chem.AddHs(mol, addCoords=True)
+
+
+def _has_unmarked_multiple_bond(mol: Chem.Mol) -> bool:
+    """Whether a bond marked single is as short as a double or aromatic one.
+
+    Only bonds with an open valence count, and only between atoms without a marked
+    multiple bond, which would shorten their single bonds too (amides, acids).
+    """
+    from ase.data import covalent_radii
+
+    pos = mol.GetConformer().GetPositions()
+
+    def saturated(atom: Chem.Atom) -> bool:
+        return all(bond.GetBondType() == Chem.BondType.SINGLE for bond in atom.GetBonds())
+
+    for bond in mol.GetBonds():
+        a, b = bond.GetBeginAtom(), bond.GetEndAtom()
+        za, zb = a.GetAtomicNum(), b.GetAtomicNum()
+        if not {za, zb} <= _MULTIPLE_BOND_ELEMENTS or not (saturated(a) and saturated(b)):
+            continue
+        if a.GetTotalNumHs() + b.GetTotalNumHs() == 0:
+            continue
+        length = np.linalg.norm(pos[a.GetIdx()] - pos[b.GetIdx()])
+        if length < _MULTIPLE_BOND_RATIO * (covalent_radii[za] + covalent_radii[zb]):
+            return True
+    return False
+
+
+def _check_carbon_valences(mol: Chem.Mol, filepath: Path) -> None:
+    """Refuse a structure without its C-H hydrogens; warn if a carbon valence is open."""
+    # RDKit's mol2 reader turns open valences into radicals. Undo that, on a copy.
+    mol = Chem.Mol(mol)
+    carbons = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum() == 6]
+    for atom in carbons:
+        atom.SetNoImplicit(False)
+        atom.SetNumRadicalElectrons(0)
+    mol.UpdatePropertyCache(strict=False)
+    open_carbons = [atom for atom in carbons if atom.GetTotalNumHs() > 0]
+    if not open_carbons:
+        return
+
+    advice = "Add all hydrogens, or use an SDF/MOL file."
+    any_ch = any(n.GetAtomicNum() == 1 for atom in carbons for n in atom.GetNeighbors())
+    # With three neighbors, the open valence may be just an unmarked C=O or C=C.
+    if not any_ch and any(atom.GetDegree() < 3 for atom in open_carbons):
+        raise ValueError(f"{filepath} appears to lack the hydrogens on its carbons. {advice}")
+    logger.warning(
+        f"{filepath}: {len(open_carbons)} carbon(s) with an open valence. Either hydrogens are "
+        f"missing or double bonds are not marked; the structure is used as it is. {advice}"
+    )
+
+
 def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
     """Generate an initial molecular structure from a file.
 
@@ -477,10 +558,7 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
     if mol is None:
         raise ValueError(f"Could not read molecule from file: {filepath}")
 
-    # Add hydrogens if not present
-    if not any(atom.GetAtomicNum() == 1 for atom in mol.GetAtoms()):
-        logger.info("No hydrogens found, adding hydrogens")
-        mol = Chem.AddHs(mol, addCoords=True)
+    mol = _add_missing_hydrogens(mol, filepath)
 
     # Ensure we have 3D coordinates
     if mol.GetNumConformers() == 0:
@@ -489,7 +567,7 @@ def get_initial_structure_from_file(filename: str) -> tuple[Atoms, Chem.Mol]:
         if embed_result == -1:
             # Fallback: ETKDG from random starting coordinates (seed -1 = unseeded,
             # matching the primary embed above).
-            AllChem.EmbedMolecule(mol, _etkdg_params(-1, 1, random_coords=True))
+            AllChem.EmbedMolecule(mol, _etkdg_params(-1, random_coords=True))
         if mol.GetNumConformers() == 0:
             raise ValueError(f"Could not generate 3D coordinates for molecule from: {filepath}")
         # MMFF clean-up, falling back to UFF for atoms MMFF cannot type. Non-fatal:
@@ -657,9 +735,7 @@ def align_conformers_to_mol(
     return aligned
 
 
-def ff_optimize_confs(
-    mol: Chem.Mol, max_iters: int, num_threads: int = 1
-) -> list[tuple[int, float]]:
+def ff_optimize_confs(mol: Chem.Mol, max_iters: int) -> list[tuple[int, float]]:
     """MMFF94-optimize every conformer of ``mol`` in place, falling back to UFF.
 
     UFF is used when MMFF raises (e.g. unparameterized atoms) or reports a setup
@@ -675,14 +751,14 @@ def ff_optimize_confs(
     """
     work = Chem.Mol(mol)
     try:
-        res = AllChem.MMFFOptimizeMoleculeConfs(work, numThreads=num_threads, maxIters=max_iters)
+        res = AllChem.MMFFOptimizeMoleculeConfs(work, numThreads=1, maxIters=max_iters)
         if not any(rc == -1 for rc, _ in res):
             _copy_positions(work, mol)
             return res
     except Exception:
         pass
     work = Chem.Mol(mol)
-    res = AllChem.UFFOptimizeMoleculeConfs(work, numThreads=num_threads, maxIters=max_iters)
+    res = AllChem.UFFOptimizeMoleculeConfs(work, numThreads=1, maxIters=max_iters)
     _copy_positions(work, mol)
     return res
 
@@ -700,10 +776,7 @@ def plan_etkdg_initial_points(
     max_points: int,
     seed: int = 42,
     pool_size: int | None = None,
-    cluster_deg: float = DEFAULT_ETKDG_CLUSTER_DEG,
-    fallback_cluster_deg: float = DEFAULT_ETKDG_FALLBACK_CLUSTER_DEG,
     feasible=None,
-    num_threads: int = 1,
 ) -> np.ndarray:
     """Generate distinct low-energy initial dihedral seeds via ETKDGv3 + MMFF94.
 
@@ -740,9 +813,7 @@ def plan_etkdg_initial_points(
 
     if not reused:
         work = Chem.Mol(mol)
-        conf_ids, energies = _embed_mmff_pool(
-            work, n_pool, seed=int(seed) + 10007, num_threads=num_threads
-        )
+        conf_ids, energies = _embed_mmff_pool(work, n_pool, seed=int(seed) + 10007)
         if not conf_ids:
             return np.empty((0, d_eff), dtype=float)
 
@@ -768,25 +839,17 @@ def plan_etkdg_initial_points(
         return np.empty((0, d_eff), dtype=float)
     order = feas_idx[np.argsort([energies[i] for i in feas_idx])]
 
-    # Greedy clusters at cluster_deg, topped up at the looser fallback threshold
-    # when the first pass finds fewer than max_points.
-    def torsion_rms(a, b):
-        return periodic_torsion_rms_deg(a, b, periods_deg)
-
+    # Greedy clusters, topped up at the looser fallback threshold when the first pass
+    # finds fewer than max_points.
     candidates = raw_angles[order]
     selected: list[np.ndarray] = []
-    thresholds = (
-        (cluster_deg, fallback_cluster_deg)
-        if fallback_cluster_deg < cluster_deg
-        else (cluster_deg,)
-    )
-    for thresh in thresholds:
+    for thresh in (DEFAULT_ETKDG_CLUSTER_DEG, DEFAULT_ETKDG_FALLBACK_CLUSTER_DEG):
         if len(selected) >= max_points:
             break
-        keep = greedy_distinct(
+        keep = distinct_torsions(
             candidates,
             thresh,
-            torsion_rms,
+            periods_deg,
             max_keep=max_points - len(selected),
             exclude=[start_coords, *selected],
         )

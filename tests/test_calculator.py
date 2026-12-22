@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from bouquet.calculator import CalculatorFactory
+from bouquet.calculator import CalculatorFactory, check_capabilities
 from bouquet.config import Configuration
 from tests.helpers import h2
 
@@ -66,6 +66,22 @@ class TestCalculatorFactory:
             calc = CalculatorFactory.create("gfn2", solvent="water")
             assert calc is not None
             mock_xtb_class.assert_called_once_with(method="GFN2xTB", solvent="water")
+
+    @pytest.mark.parametrize("method", ["gfn2", "gfnff"])
+    def test_unknown_xtb_solvent_raises(self, method):
+        """xtb-python runs an unknown solvent in the gas phase without a word."""
+        mock_module = MagicMock()
+        with patch.dict("sys.modules", {"xtb.ase.calculator": mock_module, "xtb": MagicMock()}):
+            with pytest.raises(ValueError, match="no solvent named 'hexane'.*nhexane"):
+                CalculatorFactory.create(method, solvent="hexane")
+        mock_module.XTB.assert_not_called()
+        with pytest.raises(ValueError, match="no solvent named 'watr'"):
+            Configuration(smiles="CCCC", energy_method=method, solvent="watr")
+        check_capabilities(method, solvent="Water")  # any case, as in xtb
+
+    def test_xtb_solvent_names_match_xtb_python(self):
+        utils = pytest.importorskip("xtb.utils")
+        assert CalculatorFactory.spec("gfn2").solvents == set(utils._solvents)
 
     def test_create_gfn0_calculator_with_solvent_raises(self):
         """GFN0-xTB has no fitted GBSA parameters; requesting a solvent should

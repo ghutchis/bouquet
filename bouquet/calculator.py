@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ase import Atoms
     from ase.calculators.calculator import Calculator
     from rdkit import Chem
 
@@ -47,6 +48,7 @@ class MethodSpec:
     charge_from_molecule: bool = False
     supports_open_shell: bool = True  # multiplicity > 1 reaches the calculation
     supports_solvent: bool = True  # --solvent reaches the calculation
+    solvents: frozenset[str] | None = None  # names accepted (any case); None = unchecked
     # Solvated forces are validated, so --solvent may be combined with relaxation on
     # this optimizer (psi4's DDX solvation is validated for single points only).
     supports_solvent_forces: bool = True
@@ -61,6 +63,12 @@ class MethodSpec:
 _ANI2X_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "S", "Cl"})
 _AIMNET2_ELEMENTS = frozenset(
     {"H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "As", "Se", "Br", "I"}
+)
+# xtb-python's solvent names (xtb.utils). It looks any other name up as None and runs in
+# the gas phase without a word, so names are checked here first.
+_XTB_SOLVENTS = frozenset(
+    "acetone acetonitrile benzene ch2cl2 chcl3 chloroform cs2 dmf dmso ether h2o methanol "
+    "n-hexane nhexane thf toluene water".split()
 )
 
 
@@ -213,8 +221,13 @@ def _capability_violations(
         )
     if multiplicity != 1 and not spec.supports_open_shell:
         reasons.append(f"does not support open-shell molecules (multiplicity={multiplicity})")
-    if solvent is not None and not spec.supports_solvent:
-        reasons.append("does not support implicit solvent models")
+    if solvent is not None:
+        if not spec.supports_solvent:
+            reasons.append("does not support implicit solvent models")
+        elif spec.solvents is not None and solvent.lower() not in spec.solvents:
+            reasons.append(
+                f"has no solvent named {solvent!r} (known: {', '.join(sorted(spec.solvents))})"
+            )
     return reasons
 
 
@@ -292,6 +305,43 @@ def _aimnet(model: str):
     return builder
 
 
+def _keep_gfnff_topology(calc: Calculator) -> None:
+    """Make an xtb-python GFN-FF calculator keep the topology of its first geometry.
+
+    GFN-FF derives its bonds from the geometry its API object is created on, and
+    xtb-python creates a new one on the next geometry after every ``reset()`` or failed
+    update. bouquet resets after each rejected evaluation, so the bonds would be
+    re-perceived on whatever the search tried next: atoms merely close to each other
+    become bonded, and every later energy shifts (by up to 100 kcal/mol). Here a new API
+    object for the same molecule is created on the first geometry, then moved.
+    """
+    from ase.units import Bohr
+
+    create = calc._create_api_calculator
+    reference: Atoms | None = None
+
+    def system(atoms):
+        charge, spin = atoms.get_initial_charges().sum(), atoms.get_initial_magnetic_moments().sum()
+        return (*atoms.numbers.tolist(), float(charge), float(spin))
+
+    def create_on_reference():
+        nonlocal reference
+        current = calc.atoms
+        if reference is None or system(reference) != system(current):
+            api = create()
+            reference = current.copy()
+            return api
+        calc.atoms = reference
+        try:
+            api = create()
+        finally:
+            calc.atoms = current
+        api.update(current.positions / Bohr, current.cell / Bohr)
+        return api
+
+    calc._create_api_calculator = create_on_reference
+
+
 def _xtb(method: str):
     # xtb's ASE calculator takes neither charge nor spin in its constructor -- it
     # reads them from each Atoms it evaluates (sum of initial charges / magnetic
@@ -308,7 +358,10 @@ def _xtb(method: str):
         kwargs = {"method": method}
         if solvent is not None:
             kwargs["solvent"] = solvent
-        return XTB(**kwargs)
+        calc = XTB(**kwargs)
+        if method == "gfnff":
+            _keep_gfnff_topology(calc)
+        return calc
 
     return builder
 
@@ -529,6 +582,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="semiempirical",
             requires=("xtb.ase.calculator",),
             description="GFN2-xTB tight-binding method",
+            solvents=_XTB_SOLVENTS,
         ),
         "gfn0": MethodSpec(
             builder=_xtb("GFN0xTB"),
@@ -542,6 +596,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="forcefield",
             requires=("xtb.ase.calculator",),
             description="GFN-FF force field",
+            solvents=_XTB_SOLVENTS,
         ),
         # ---- DFT -------------------------------------------------------------
         "b3lyp": MethodSpec(
@@ -671,13 +726,6 @@ class CalculatorFactory:
     @classmethod
     def describe_methods(cls) -> dict[str, str]:
         return {name: spec.description for name, spec in _build_available_registry().items()}
-
-    @classmethod
-    def methods_by_category(cls) -> dict[str, tuple[str, ...]]:
-        out: dict[str, list[str]] = {}
-        for name, spec in _build_available_registry().items():
-            out.setdefault(spec.category, []).append(name)
-        return {k: tuple(sorted(v)) for k, v in out.items()}
 
     @classmethod
     def from_config(

@@ -14,7 +14,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("botorch")
 
-from bouquet import solver  # noqa: E402
+from bouquet import evaluation, solver  # noqa: E402
 from bouquet.assess import RELAX_FAILURE_ENERGY_EV  # noqa: E402
 from bouquet.calc_rdkit import RDKitMMFFCalculator  # noqa: E402
 from bouquet.structure import get_initial_structure  # noqa: E402
@@ -185,7 +185,7 @@ def test_rotamer_polish_skips_symmetric_tops(populated_state, monkeypatch):
         calls.append(1)
         return 0.0, atoms.copy()  # never lower -> one pass, every candidate tried once
 
-    monkeypatch.setattr(solver, "relax_structure", fake_relax)
+    monkeypatch.setattr(evaluation, "relax_structure", fake_relax)
     best_e_e0 = -1.0
     solver._rotamer_polish(state.start_atoms.copy(), best_e_e0, state, dihedrals, calc, calc)
     assert len(calls) == 3 * n_sym1
@@ -204,7 +204,7 @@ def test_rotamer_polish_rejects_connectivity_change(populated_state, monkeypatch
         bad.set_positions(pos)
         return -500.0, bad
 
-    monkeypatch.setattr(solver, "relax_structure", transmuting_relax)
+    monkeypatch.setattr(evaluation, "relax_structure", transmuting_relax)
     start = state.start_atoms.copy()
     best, e_e0 = solver._rotamer_polish(start, 0.0, state, dihedrals, calc, calc)
     assert e_e0 == 0.0
@@ -241,8 +241,6 @@ def test_ensemble_rotamer_expansion_rejects_connectivity_change(populated_state,
     """A flip whose relaxation forms a bond must not enter the ensemble."""
     import numpy as np
 
-    from bouquet import solver_ensemble
-
     state, dihedrals, calc = populated_state
 
     def transmuting_relax(atoms, energy_calc, relax_calc, steps=None):
@@ -252,7 +250,7 @@ def test_ensemble_rotamer_expansion_rejects_connectivity_change(populated_state,
         bad.set_positions(pos)
         return state.start_energy - 5.0, bad
 
-    monkeypatch.setattr(solver_ensemble, "relax_structure", transmuting_relax)
+    monkeypatch.setattr(evaluation, "relax_structure", transmuting_relax)
     member = state.start_atoms.copy()
     ensemble = [(member, 0.0, 1.0)]
     out = solver.expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
@@ -301,36 +299,34 @@ def test_final_relaxation_resets_only_on_rejection(populated_state, monkeypatch)
 
 def test_rotamer_polish_resets_after_each_rejected_flip(populated_state, monkeypatch):
     state, dihedrals, calc = populated_state
-    resets = _record_resets(monkeypatch, solver)
+    resets = _record_resets(monkeypatch, evaluation)
     tried: list[int] = []
 
     def failing_relax(atoms, energy_calc, relax_calc, steps):
         tried.append(1)
         return RELAX_FAILURE_ENERGY_EV, atoms.copy()
 
-    monkeypatch.setattr(solver, "relax_structure", failing_relax)
+    monkeypatch.setattr(evaluation, "relax_structure", failing_relax)
     solver._rotamer_polish(state.start_atoms.copy(), 0.0, state, dihedrals, calc, calc)
     assert tried and len(resets) == len(tried)
 
     # Valid but not lower: nothing rejected, so the restart guess is kept.
     resets.clear()
-    monkeypatch.setattr(solver, "relax_structure", lambda atoms, *a, **k: (0.0, atoms.copy()))
+    monkeypatch.setattr(evaluation, "relax_structure", lambda atoms, *a, **k: (0.0, atoms.copy()))
     solver._rotamer_polish(state.start_atoms.copy(), -1.0, state, dihedrals, calc, calc)
     assert resets == []
 
 
 def test_ensemble_rotamer_expansion_resets_after_each_rejected_flip(populated_state, monkeypatch):
-    from bouquet import solver_ensemble
-
     state, dihedrals, calc = populated_state
-    resets = _record_resets(monkeypatch, solver_ensemble)
+    resets = _record_resets(monkeypatch, evaluation)
     tried: list[int] = []
 
     def failing_relax(atoms, energy_calc, relax_calc, steps=None):
         tried.append(1)
         return RELAX_FAILURE_ENERGY_EV, atoms.copy()
 
-    monkeypatch.setattr(solver_ensemble, "relax_structure", failing_relax)
+    monkeypatch.setattr(evaluation, "relax_structure", failing_relax)
     ensemble = [(state.start_atoms.copy(), 0.0, 1.0)]
     solver.expand_ensemble_with_rotamers(ensemble, state, dihedrals, calc, calc)
     assert tried and len(resets) == len(tried)

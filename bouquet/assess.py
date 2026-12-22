@@ -13,9 +13,9 @@ __lazy_modules__ = [
     "numpy",
     "ase",
     "ase.calculators.calculator",
-    "ase.constraints",
     "ase.optimize",
     "bouquet.clash",
+    "bouquet.constraints",
     "bouquet.gradients",
 ]
 
@@ -30,7 +30,6 @@ from dataclasses import dataclass
 import numpy as np
 from ase import Atoms
 from ase.calculators.calculator import Calculator
-from ase.constraints import FixInternals
 from ase.optimize import FIRE2, LBFGS
 
 from bouquet.clash import DegenerateDihedralError, TorsionGeometry
@@ -43,6 +42,7 @@ from bouquet.config import (
     TIGHT_FMAX,
     TIGHT_MAX_STEPS,
 )
+from bouquet.constraints import FixDihedrals
 from bouquet.gradients import compute_torsion_gradient
 from bouquet.topology import DihedralInfo
 
@@ -57,12 +57,15 @@ class TightRelaxLog:
     ``RunOptions.tight_optimizer``), so every tight-relaxation caller follows it
     without being passed the option. ``fallbacks`` counts TRIC failures handed to
     L-BFGS: fallback attempts, whether or not L-BFGS then converged within its cap.
+    ``errors`` counts every relaxation (quick ones too) that raised: its energy is that
+    of a partly relaxed, possibly untouched, geometry.
     """
 
     optimizer: str = DEFAULT_TIGHT_OPTIMIZER
     count: int = 0
     seconds: float = 0.0
     fallbacks: int = 0
+    errors: int = 0
 
 
 _TIGHT_LOG: ContextVar[TightRelaxLog | None] = ContextVar("tight_relax_log", default=None)
@@ -139,7 +142,7 @@ def evaluate_energy(
         steps (int or None): Maximum number of relaxation steps. A positive limit selects the quick FIRE2/ABC-FIRE relaxation (`DEFAULT_FMAX`); `None` selects the tight relaxation (`TIGHT_FMAX`, capped at `TIGHT_MAX_STEPS`; TRIC unless :func:`tight_relaxation` selects L-BFGS).
 
     Returns:
-        Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying the dihedrals and optional relaxation; the relaxation's FixInternals constraint is removed before returning. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
+        Tuple[float, Atoms]: energy (in eV) and the Atoms object after applying the dihedrals and optional relaxation; the relaxation's dihedral pins are removed before returning. An energy value of 1000.0 (``RELAX_FAILURE_ENERGY_EV``) indicates a failed evaluation -- either the calculator/relaxation failed, or the requested dihedrals are undefined for this structure (a planar inner angle), in which case the returned Atoms is the unmodified copy.
     """
     # Make a copy of the input
     atoms = atoms.copy()
@@ -170,26 +173,14 @@ def evaluate_energy(
     # expensive energy-calculator single point (e.g. GFN2/DFT) that is immediately
     # discarded. When not relaxing, evaluate directly on `calc`.
     guard_calc = relax_calc if relax else calc
-    try:
-        energy = guard_calc.get_potential_energy(atoms)
-    except Exception:
-        logger.debug("Energy evaluation raised; using the failure energy.", exc_info=True)
-        # A THROWN evaluation poisons the calculator exactly like a rejected one:
-        # xtb leaves its restart wavefunction in whatever state failed to converge
-        # and feeds it to every later call (see reset_calculators). The geometry
-        # guards reset on REJECTION, but nothing here was rejected -- the point was
-        # simply unevaluable -- so without this reset the run continues on a broken
-        # calculator and reports ~-2700 eV for perfectly intact geometries.
-        reset_calculators(guard_calc)
-        energy = RELAX_FAILURE_ENERGY_EV
+    energy = single_point(atoms, guard_calc)
 
     if not relax or is_failed(energy):
         # too high energy, just return
         return energy, atoms
 
     # set the dihedral constraints and relax
-    atoms.set_constraint()
-    atoms.set_constraint(FixInternals(dihedrals_deg=dihedral_constraints))
+    atoms.set_constraint(FixDihedrals(dihedral_constraints))
 
     # Relax non-dihedral degrees of freedom (quick when `steps` is a limit,
     # tight when `steps` is None), then release the pins: callers store and reuse
@@ -213,7 +204,8 @@ def relax_structure(
         `TIGHT_MAX_STEPS`, used for the final geometry: TRIC, or L-BFGS when
         :func:`tight_relaxation` selects it.
 
-    Constraints on dihedral angles should be applied to `atoms` before calling.
+    Constraints on dihedral angles should be applied to `atoms` before calling. `atoms`
+    itself is left as it was; the relaxed structure is a copy.
 
     Parameters:
         atoms (Atoms): The atomic configuration to relax.
@@ -225,11 +217,10 @@ def relax_structure(
         tuple: A pair `(energy, atoms)` where `energy` is the potential energy of the (possibly relaxed) structure and `atoms` is the resulting Atoms object. If the energy evaluation fails, `energy` will be `1000.0`.
     """
 
+    atoms = atoms.copy()
     atoms.calc = relax_calc
-    tight_log = None
-    if steps is None:
-        tight_log = current_tight_log() or TightRelaxLog()
-        t0 = time.perf_counter()
+    log = current_tight_log() or TightRelaxLog()  # outside a run: a throwaway
+    t0 = time.perf_counter()
 
     try:
         if steps is not None:
@@ -238,7 +229,7 @@ def relax_structure(
             dyn = FIRE2(atoms, logfile=os.devnull, use_abc=True)
             dyn.run(fmax=DEFAULT_FMAX, steps=steps)
         else:
-            _run_tight(atoms, tight_log)
+            _run_tight(atoms, log)
     except Exception:
         logger.debug("Relaxation step raised; evaluating the partial geometry.", exc_info=True)
         # The optimizer step failed -- either a non-convergent line search
@@ -258,19 +249,12 @@ def relax_structure(
         # can tell it from a real minimum. Resetting means that evaluation is a
         # clean SCF on the partially relaxed geometry.
         reset_calculators(relax_calc, energy_calc)
-    if tight_log is not None:
-        tight_log.count += 1
-        tight_log.seconds += time.perf_counter() - t0
+        log.errors += 1
+    if steps is None:
+        log.count += 1
+        log.seconds += time.perf_counter() - t0
 
-    # if the energy calculation fails, return a high energy
-    try:
-        energy = energy_calc.get_potential_energy(atoms)
-    except Exception:
-        logger.debug("Post-relaxation energy raised; using the failure energy.", exc_info=True)
-        reset_calculators(energy_calc)  # same poisoning risk as above
-        energy = RELAX_FAILURE_ENERGY_EV
-
-    return energy, atoms
+    return single_point(atoms, energy_calc), atoms
 
 
 def evaluate_energy_with_gradient(
@@ -326,6 +310,24 @@ def evaluate_energy_with_gradient(
     return energy, relaxed, gradient
 
 
+def single_point(atoms: Atoms, calc: Calculator) -> float:
+    """Energy (eV) of ``atoms``, or ``RELAX_FAILURE_ENERGY_EV`` if the evaluation raises.
+
+    A THROWN evaluation poisons the calculator exactly like a rejected one: xtb leaves
+    its restart wavefunction in whatever state failed to converge and feeds it to every
+    later call (see :func:`reset_calculators`). The geometry guards reset on REJECTION,
+    but nothing here was rejected -- the point was simply unevaluable -- so without this
+    reset the run continues on a broken calculator and reports ~-2700 eV for perfectly
+    intact geometries.
+    """
+    try:
+        return calc.get_potential_energy(atoms)
+    except Exception:
+        logger.debug("Energy evaluation raised; using the failure energy.", exc_info=True)
+        reset_calculators(calc)
+        return RELAX_FAILURE_ENERGY_EV
+
+
 def reset_calculators(*calcs: Calculator) -> None:
     """Clear cached calculator state after a bad geometry.
 
@@ -345,7 +347,8 @@ def reset_calculators(*calcs: Calculator) -> None:
     labelling the damage.
 
     ``Calculator.reset()`` is standard ASE and clears the cached results; the xtb
-    calculator additionally drops its API handle and restart wavefunction.
+    calculator additionally drops its API handle and restart wavefunction. (GFN-FF's
+    topology must survive that: see ``calculator._keep_gfnff_topology``.)
     Calculators without a usable ``reset`` are skipped.
 
     Contract for new backends: ASE's base ``reset()`` only clears ``self.atoms``

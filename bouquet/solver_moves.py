@@ -32,17 +32,17 @@ import torch
 from ase import Atoms
 from ase.calculators.calculator import Calculator
 
-from bouquet.assess import evaluate_energy, is_failed, relax_structure, reset_calculators
+from bouquet.assess import evaluate_energy, is_failed, relax_structure
 from bouquet.config import (
-    DEFAULT_CLASH_RATIO,
     DEFAULT_RING_DEDUP_RMSD,
     FAILURE_ENERGY_EV,
     KCAL_TO_EV,
     RELAX_FAILURE_ENERGY_EV,
     ROTAMER_POLISH_OFFSETS_DEG,
 )
-from bouquet.evaluation import species_guard
+from bouquet.evaluation import relax_released, species_guard
 from bouquet.geometry import (
+    distinct_torsions,
     greedy_distinct,
     kabsch_rmsd,
     periodic_torsion_rms_deg,
@@ -499,12 +499,7 @@ def _elite_basins_for_gc(
         return np.empty((0, coords_deg.shape[1]), dtype=float)
     order = valid[np.argsort(rel_energies[valid])]
     wrapped = list(coords_deg[order] % periods_deg)
-    keep = greedy_distinct(
-        wrapped,
-        _GC_ELITE_SEP_DEG,
-        lambda a, b: periodic_torsion_rms_deg(a, b, periods_deg),
-        max_keep=_GC_TOP_K,
-    )
+    keep = distinct_torsions(wrapped, _GC_ELITE_SEP_DEG, periods_deg, max_keep=_GC_TOP_K)
     elites = [wrapped[i] for i in keep]
     return (
         np.asarray(elites, dtype=float)
@@ -642,13 +637,10 @@ def build_ring_graft_candidates(
     mol,
     dihedrals: list[DihedralInfo],
     max_grafts: int,
-    *,
-    clash_constraint: bool = True,
-    clash_threshold: float = DEFAULT_CLASH_RATIO,
-    clash_exclude_hbonds: bool = True,
 ) -> list[Atoms]:
     """Build up to ``max_grafts`` distinct alternate-ring x BO-best-exocyclic
-    candidate ``Atoms`` for post-BO tight relaxation.
+    candidate ``Atoms`` for post-BO tight relaxation, screened by the run's clash
+    detector (``state.clash_feasibility``; None skips the screen).
 
     Returns an empty list when the molecule has no flexible rings, ``mol`` has
     fewer than 2 conformers, or no alternate clash-free ring grafts survive.
@@ -684,11 +676,8 @@ def build_ring_graft_candidates(
     obs_e = state.observed_energies.cpu().numpy()
     valid = state.valid_indices().cpu().numpy()
     order = valid[np.argsort(obs_e[valid])]
-    keep = greedy_distinct(
-        obs_coords[order],
-        _RING_GRAFT_EXO_SEP_DEG,
-        lambda a, b: periodic_torsion_rms_deg(a, b, periods_deg),
-        max_keep=_RING_GRAFT_TOP_EXO,
+    keep = distinct_torsions(
+        obs_coords[order], _RING_GRAFT_EXO_SEP_DEG, periods_deg, max_keep=_RING_GRAFT_TOP_EXO
     )
     if not keep:
         return []
@@ -696,27 +685,16 @@ def build_ring_graft_candidates(
 
     # 3. Graft each alternate scaffold x BO-best exocyclic state (clash-screened),
     #    then rank by a fast 20-step MMFF94 (UFF fallback) quench.
-    from bouquet.clash import TorsionGeometry, build_feasibility
+    from bouquet.clash import TorsionFeasibility, TorsionGeometry
 
     graft_pos: list[np.ndarray] = []
     for spos in alt_scaffolds:
         scaffold = state.start_atoms.copy()
         scaffold.set_positions(spos)
-        feas = (
-            build_feasibility(
-                scaffold,
-                mol,
-                dihedrals,
-                threshold=clash_threshold,
-                exclude_hbonds=clash_exclude_hbonds,
-            )
-            if clash_constraint
-            else None
-        )
-        if feas is None:
-            geom, thetas = TorsionGeometry(scaffold, dihedrals), exo_arr
-        else:
-            geom, thetas = feas.geometry, exo_arr[np.asarray(feas(exo_arr), dtype=bool)]
+        geom, thetas = TorsionGeometry(scaffold, dihedrals), exo_arr
+        if state.clash_feasibility is not None:
+            feasible = TorsionFeasibility(geom, state.clash_feasibility.detector)
+            thetas = exo_arr[feasible(exo_arr)]
         if len(thetas):
             graft_pos.extend(geom.build_batch(thetas))
 
@@ -777,11 +755,7 @@ def evaluate_ring_grafts(
     relax_calc: Calculator,
 ) -> tuple[Atoms, float]:
     """Tightly relax post-BO ring grafts (stereo + connectivity guarded) and
-    return the lowest-energy valid structure between the BO final and grafts.
-
-    A failed or rejected relaxation resets the calculators so a broken SCF
-    solution cannot carry over into the next graft (cf. :func:`species_guard`).
-    """
+    return the lowest-energy valid structure between the BO final and grafts."""
     if not grafts:
         return best_atoms, best_e_e0
 
@@ -790,15 +764,12 @@ def evaluate_ring_grafts(
     n_valid = 0
 
     for k, graft in enumerate(grafts):
-        energy, relaxed = relax_structure(graft.copy(), calc, relax_calc, steps=None)
-        if is_failed(energy):
-            reset_calculators(calc, relax_calc)
+        result = relax_released(
+            graft, calc, relax_calc, f"Ring graft {k + 1}/{len(grafts)}", validate=validate
+        )
+        if result is None:
             continue
-        reason = validate(relaxed)
-        if reason is not None:
-            logger.info(f"Ring graft {k + 1}/{len(grafts)}: {reason}; discarding.")
-            reset_calculators(calc, relax_calc)
-            continue
+        energy, relaxed = result
         n_valid += 1
         if energy < best_energy - 1e-6:
             best_energy = float(energy)
