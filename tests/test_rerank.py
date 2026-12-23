@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,6 +12,7 @@ import pytest
 import torch
 from ase.optimize import LBFGS
 
+from bouquet import solver
 from bouquet.calc_rdkit import RDKitMMFFCalculator
 from bouquet.config import KCAL_TO_EV, RERANK_MIN_CAP, RunOptions
 from bouquet.solver import _rerank_distinct_minima, run_optimization, select_rerank_indices
@@ -142,3 +145,63 @@ def test_result_json_reports_rerank_and_never_raises_the_energy(tmp_path):
     # energy can only match or beat the incumbent's.
     assert on["n_calls"] == off["n_calls"]
     assert on["final_energy_eV"] <= off["final_energy_eV"] + 1e-6
+
+
+@pytest.mark.parametrize(
+    ("winner", "graft", "polish", "polished", "kept", "final"),
+    [
+        # The re-rank found nothing lower: one structure, polished once.
+        (None, None, True, ["incumbent"], None, -2.0),
+        # The winner stays lower after polishing.
+        (-1.8, None, True, ["winner", "incumbent"], "winner", -2.8),
+        # The winner starts lower but the incumbent polishes further down.
+        (-1.2, None, True, ["winner", "incumbent"], "incumbent", -2.0),
+        # A graft below the winner replaces both.
+        (-1.8, -3.0, True, ["graft"], "graft", -3.0),
+        # A graft between them only replaces the incumbent.
+        (-1.8, -1.5, True, ["winner", "graft"], "winner", -2.8),
+        # No polish: the lower start is the answer.
+        (-1.2, None, False, [], "winner", -1.2),
+    ],
+)
+def test_finish_polishes_both_structures_and_keeps_the_lower(
+    monkeypatch, caplog, winner, graft, polish, polished, kept, final
+):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from _bench.logparse import parse_log_output
+
+    # Atoms are stand-in labels; each stage reports a fixed energy (eV).
+    drop = {"incumbent": 1.0, "winner": 1.0 if winner == -1.8 else 0.1, "graft": 0.0}
+    seen = []
+    state = SimpleNamespace(
+        opts=RunOptions(rotamer_polish=polish), start_energy=-100.0, rerank={"winner_rank": 1}
+    )
+
+    def fake_polish(atoms, e, *args):
+        seen.append(atoms)
+        e -= drop[atoms]
+        solver.logger.info(f"Rotamer polish: done. E: {e - 100.0}. E-E0: {e}")
+        return atoms, e
+
+    monkeypatch.setattr(solver, "_perform_final_relaxation", lambda *a: ("incumbent", -1.0))
+    monkeypatch.setattr(
+        solver,
+        "_rerank_distinct_minima",
+        lambda atoms, e, *a: (atoms, e) if winner is None else ("winner", winner),
+    )
+    monkeypatch.setattr(solver, "evaluate_ring_grafts", lambda *a: ("graft", graft))
+    monkeypatch.setattr(solver, "_rotamer_polish", fake_polish)
+
+    # The CLI's logging setup turns propagation off, which would hide records from caplog.
+    monkeypatch.setattr(logging.getLogger("bouquet"), "propagate", True)
+    with caplog.at_level("INFO", logger="bouquet.solver"):
+        atoms, e = solver._finish_single_best(
+            state, [], None, None, mol=None, ring_grafts=[] if graft is None else ["g"]
+        )
+    assert e == pytest.approx(final) and seen == polished
+    assert state.rerank.get("kept") == kept
+    if polished or kept:
+        # Log parsers read the LAST energy record as the final energy, which must be
+        # the kept structure's, not that of whichever was polished last.
+        parsed = parse_log_output(caplog.text)
+        assert parsed["e_e0_unconstrained"] == pytest.approx(final)
