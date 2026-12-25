@@ -298,3 +298,26 @@ class TestMaceTorsionGradients:
         for i, di in enumerate(dihedrals):
             fd = _finite_difference_gradient(atoms, di, mol, build)
             assert grad[i] == pytest.approx(fd, rel=1e-2, abs=1e-4)
+
+
+class TestOpenFFTorsionGradients:
+    """The projected OpenFF torsion gradient must match a finite difference of the
+    energy (what --use-gradients assumes)."""
+
+    @pytest.mark.parametrize("smiles", ["OCCO", "CC(=O)NCC"])
+    def test_projected_gradient_matches_finite_difference(self, smiles):
+        from bouquet.calculator import CalculatorFactory
+
+        for name in CalculatorFactory.spec("sage").requires:
+            pytest.importorskip(name)
+
+        atoms, mol = get_initial_structure(smiles)
+        dihedrals = detect_dihedrals(mol)
+        for offset, di in zip((40.0, 95.0, 155.0), dihedrals, strict=False):
+            atoms.set_dihedral(*di.chain, offset, indices=di.group)
+
+        calc = CalculatorFactory.create("sage", mol=mol)
+        grad = compute_torsion_gradient(atoms, dihedrals, calc)
+        for i, di in enumerate(dihedrals):
+            fd = _finite_difference_gradient(atoms, di, mol, lambda _: calc)
+            assert grad[i] == pytest.approx(fd, rel=1e-2, abs=1e-4)

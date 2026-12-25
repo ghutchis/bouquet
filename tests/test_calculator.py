@@ -545,6 +545,128 @@ class TestMace:
             assert not {"egret1", "maceoff"} & set(CalculatorFactory.available_methods())
 
 
+class TestOpenFF:
+    """OpenFF force fields: sage (2.3.0)."""
+
+    @staticmethod
+    def _structure(smiles):
+        from bouquet.structure import get_initial_structure
+
+        return get_initial_structure(smiles)
+
+    @pytest.fixture
+    def openff_installed(self):
+        """Stand-in OpenFF and OpenMM packages, so sage reads as installed."""
+        names = CalculatorFactory.spec("sage").requires
+        with patch.dict("sys.modules", {name: MagicMock() for name in ("openff", *names)}):
+            yield
+
+    @pytest.fixture
+    def openff(self):
+        """Skip unless the real packages are installed."""
+        for name in CalculatorFactory.spec("sage").requires:
+            pytest.importorskip(name)
+
+    def test_registry_capabilities(self):
+        spec = CalculatorFactory.spec("sage")
+        assert spec.category == "forcefield"
+        assert spec.charge_from_molecule
+        assert not spec.supports_open_shell
+        assert not spec.supports_solvent
+        assert spec.conservative_forces
+
+    def test_listed_only_when_installed(self, openff_installed):
+        assert "sage" in CalculatorFactory.available_methods()
+        with patch.dict("sys.modules", {"openmm": None}):
+            assert "sage" not in CalculatorFactory.available_methods()
+
+    @pytest.mark.parametrize(
+        ("smiles", "kwargs", "match"),
+        [
+            ("CC[Se]C", {}, "element.*Se"),
+            ("CCO", {"charge": 1}, "formal charges"),
+            ("CCO", {"multiplicity": 2}, "open-shell"),
+            ("CCO", {"solvent": "water"}, "solvent"),
+        ],
+    )
+    def test_refuses_unsupported_system(self, openff_installed, smiles, kwargs, match):
+        from rdkit import Chem
+
+        mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+        with pytest.raises(ValueError, match=match):
+            CalculatorFactory.create("sage", mol=mol, **kwargs)
+
+    def test_requires_molecule(self, openff_installed):
+        with pytest.raises(ValueError, match="RDKit molecule"):
+            CalculatorFactory.create("sage")
+
+    def test_bond_to_hydrogen_costs_energy(self, openff):
+        """The default OpenFF files constrain X-H bonds and drop their energy term, so a
+        hydrogen could be pulled off for free; the registered file must not."""
+        atoms, mol = self._structure("CCO")
+        atoms.calc = CalculatorFactory.create("sage", mol=mol)
+        for atom in mol.GetAtoms():
+            if atom.GetSymbol() != "H":
+                continue
+            h, heavy = atom.GetIdx(), atom.GetNeighbors()[0].GetIdx()
+            stretched = atoms.copy()
+            stretched.calc = atoms.calc
+            stretched.set_distance(heavy, h, 1.3 * atoms.get_distance(heavy, h), fix=0)
+            assert stretched.get_potential_energy() - atoms.get_potential_energy() > 0.5
+
+    def test_refuses_constrained_force_field(self, openff):
+        from bouquet.calc_openff import OpenFFCalculator
+
+        _, mol = self._structure("CCO")
+        with pytest.raises(ValueError, match="constrains 6 bond"):
+            OpenFFCalculator(mol, "openff-2.3.0.offxml")
+
+    # Neutral, zwitterionic, charged, and one molecule per remaining covered element.
+    @pytest.mark.parametrize(
+        ("smiles", "charge"),
+        [
+            ("CC(=O)NCC", 0),
+            ("[NH3+][C@@H](CS)C(=O)[O-]", 0),
+            ("CCC(=O)[O-]", -1),
+            ("COP(=O)(OC)OC", 0),
+            ("FCC(Cl)C(Br)CI", 0),
+        ],
+    )
+    def test_forces_match_finite_difference(self, openff, smiles, charge):
+        import numpy as np
+
+        atoms, mol = self._structure(smiles)
+        atoms.calc = CalculatorFactory.create("sage", mol=mol, charge=charge)
+        forces = atoms.get_forces()
+        start = atoms.get_positions()
+        step = np.random.default_rng(0).normal(size=start.shape) * 1e-4
+        energy = []
+        for sign in (1, -1):
+            atoms.set_positions(start + sign * step)
+            energy.append(atoms.get_potential_energy())
+        assert energy[0] - energy[1] == pytest.approx(-2 * (forces * step).sum(), abs=1e-7)
+
+    def test_missing_parameters_give_short_error(self, openff):
+        """A phosphorus ylide: covered elements, but no torsion parameters."""
+        _, mol = self._structure("CP(C)(C)=C")
+        with pytest.raises(ValueError, match="cannot describe this molecule") as err:
+            CalculatorFactory.create("sage", mol=mol)
+        assert len(str(err.value)) < 400
+
+    def test_recovers_after_invalid_geometry(self, openff):
+        import numpy as np
+
+        atoms, mol = self._structure("CC(O)CN")
+        atoms.calc = CalculatorFactory.create("sage", mol=mol)
+        energy, start = atoms.get_potential_energy(), atoms.get_positions()
+        broken = start.copy()
+        broken[3] = np.nan
+        atoms.set_positions(broken)
+        assert not np.isfinite(atoms.get_potential_energy())
+        atoms.set_positions(start)
+        assert atoms.get_potential_energy() == pytest.approx(energy, abs=1e-9)
+
+
 class TestModelDownload:
     """Model weights are fetched once into the cache and checked against a SHA-256."""
 

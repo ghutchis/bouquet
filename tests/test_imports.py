@@ -28,6 +28,7 @@ HEAVY = ("torch", "botorch", "gpytorch", "networkx")
         "bouquet.rings.seeds",
         "bouquet.rings.systems",
         "bouquet.assess",
+        "bouquet.calc_openff",
         "bouquet.calc_rdkit",
         "bouquet.calculator",
         "bouquet.clash",

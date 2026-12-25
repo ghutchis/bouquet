@@ -50,6 +50,21 @@ cover neutral, closed-shell molecules in the gas phase (elements H, C, N, O, F, 
 S, Cl, Br, I); bouquet refuses anything else with an error instead of computing
 the wrong system.
 
+### OpenFF force field
+
+`sage` is the [Open Force Field](https://openforcefield.org) 2.3.0 small-molecule force
+field, a fast `--energy` / `--optimizer` choice whose bonds and charges are fixed by the
+input molecule. It is an optional extra for Python 3.12-3.14:
+
+```bash
+pip install '.[openff]'   # or: pixi install -e openff
+bouquet --smiles "C([C@@H](C(=O)O)N)S" --energy gfn2 --optimizer sage
+```
+
+It covers closed-shell molecules in the gas phase, charged ones included (elements H, C,
+N, O, F, P, S, Cl, Br, I). Unusual functional groups without parameters are refused with
+an error.
+
 ## Use
 
 `bouquet` provides a simple interface to the code. To optimize cysteine with default arguments.
@@ -92,7 +107,7 @@ Call `bouquet --help` for the full list. The most useful flags:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--method` | — | Shorthand setting both `--energy` and `--optimizer` |
-| `--energy` | `gfn2` | Energy method (`aimnet2`, `aimnet2nse`, `ani`, `b3lyp`, `b973c`, `egret1`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `maceoff`, `mmff`, `mp2`, `r2scan3c`, `uff`, `wb97x`; run `--list-methods` for installed ones) |
+| `--energy` | `gfn2` | Energy method (`aimnet2`, `aimnet2nse`, `ani`, `b3lyp`, `b973c`, `egret1`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `maceoff`, `mmff`, `mp2`, `r2scan3c`, `sage`, `uff`, `wb97x`; run `--list-methods` for installed ones) |
 | `--optimizer` | `gfnff` | Method used for geometry relaxation |
 | `--relax` / `--no-relax` | on | Relax non-dihedral degrees of freedom before scoring each energy |
 | `--charge` / `--spin` | auto | Total molecular charge and spin multiplicity (`2S+1`) |

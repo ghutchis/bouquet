@@ -46,7 +46,16 @@ dependencies = [
 ani = ["torchani"]
 aimnet = ["aimnet[ase]"]
 mace = ["mace-torch"]
-all = ["torchani","aimnet[ase]","mace-torch","irmsd>=0.1.1"]
+# OpenFF supports Python 3.12-3.14 only; elsewhere these markers make the extra a no-op.
+openff = [
+    "openff-toolkit>=0.19.1; python_version >= '3.12' and python_version < '3.15'",
+    "openff-interchange>=0.5.5; python_version >= '3.12' and python_version < '3.15'",
+    "openff-nagl>=0.6.1; python_version >= '3.12' and python_version < '3.15'",
+    "openff-nagl-models; python_version >= '3.12' and python_version < '3.15'",
+    "openff-forcefields>=2026.1.0; python_version >= '3.12' and python_version < '3.15'",
+    "openmm>=8; python_version >= '3.12' and python_version < '3.15'",
+]
+all = ["torchani","aimnet[ase]","mace-torch","irmsd>=0.1.1","bouquet-mol[openff]"]
 test = ["pytest>=9.0", "pytest-cov>=7.0"]
 # Rotation/permutation-invariant RMSD for ensemble dedup. Optional because it
 # only ships wheels for some platforms (macOS 15+ arm64, manylinux x86_64; no
@@ -114,10 +123,36 @@ gcp-correction = "*"
 [tool.pixi.feature.mace.pypi-dependencies]
 mace-torch = "*"
 
+# Optional OpenFF force fields (`sage`). Limited to the platforms with both a torch
+# wheel new enough for openff-nagl and an OpenMM wheel. That limit makes pixi see the
+# lock file as stale if this shares the default solve group, so it has its own.
+[tool.pixi.feature.openff]
+platforms = ["linux-64", "osx-arm64", "win-64"]
+
+[tool.pixi.feature.openff.dependencies]
+pydantic = ">=2.13"  # for openff-interchange; conda would pick an older one
+
+[tool.pixi.feature.openff.pypi-dependencies]
+openff-toolkit = ">=0.19.1"
+openff-interchange = ">=0.5.5"
+openff-nagl = ">=0.6.1"
+openff-nagl-models = "*"
+openff-forcefields = ">=2026.1.0"
+openmm = ">=8"
+# The default environment's versions, so searches are comparable between the two. torch
+# also matters by itself: 2.16 aborts on macOS when conda's SciPy is loaded in the same
+# process (duplicate libomp).
+torch = "==2.11.0"
+botorch = "==0.17.2"
+gpytorch = "==1.15.2"
+rdkit = "==2026.3.2"
+ase = "==3.28.0"
+
 [tool.pixi.environments]
 default = { solve-group = "default" }
 psi4 = { features = ["psi4"], solve-group = "default" }
 mace = { features = ["mace"], solve-group = "default" }
+openff = { features = ["openff"] }
 all = { features = ["psi4", "mace"], solve-group = "default" }
 
 # Install bouquet itself editably (the pixi equivalent of `pip install -e .`) so

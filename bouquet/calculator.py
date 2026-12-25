@@ -1,7 +1,7 @@
 """Factory for creating ASE calculators with capability detection.
 
 To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()/
-_mace() factories) and register it in _build_full_registry(), declaring its capabilities
+_openff()/_mace() factories) and register it in _build_full_registry(), declaring its capabilities
 on the MethodSpec; builders need no capability checks of their own.
 """
 
@@ -64,6 +64,8 @@ _ANI2X_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "S", "Cl"})
 _AIMNET2_ELEMENTS = frozenset(
     {"H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "As", "Se", "Br", "I"}
 )
+# Covalently bound elements the OpenFF 2.x force fields are fitted for.
+_OPENFF_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "P", "S", "Cl", "Br", "I"})
 # xtb-python's solvent names (xtb.utils). It looks any other name up as None and runs in
 # the gas phase without a word, so names are checked here first.
 _XTB_SOLVENTS = frozenset(
@@ -396,6 +398,19 @@ def _rdkit(class_name: str, label: str):
     return builder
 
 
+def _openff(offxml: str):
+    """Registry builder for an OpenFF force field (needs the RDKit molecule)."""
+
+    def builder(mol, num_threads, charge, multiplicity, solvent):
+        if mol is None:
+            raise ValueError("OpenFF force fields require an RDKit molecule")
+        from bouquet.calc_openff import OpenFFCalculator
+
+        return OpenFFCalculator(mol, offxml)
+
+    return builder
+
+
 # ---- MACE models ------------------------------------------------------------
 #
 # Every MACE-architecture potential loads through the same mace-torch
@@ -664,6 +679,19 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             category="forcefield",
             requires=("rdkit",),
             description="Universal force field",
+            charge_from_molecule=True,
+            supports_open_shell=False,
+            supports_solvent=False,
+        ),
+        # ---- OpenFF ---------------------------------------------------------
+        # Named by force field, not "openff", so that a method name always means the
+        # same energies. The unconstrained files keep the X-H bond terms.
+        "sage": MethodSpec(
+            builder=_openff("openff_unconstrained-2.3.0.offxml"),
+            category="forcefield",
+            requires=("openff.toolkit", "openff.interchange", "openff.nagl", "openmm"),
+            description="OpenFF 2.3.0 (Sage) small-molecule force field",
+            elements=_OPENFF_ELEMENTS,
             charge_from_molecule=True,
             supports_open_shell=False,
             supports_solvent=False,
