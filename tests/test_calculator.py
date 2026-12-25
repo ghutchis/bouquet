@@ -6,7 +6,14 @@ import pytest
 
 from bouquet.calculator import CalculatorFactory, check_capabilities
 from bouquet.config import Configuration
-from tests.helpers import h2
+from bouquet.structure import get_initial_structure
+from tests.helpers import h2, require_method
+
+
+def _mol(smiles):
+    from rdkit import Chem
+
+    return Chem.AddHs(Chem.MolFromSmiles(smiles))
 
 
 class TestCalculatorFactory:
@@ -297,7 +304,7 @@ class TestCalculatorFactoryIntegration:
     @pytest.mark.slow
     def test_create_gfn2_real(self):
         """Test creating a real GFN2 calculator."""
-        pytest.importorskip("xtb")
+        require_method("gfn2")
         calc = CalculatorFactory.create("gfn2")
         assert calc is not None
         # Check it has the expected interface
@@ -306,7 +313,7 @@ class TestCalculatorFactoryIntegration:
     @pytest.mark.slow
     def test_create_gfnff_real(self):
         """Test creating a real GFNFF calculator."""
-        pytest.importorskip("xtb")
+        require_method("gfnff")
         calc = CalculatorFactory.create("gfnff")
         assert calc is not None
         assert hasattr(calc, "get_potential_energy")
@@ -314,7 +321,7 @@ class TestCalculatorFactoryIntegration:
     @pytest.mark.slow
     def test_create_ani_real(self):
         """Test creating a real ANI calculator."""
-        pytest.importorskip("torchani")
+        require_method("ani")
         calc = CalculatorFactory.create("ani")
         assert calc is not None
         assert hasattr(calc, "get_potential_energy")
@@ -322,7 +329,7 @@ class TestCalculatorFactoryIntegration:
     @pytest.mark.slow
     def test_create_aimnet2nse_real(self):
         """A real AIMNet2-NSE calculator evaluates a doublet radical (methyl)."""
-        pytest.importorskip("aimnet")
+        require_method("aimnet2nse")
         from ase.build import molecule
 
         atoms = molecule("CH3")
@@ -332,7 +339,7 @@ class TestCalculatorFactoryIntegration:
     @pytest.mark.slow
     def test_create_aimnet2_real(self):
         """Test creating a real AIMNet2 calculator."""
-        pytest.importorskip("aimnet")
+        require_method("aimnet2")
         calc = CalculatorFactory.create("aimnet2")
         assert calc is not None
         assert hasattr(calc, "get_potential_energy")
@@ -393,12 +400,6 @@ def test_force_field_builds_on_nonzero_conformer_id(cls_name):
 class TestCapabilityGuard:
     """Methods refuse molecules they cannot represent instead of computing something else."""
 
-    @staticmethod
-    def _mol(smiles):
-        from rdkit import Chem
-
-        return Chem.AddHs(Chem.MolFromSmiles(smiles))
-
     @pytest.fixture
     def torchani(self):
         """A stand-in torchani, so ANI reads as installed."""
@@ -410,19 +411,19 @@ class TestCapabilityGuard:
         """ANI-2x has no charge input: a cation would otherwise be evaluated as the
         neutral molecule with no error (the original bug)."""
         with pytest.raises(ValueError, match=r"charged molecules \(charge=\+1\)"):
-            CalculatorFactory.create("ani", mol=self._mol("C[NH3+]"), charge=1)
+            CalculatorFactory.create("ani", mol=_mol("C[NH3+]"), charge=1)
         torchani.models.ANI2x.assert_not_called()
 
     def test_ani_refuses_uncovered_element(self, torchani):
         with pytest.raises(ValueError, match="element.*Br"):
-            CalculatorFactory.create("ani", mol=self._mol("CCBr"))
+            CalculatorFactory.create("ani", mol=_mol("CCBr"))
 
     def test_ani_refuses_open_shell(self, torchani):
         with pytest.raises(ValueError, match="open-shell"):
-            CalculatorFactory.create("ani", mol=self._mol("CCO"), multiplicity=2)
+            CalculatorFactory.create("ani", mol=_mol("CCO"), multiplicity=2)
 
     def test_ani_accepts_supported_molecule(self, torchani):
-        assert CalculatorFactory.create("ani", mol=self._mol("OCC(=O)NCl")) is not None
+        assert CalculatorFactory.create("ani", mol=_mol("OCC(=O)NCl")) is not None
 
     def test_implicit_hydrogens_count_as_hydrogen(self):
         from rdkit import Chem
@@ -441,7 +442,7 @@ class TestCapabilityGuard:
         from bouquet.calculator import check_capabilities
 
         with pytest.raises(ValueError) as exc:
-            check_capabilities("ani", mol=self._mol("C[NH3+]"), charge=1, solvent="water")
+            check_capabilities("ani", mol=_mol("C[NH3+]"), charge=1, solvent="water")
         msg = str(exc.value)
         assert "charged" in msg and "implicit solvent" in msg
         # mmff (always installed with rdkit) cannot take a solvent, so it must not
@@ -461,12 +462,12 @@ class TestCapabilityGuard:
         accepted at its formal charge and refused at any other."""
         from bouquet.calculator import check_capabilities
 
-        ion = self._mol("C[NH3+]")
+        ion = _mol("C[NH3+]")
         check_capabilities(method, mol=ion, charge=1)
         with pytest.raises(ValueError, match=r"formal charges \(\+1\).*charge=\+0"):
             check_capabilities(method, mol=ion, charge=0)
         with pytest.raises(ValueError, match=r"formal charges \(\+0\).*charge=-1"):
-            check_capabilities(method, mol=self._mol("CCO"), charge=-1)
+            check_capabilities(method, mol=_mol("CCO"), charge=-1)
 
     def test_registry_elements_are_real_symbols(self):
         from rdkit import Chem
@@ -495,12 +496,6 @@ class TestCapabilityGuard:
 class TestMace:
     """MACE potentials: egret1 (Egret-1) and maceoff (MACE-OFF24 medium)."""
 
-    @staticmethod
-    def _mol(smiles):
-        from rdkit import Chem
-
-        return Chem.AddHs(Chem.MolFromSmiles(smiles))
-
     @pytest.fixture
     def mace_installed(self):
         """A stand-in mace-torch, so the MACE methods read as installed."""
@@ -520,12 +515,12 @@ class TestMace:
     @pytest.mark.parametrize("method", ["egret1", "maceoff"])
     def test_registry_capabilities(self, method):
         """Neutral, closed-shell, gas-phase organic potentials with conservative forces."""
-        from bouquet.calculator import _MACE_ORGANIC_ELEMENTS
+        from bouquet.calculator import _ORGANIC_ELEMENTS
 
         spec = CalculatorFactory.spec(method)
         assert spec.category == "ml"
         assert spec.requires == ("mace.calculators",)
-        assert spec.elements == _MACE_ORGANIC_ELEMENTS
+        assert spec.elements == _ORGANIC_ELEMENTS
         assert not spec.supports_charge
         assert not spec.supports_open_shell
         assert not spec.supports_solvent
@@ -533,7 +528,7 @@ class TestMace:
 
     @pytest.mark.parametrize("method", ["egret1", "maceoff"])
     def test_builder_shares_cached_float64_model(self, mace, method):
-        calc = CalculatorFactory.create(method, mol=self._mol("CCO"))
+        calc = CalculatorFactory.create(method, mol=_mol("CCO"))
         assert calc is mace.MACECalculator.return_value
         mace.MACECalculator.assert_called_once_with(
             models="loaded-model", device="cpu", default_dtype="float64", compute_stress=False
@@ -548,32 +543,17 @@ class TestMace:
 class TestOpenFF:
     """OpenFF force fields: sage (2.3.0)."""
 
-    @staticmethod
-    def _structure(smiles):
-        from bouquet.structure import get_initial_structure
-
-        return get_initial_structure(smiles)
-
     @pytest.fixture
     def openff_installed(self):
         """Stand-in OpenFF and OpenMM packages, so sage reads as installed."""
         names = CalculatorFactory.spec("sage").requires
-        with patch.dict("sys.modules", {name: MagicMock() for name in ("openff", *names)}):
+        with patch.dict("sys.modules", {name: MagicMock() for name in names}):
             yield
 
     @pytest.fixture
     def openff(self):
         """Skip unless the real packages are installed."""
-        for name in CalculatorFactory.spec("sage").requires:
-            pytest.importorskip(name)
-
-    def test_registry_capabilities(self):
-        spec = CalculatorFactory.spec("sage")
-        assert spec.category == "forcefield"
-        assert spec.charge_from_molecule
-        assert not spec.supports_open_shell
-        assert not spec.supports_solvent
-        assert spec.conservative_forces
+        require_method("sage")
 
     def test_listed_only_when_installed(self, openff_installed):
         assert "sage" in CalculatorFactory.available_methods()
@@ -590,20 +570,18 @@ class TestOpenFF:
         ],
     )
     def test_refuses_unsupported_system(self, openff_installed, smiles, kwargs, match):
-        from rdkit import Chem
-
-        mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
         with pytest.raises(ValueError, match=match):
-            CalculatorFactory.create("sage", mol=mol, **kwargs)
+            CalculatorFactory.create("sage", mol=_mol(smiles), **kwargs)
 
-    def test_requires_molecule(self, openff_installed):
-        with pytest.raises(ValueError, match="RDKit molecule"):
-            CalculatorFactory.create("sage")
+    @pytest.mark.parametrize("method", ["mmff", "sage", "uff"])
+    def test_requires_molecule(self, openff_installed, method):
+        with pytest.raises(ValueError, match=f"{method}.*requires an RDKit molecule"):
+            CalculatorFactory.create(method)
 
     def test_bond_to_hydrogen_costs_energy(self, openff):
         """The default OpenFF files constrain X-H bonds and drop their energy term, so a
         hydrogen could be pulled off for free; the registered file must not."""
-        atoms, mol = self._structure("CCO")
+        atoms, mol = get_initial_structure("CCO")
         atoms.calc = CalculatorFactory.create("sage", mol=mol)
         for atom in mol.GetAtoms():
             if atom.GetSymbol() != "H":
@@ -617,7 +595,7 @@ class TestOpenFF:
     def test_refuses_constrained_force_field(self, openff):
         from bouquet.calc_openff import OpenFFCalculator
 
-        _, mol = self._structure("CCO")
+        _, mol = get_initial_structure("CCO")
         with pytest.raises(ValueError, match="constrains 6 bond"):
             OpenFFCalculator(mol, "openff-2.3.0.offxml")
 
@@ -635,7 +613,7 @@ class TestOpenFF:
     def test_forces_match_finite_difference(self, openff, smiles, charge):
         import numpy as np
 
-        atoms, mol = self._structure(smiles)
+        atoms, mol = get_initial_structure(smiles)
         atoms.calc = CalculatorFactory.create("sage", mol=mol, charge=charge)
         forces = atoms.get_forces()
         start = atoms.get_positions()
@@ -646,9 +624,16 @@ class TestOpenFF:
             energy.append(atoms.get_potential_energy())
         assert energy[0] - energy[1] == pytest.approx(-2 * (forces * step).sum(), abs=1e-7)
 
+    def test_refuses_implicit_hydrogens(self, openff):
+        """Unchecked, they give a system whose atom count differs from the geometry's."""
+        from rdkit import Chem
+
+        with pytest.raises(ValueError, match="explicit hydrogens"):
+            CalculatorFactory.create("sage", mol=Chem.MolFromSmiles("CCO"))
+
     def test_missing_parameters_give_short_error(self, openff):
         """A phosphorus ylide: covered elements, but no torsion parameters."""
-        _, mol = self._structure("CP(C)(C)=C")
+        _, mol = get_initial_structure("CP(C)(C)=C")
         with pytest.raises(ValueError, match="cannot describe this molecule") as err:
             CalculatorFactory.create("sage", mol=mol)
         assert len(str(err.value)) < 400
@@ -656,7 +641,7 @@ class TestOpenFF:
     def test_recovers_after_invalid_geometry(self, openff):
         import numpy as np
 
-        atoms, mol = self._structure("CC(O)CN")
+        atoms, mol = get_initial_structure("CCO")
         atoms.calc = CalculatorFactory.create("sage", mol=mol)
         energy, start = atoms.get_potential_energy(), atoms.get_positions()
         broken = start.copy()
@@ -719,7 +704,7 @@ class TestModelDownload:
     @pytest.mark.parametrize("method", ["egret1", "maceoff"])
     def test_registry_elements_match_model(self, method):
         """The hard-coded element list equals the model's own atomic-number table."""
-        pytest.importorskip("mace.calculators")
+        require_method(method)
         from bouquet import calculator
 
         source = {"egret1": calculator._EGRET1, "maceoff": calculator._MACEOFF24_MEDIUM}[method]

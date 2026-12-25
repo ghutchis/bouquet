@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from ase import Atoms
 from ase.calculators.calculator import CalculationFailed, Calculator, all_changes
 
+from bouquet.calculator import CalculatorFactory
 from bouquet.solver import OptimizationState
 from bouquet.topology import dihedral_angles
 
@@ -13,6 +15,12 @@ from bouquet.topology import dihedral_angles
 def h2(length: float) -> Atoms:
     """A two-atom placeholder molecule with a tunable bond length."""
     return Atoms("H2", positions=[[0, 0, 0], [0, 0, length]])
+
+
+def require_method(method: str) -> None:
+    """Skip the test unless the packages `method` needs are installed."""
+    for module in CalculatorFactory.spec(method).requires:
+        pytest.importorskip(module)
 
 
 class FailingCalculator(Calculator):

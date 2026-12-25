@@ -11581,7 +11581,6 @@ packages:
   - openff-toolkit>=0.19.1 ; python_full_version >= '3.12' and python_full_version < '3.15' and extra == 'openff'
   - openff-interchange>=0.5.5 ; python_full_version >= '3.12' and python_full_version < '3.15' and extra == 'openff'
   - openff-nagl>=0.6.1 ; python_full_version >= '3.12' and python_full_version < '3.15' and extra == 'openff'
-  - openff-nagl-models ; python_full_version >= '3.12' and python_full_version < '3.15' and extra == 'openff'
   - openff-forcefields>=2026.1.0 ; python_full_version >= '3.12' and python_full_version < '3.15' and extra == 'openff'
   - openmm>=8 ; python_full_version >= '3.12' and python_full_version < '3.15' and extra == 'openff'
   - torchani ; extra == 'all'

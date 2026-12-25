@@ -2,22 +2,18 @@
 
 from __future__ import annotations
 
-# numpy/rdkit are only touched inside method bodies once annotations are strings
-# (the ASE Calculator base class still loads eagerly). Python 3.15+.
-__lazy_modules__ = [
-    "numpy",
-    "rdkit",
-]
-
 from functools import cache
 from textwrap import shorten
+from typing import TYPE_CHECKING
 
-import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
 from ase.units import kJ, mol, nm
-from rdkit import Chem
+
+if TYPE_CHECKING:
+    from rdkit import Chem
 
 _KJ_PER_MOL = kJ / mol  # in eV
+_KJ_PER_MOL_NM = _KJ_PER_MOL / nm  # in eV/Å
 
 
 @cache
@@ -74,6 +70,9 @@ class OpenFFCalculator(Calculator):
         from openff.toolkit import Molecule
         from openff.toolkit.utils.exceptions import OpenFFToolkitException
 
+        # Otherwise OpenFF adds them itself, and the system has more atoms than `mol`.
+        if any(atom.GetTotalNumHs() for atom in mol.GetAtoms()):
+            raise ValueError("OpenFF needs a molecule with explicit hydrogens")
         try:
             # Undefined stereocenters are fine: the parameters do not depend on them.
             molecule = Molecule.from_rdkit(mol, allow_undefined_stereo=True)
@@ -89,20 +88,16 @@ class OpenFFCalculator(Calculator):
         properties: list[str] | None = None,
         system_changes=all_changes,
     ):
-        """Calculate energy (and optionally forces) using the force field."""
-        if properties is None:
-            properties = ["energy"]
+        """Calculate energy and forces, whichever was asked for: forces are nearly free,
+        and a relaxation wants them next at the geometry it has just scored."""
         super().calculate(atoms, properties, system_changes)
 
         from openmm import unit
 
-        forces = "forces" in properties
-        self._context.setPositions(self.atoms.get_positions() / nm)
-        state = self._context.getState(getEnergy=True, getForces=forces)
-        energy = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+        self._context.setPositions(self.atoms.positions / nm)
+        state = self._context.getState(getEnergy=True, getForces=True)
+        # The MD unit system is kJ/mol and nm.
+        energy = state.getPotentialEnergy().value_in_unit_system(unit.md_unit_system)
+        forces = state.getForces(asNumpy=True).value_in_unit_system(unit.md_unit_system)
         self.results["energy"] = energy * _KJ_PER_MOL
-        if forces:
-            values = state.getForces(asNumpy=True).value_in_unit(
-                unit.kilojoule_per_mole / unit.nanometer
-            )
-            self.results["forces"] = np.asarray(values) * (_KJ_PER_MOL / nm)
+        self.results["forces"] = forces * _KJ_PER_MOL_NM
