@@ -178,14 +178,13 @@ def prepare(config: Configuration) -> PreparedRun:
     # that cannot represent this molecule (elements, charge, spin). The energy
     # calculator scores the start-structure candidates (single points only).
     calc = CalculatorFactory.from_config(config, for_optimizer=False, mol=mol)
-    # One method in both roles shares one calculator, so the energy (and forces) that a
-    # relaxation ends on are reused instead of computed again.
-    relax_calc = (
-        calc
-        if config.optimizer_method == config.energy_method
-        else CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
-    )
+    relax_calc = CalculatorFactory.from_config(config, for_optimizer=True, mol=mol)
     init_atoms, _ = select_initial_structure(candidates, calc)
+    # One method in both roles shares one calculator, so the energy (and forces) that a
+    # relaxation ends on are reused instead of computed again. Share the one that has not
+    # scored the candidates: GFN-FF keeps the bonds of the first geometry it evaluates.
+    if config.optimizer_method == config.energy_method:
+        calc = relax_calc
 
     # Drop trivial H-only C3 tops when relaxing (unless --no-drop-h-rotors).
     dihedrals = detect_dihedrals(mol, drop_h_c3=config.drop_h_c3 and config.relax)
