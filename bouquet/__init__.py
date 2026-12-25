@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 # does not eagerly drag in torch/botorch/rdkit/ase.
 __lazy_modules__ = [
     "bouquet.assess",
+    "bouquet.calc_openff",
     "bouquet.calc_rdkit",
     "bouquet.calculator",
     "bouquet.clash",
@@ -45,6 +46,7 @@ _SUBMODULES = frozenset(name.split(".", 1)[1] for name in __lazy_modules__)
 if TYPE_CHECKING:  # keep static analyzers / IDEs aware of the attributes
     from . import (
         assess,
+        calc_openff,
         calc_rdkit,
         calculator,
         clash,

@@ -18,6 +18,7 @@ from bouquet.gradients import (
 )
 from bouquet.structure import get_initial_structure
 from bouquet.topology import detect_dihedrals, dihedral_angles
+from tests.helpers import require_method
 
 
 @pytest.fixture
@@ -41,8 +42,8 @@ def _finite_difference_gradient(atoms, di, mol, calc_class, delta_deg=0.5):
     """Central finite-difference dE/dtheta (eV/rad) for one rigid-rotation dihedral.
 
     Rigidly rotates the dihedral by ``+/- delta_deg`` (the same group rotation
-    bouquet uses to set a torsion) and differences the ``calc_class`` energy. A
-    fresh calculator is built per probe so no result is served from cache.
+    bouquet uses to set a torsion) and differences the energy of ``calc_class(mol)``.
+    That may return one shared calculator: ASE drops its cache when atoms move.
     """
     angle = atoms.get_dihedral(*di.chain)
 
@@ -273,16 +274,22 @@ class TestEvaluateEnergyWithGradient:
         assert np.all(np.isnan(grad))
 
 
-class TestMaceTorsionGradients:
-    """MACE forces are autograd derivatives of the energy, so the projected torsion
-    gradient must match a finite difference of the energy (what --use-gradients
-    assumes). Slow: needs mace-torch and downloads the model weights once."""
+class TestOptionalMethodTorsionGradients:
+    """The projected torsion gradient must match a finite difference of the energy (what
+    --use-gradients assumes). The MACE methods are slow: they download the model weights
+    once."""
 
-    @pytest.mark.slow
-    @pytest.mark.parametrize("method", ["egret1", "maceoff"])
+    @pytest.mark.parametrize(
+        "method",
+        [
+            pytest.param("egret1", marks=pytest.mark.slow),
+            pytest.param("maceoff", marks=pytest.mark.slow),
+            "sage",
+        ],
+    )
     @pytest.mark.parametrize("smiles", ["CCCC", "OCCO", "CC(=O)NCC"])
     def test_projected_gradient_matches_finite_difference(self, method, smiles):
-        pytest.importorskip("mace.calculators")
+        require_method(method)
         from bouquet.calculator import CalculatorFactory
 
         atoms, mol = get_initial_structure(smiles)
@@ -291,10 +298,8 @@ class TestMaceTorsionGradients:
         for offset, di in zip((40.0, 95.0, 155.0, 205.0), dihedrals, strict=False):
             atoms.set_dihedral(*di.chain, offset, indices=di.group)
 
-        def build(mol):
-            return CalculatorFactory.create(method, mol=mol)
-
-        grad = compute_torsion_gradient(atoms, dihedrals, build(mol))
+        calc = CalculatorFactory.create(method, mol=mol)
+        grad = compute_torsion_gradient(atoms, dihedrals, calc)
         for i, di in enumerate(dihedrals):
-            fd = _finite_difference_gradient(atoms, di, mol, build)
+            fd = _finite_difference_gradient(atoms, di, mol, lambda _: calc)
             assert grad[i] == pytest.approx(fd, rel=1e-2, abs=1e-4)

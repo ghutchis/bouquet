@@ -1,7 +1,7 @@
 """Factory for creating ASE calculators with capability detection.
 
 To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()/
-_mace() factories) and register it in _build_full_registry(), declaring its capabilities
+_openff()/_mace() factories) and register it in _build_full_registry(), declaring its capabilities
 on the MethodSpec; builders need no capability checks of their own.
 """
 
@@ -39,6 +39,7 @@ class MethodSpec:
     requires: tuple[str, ...] = ()  # importable Python modules
     executables: tuple[str, ...] = ()  # CLI tools that must be on PATH (e.g. gcp)
     description: str = ""
+    requires_mol: bool = False  # built from the RDKit molecule, not just the Atoms
     # ---- Capabilities: a method refuses what it cannot represent (check_capabilities)
     # rather than silently computing something else (e.g. ANI-2x has no charge input).
     elements: frozenset[str] | None = None  # element symbols covered; None = any
@@ -64,6 +65,9 @@ _ANI2X_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "S", "Cl"})
 _AIMNET2_ELEMENTS = frozenset(
     {"H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "As", "Se", "Br", "I"}
 )
+# Covered alike by the MACE models (test_calculator checks their atomic-number tables, so
+# a new checkpoint cannot drift out of sync) and, covalently bound, by OpenFF 2.x.
+_ORGANIC_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "P", "S", "Cl", "Br", "I"})
 # xtb-python's solvent names (xtb.utils). It looks any other name up as None and runs in
 # the gas phase without a word, so names are checked here first.
 _XTB_SOLVENTS = frozenset(
@@ -383,15 +387,24 @@ def _psi4(method: str, basis: str | None = None):
     return builder
 
 
-def _rdkit(class_name: str, label: str):
+def _rdkit(class_name: str):
     """Registry builder for an RDKit force field (needs the RDKit molecule)."""
 
     def builder(mol, num_threads, charge, multiplicity, solvent):
-        if mol is None:
-            raise ValueError(f"{label} requires RDKit molecule")
         import bouquet.calc_rdkit
 
         return getattr(bouquet.calc_rdkit, class_name)(mol)
+
+    return builder
+
+
+def _openff(offxml: str):
+    """Registry builder for an OpenFF force field (needs the RDKit molecule)."""
+
+    def builder(mol, num_threads, charge, multiplicity, solvent):
+        from bouquet.calc_openff import OpenFFCalculator
+
+        return OpenFFCalculator(mol, offxml)
 
     return builder
 
@@ -427,9 +440,6 @@ _MACEOFF24_MEDIUM = _ModelFile(
     "91a78c5a9c300d1104700d9352c8bfe449227737/mace_off24/MACE-OFF24_medium.model",
     sha256="e5ccf5837f685899811a68754e7c994393bfd1a81720393b03c643b46c70bc69",
 )
-# Both models' atomic-number tables (test_calculator checks this against the
-# loaded models, so a new checkpoint cannot drift out of sync with it).
-_MACE_ORGANIC_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "P", "S", "Cl", "Br", "I"})
 
 
 def model_cache_dir() -> Path:
@@ -532,7 +542,7 @@ def _mace_spec(source: _ModelFile, description: str) -> MethodSpec:
         category="ml",
         requires=("mace.calculators",),
         description=description,
-        elements=_MACE_ORGANIC_ELEMENTS,
+        elements=_ORGANIC_ELEMENTS,
         supports_charge=False,
         supports_open_shell=False,
         supports_solvent=False,
@@ -648,22 +658,45 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         ),
         # ---- RDKit ----------------------------------------------------------
         "mmff": MethodSpec(
-            builder=_rdkit("RDKitMMFFCalculator", "MMFF"),
+            builder=_rdkit("RDKitMMFFCalculator"),
             category="forcefield",
             requires=("rdkit",),
             description="MMFF94 force field",
             # Unsupported atom types are refused by RDKit's own parameter setup. The
             # force field is built from the molecule's bonds and formal charges, so it
             # has no spin input and no way to take a different net charge.
+            requires_mol=True,
             charge_from_molecule=True,
             supports_open_shell=False,
             supports_solvent=False,
         ),
         "uff": MethodSpec(
-            builder=_rdkit("RDKitUFFCalculator", "UFF"),
+            builder=_rdkit("RDKitUFFCalculator"),
             category="forcefield",
             requires=("rdkit",),
             description="Universal force field",
+            requires_mol=True,
+            charge_from_molecule=True,
+            supports_open_shell=False,
+            supports_solvent=False,
+        ),
+        # ---- OpenFF ---------------------------------------------------------
+        # Named by force field, not "openff", so that a method name always means the
+        # same energies. The unconstrained files keep the X-H bond terms.
+        "sage": MethodSpec(
+            builder=_openff("openff_unconstrained-2.3.0.offxml"),
+            category="forcefield",
+            requires=(
+                "openff.toolkit",
+                "openff.interchange",
+                "openff.nagl",
+                "openff.nagl_models",  # charge model weights
+                "openforcefields",  # force field files
+                "openmm",
+            ),
+            description="OpenFF 2.3.0 (Sage) small-molecule force field",
+            elements=_ORGANIC_ELEMENTS,
+            requires_mol=True,
             charge_from_molecule=True,
             supports_open_shell=False,
             supports_solvent=False,
@@ -709,6 +742,8 @@ class CalculatorFactory:
             available = ", ".join(cls.available_methods())
             raise ValueError(f"Method '{method}' is not available. Available methods: {available}")
 
+        if mol is None and spec.requires_mol:
+            raise ValueError(f"Method '{method}' requires an RDKit molecule")
         check_capabilities(
             method, mol=mol, charge=charge, multiplicity=multiplicity, solvent=solvent
         )
