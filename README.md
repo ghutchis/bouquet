@@ -58,12 +58,15 @@ input molecule. It is an optional extra for Python 3.12-3.14:
 
 ```bash
 pip install '.[openff]'   # or: pixi install -e openff
-bouquet --smiles "C([C@@H](C(=O)O)N)S" --energy gfn2 --optimizer sage
+bouquet --smiles "C([C@@H](C(=O)O)N)S" --method sage
 ```
 
 It covers closed-shell molecules in the gas phase, charged ones included (elements H, C,
 N, O, F, P, S, Cl, Br, I). Unusual functional groups without parameters are refused with
 an error.
+
+To score with GFN2-xTB instead, use `--energy gfn2 --optimizer sage`. That also needs
+`xtb-python`, which the pixi environments include and `pip` does not install.
 
 ## Use
 
