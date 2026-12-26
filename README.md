@@ -35,8 +35,8 @@ The machine-learned potentials are optional extras, each a drop-in `--energy` /
 | `ani` | ANI-2x | `pip install '.[ani]'` |
 | `aimnet2`, `aimnet2nse` | AIMNet2 (closed-shell / open-shell) | `pip install '.[aimnet]'` |
 | `egret1` | [Egret-1](https://github.com/rowansci/egret-public) (MIT) | `pip install '.[mace]'` or `pixi install -e mace` |
-| `uma` | [UMA-S 1.2.1](https://huggingface.co/facebook/UMA) (gated weights, FAIR Chemistry License) | `pip install '.[uma]'` or `pixi install -e uma` |
 | `maceoff` | [MACE-OFF24](https://github.com/ACEsuit/mace-off) medium (academic, non-commercial license) | `pip install '.[mace]'` or `pixi install -e mace` |
+| `uma` | [UMA-S 1.2.1](https://huggingface.co/facebook/UMA) (gated weights, FAIR Chemistry License) | `pip install '.[uma]'` or `pixi install -e uma` |
 
 ```bash
 bouquet --smiles "C([C@@H](C(=O)O)N)S" --method egret1 --use-gradients
@@ -51,12 +51,10 @@ cover neutral, closed-shell molecules in the gas phase (elements H, C, N, O, F, 
 S, Cl, Br, I); bouquet refuses anything else with an error instead of computing
 the wrong system.
 
-`uma` is Meta's UMA-S 1.2.1, run on its molecular (`omol`) task. It covers H to Bi, charged
-and open-shell molecules included, in the gas phase. To download the weights, request
-access on the [model page](https://huggingface.co/facebook/UMA), then log in with
-`hf auth login` or set `HF_TOKEN`. On an A100, H100, H200, GB200 or GB300 GPU it uses
-fairchem's fast `md` mode. That mode does not run anywhere else, so other GPUs and the CPU
-use the general model in double precision, which is much slower on a CPU. It cannot share an
+`uma` covers H to Bi in the gas phase, charged and open-shell molecules included. Its
+weights are gated: request access on the [model page](https://huggingface.co/facebook/UMA),
+then run `hf auth login` or set `HF_TOKEN`. It is fast only on an A100, H100, H200, GB200 or
+GB300 GPU; elsewhere it runs in double precision, which is slow on a CPU. It cannot share an
 environment with the MACE models (`e3nn` versions conflict), so `.[all]` leaves it out.
 
 ### OpenFF force field

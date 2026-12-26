@@ -552,12 +552,13 @@ def _mace_spec(source: _ModelFile, description: str) -> MethodSpec:
 
 
 def _uma(model: str):
-    """Registry builder for a UMA model (charge and multiplicity go to its constructor)."""
+    """Registry builder for a UMA model (needs the RDKit molecule for its composition;
+    charge and multiplicity go to its constructor)."""
 
     def builder(mol, num_threads, charge, multiplicity, solvent):
         from bouquet.calc_uma import UMACalculator
 
-        return UMACalculator(model, charge=charge, multiplicity=multiplicity)
+        return UMACalculator(model, mol, charge, multiplicity)
 
     return builder
 
@@ -605,6 +606,7 @@ def _build_full_registry() -> dict[str, MethodSpec]:
             requires=("fairchem.core",),
             description="UMA-S 1.2.1 potential (Meta, ωB97M-V; gated weights)",
             elements=_OMOL25_ELEMENTS,
+            requires_mol=True,
             supports_solvent=False,
         ),
         # ---- xTB -------------------------------------------------------------

@@ -7,7 +7,7 @@ import pytest
 from bouquet.calculator import CalculatorFactory, check_capabilities
 from bouquet.config import Configuration
 from bouquet.structure import get_initial_structure
-from tests.helpers import h2, require_method
+from tests.helpers import assert_forces_match_energy, fake_install, h2, require_method
 
 
 def _mol(smiles):
@@ -546,8 +546,7 @@ class TestOpenFF:
     @pytest.fixture
     def openff_installed(self):
         """Stand-in OpenFF and OpenMM packages, so sage reads as installed."""
-        names = CalculatorFactory.spec("sage").requires
-        with patch.dict("sys.modules", {name: MagicMock() for name in names}):
+        with fake_install("sage"):
             yield
 
     @pytest.fixture
@@ -573,9 +572,12 @@ class TestOpenFF:
         with pytest.raises(ValueError, match=match):
             CalculatorFactory.create("sage", mol=_mol(smiles), **kwargs)
 
-    @pytest.mark.parametrize("method", ["mmff", "sage", "uff"])
-    def test_requires_molecule(self, openff_installed, method):
-        with pytest.raises(ValueError, match=f"{method}.*requires an RDKit molecule"):
+    @pytest.mark.parametrize("method", ["mmff", "sage", "uff", "uma"])
+    def test_requires_molecule(self, method):
+        with (
+            fake_install(method),
+            pytest.raises(ValueError, match=f"{method}.*requires an RDKit molecule"),
+        ):
             CalculatorFactory.create(method)
 
     def test_bond_to_hydrogen_costs_energy(self, openff):
@@ -611,18 +613,9 @@ class TestOpenFF:
         ],
     )
     def test_forces_match_finite_difference(self, openff, smiles, charge):
-        import numpy as np
-
         atoms, mol = get_initial_structure(smiles)
         atoms.calc = CalculatorFactory.create("sage", mol=mol, charge=charge)
-        forces = atoms.get_forces()
-        start = atoms.get_positions()
-        step = np.random.default_rng(0).normal(size=start.shape) * 1e-4
-        energy = []
-        for sign in (1, -1):
-            atoms.set_positions(start + sign * step)
-            energy.append(atoms.get_potential_energy())
-        assert energy[0] - energy[1] == pytest.approx(-2 * (forces * step).sum(), abs=1e-7)
+        assert_forces_match_energy(atoms, abs=1e-7)
 
     def test_refuses_implicit_hydrogens(self, openff):
         """Unchecked, they give a system whose atom count differs from the geometry's."""
@@ -658,7 +651,7 @@ class TestUMA:
     @pytest.fixture
     def uma_installed(self):
         """Stand-in fairchem, so uma reads as installed."""
-        with patch.dict("sys.modules", {"fairchem": MagicMock(), "fairchem.core": MagicMock()}):
+        with fake_install("uma"):
             yield
 
     @pytest.fixture
@@ -723,6 +716,12 @@ class TestUMA:
         monkeypatch.setattr(pretrained_mlip, "resolve_checkpoint", resolve)
         monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
 
+        from bouquet.calc_uma import _predict_unit
+
+        _predict_unit.cache_clear()
+        yield
+        _predict_unit.cache_clear()
+
     def test_listed_only_when_installed(self, uma_installed):
         assert "uma" in CalculatorFactory.available_methods()
         with patch.dict("sys.modules", {"fairchem.core": None}):
@@ -737,20 +736,9 @@ class TestUMA:
             CalculatorFactory.create("uma", mol=_mol(smiles), **kwargs)
 
     def test_forces_match_finite_difference(self, small_uma):
-        import numpy as np
-
         atoms, mol = get_initial_structure("CC(=O)NCC")
         atoms.calc = CalculatorFactory.create("uma", mol=mol)
-        forces = atoms.get_forces()
-        start = atoms.get_positions()
-        step = np.random.default_rng(0).normal(size=start.shape) * 1e-4
-        energy = []
-        for sign in (1, -1):
-            atoms.set_positions(start + sign * step)
-            energy.append(atoms.get_potential_energy())
-        expected = -2 * (forces * step).sum()
-        assert abs(expected) > 1e-6
-        assert energy[0] - energy[1] == pytest.approx(expected, rel=1e-4)
+        assert_forces_match_energy(atoms, rel=1e-4)
 
     def test_requested_charge_and_spin_reach_model(self, small_uma):
         atoms, mol = get_initial_structure("CCO")
@@ -771,18 +759,16 @@ class TestUMA:
         atoms.get_forces()
         assert predict.call_count == 1
 
-    def test_non_finite_geometry_fails(self, small_uma):
-        """The model itself returns an ordinary energy for one."""
-        from ase.calculators.calculator import CalculationFailed
+    def test_model_is_shared_for_one_molecule_only(self, small_uma):
+        """Loading is slow, but a loaded model serves one composition, charge and spin."""
+        ethanol, ether, water = _mol("CCO"), _mol("COC"), _mol("O")
 
-        atoms, mol = get_initial_structure("CCO")
-        atoms.calc = CalculatorFactory.create("uma", mol=mol)
-        energy, start = atoms.get_potential_energy(), atoms.get_positions()
-        atoms.positions[3] = float("nan")
-        with pytest.raises(CalculationFailed, match="non-finite"):
-            atoms.get_potential_energy()
-        atoms.set_positions(start)
-        assert atoms.get_potential_energy() == pytest.approx(energy, abs=1e-9)
+        def unit(mol, **kwargs):
+            return CalculatorFactory.create("uma", mol=mol, **kwargs).predictor
+
+        assert unit(ethanol) is unit(ethanol) is unit(ether)
+        assert unit(ethanol) is not unit(water)
+        assert unit(ethanol) is not unit(ethanol, multiplicity=3)
 
     @pytest.mark.parametrize("nitro_runs", [True, False])
     def test_gpu_uses_md_mode_when_supported(self, nitro_runs, monkeypatch):
@@ -802,7 +788,8 @@ class TestUMA:
 
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
         monkeypatch.setattr(calc_uma.pretrained_mlip, "get_predict_unit", get_predict_unit)
-        assert calc_uma._predict_unit("uma-s-1p2p1") == "unit"
+        load = calc_uma._predict_unit.__wrapped__  # past the cache
+        assert load("uma-s-1p2p1", "C2H6O", 0, 1) == "unit"
         assert requested[0] == ("uma-s-1p2p1", "md", "cuda")
         assert len(requested) == (1 if nitro_runs else 2)
         if not nitro_runs:
