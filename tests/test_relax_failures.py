@@ -9,6 +9,8 @@ the sentinel failure energy, not propagated -- an uncaught exception there
 crashes the whole run.
 """
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -231,3 +233,16 @@ def test_relax_structure_leaves_its_input_alone():
         _, relaxed = relax_structure(atoms, calc, calc, steps)
         assert not np.allclose(relaxed.positions, before)
         np.testing.assert_array_equal(atoms.positions, before)
+
+
+def test_non_finite_geometry_is_a_failed_evaluation():
+    """ML potentials give an ordinary energy for one: an atom at NaN has no neighbours."""
+    from bouquet.assess import is_failed, single_point
+
+    calc = MagicMock()
+    calc.get_potential_energy.return_value = -10.0
+    atoms = h2(0.74)
+    assert single_point(atoms, calc) == -10.0
+    atoms.positions[1] = np.nan
+    assert is_failed(single_point(atoms, calc))
+    calc.reset.assert_called_once()

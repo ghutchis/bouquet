@@ -36,6 +36,7 @@ The machine-learned potentials are optional extras, each a drop-in `--energy` /
 | `aimnet2`, `aimnet2nse` | AIMNet2 (closed-shell / open-shell) | `pip install '.[aimnet]'` |
 | `egret1` | [Egret-1](https://github.com/rowansci/egret-public) (MIT) | `pip install '.[mace]'` or `pixi install -e mace` |
 | `maceoff` | [MACE-OFF24](https://github.com/ACEsuit/mace-off) medium (academic, non-commercial license) | `pip install '.[mace]'` or `pixi install -e mace` |
+| `uma` | [UMA-S 1.2.1](https://huggingface.co/facebook/UMA) (gated weights, FAIR Chemistry License) | `pip install '.[uma]'` or `pixi install -e uma` |
 
 ```bash
 bouquet --smiles "C([C@@H](C(=O)O)N)S" --method egret1 --use-gradients
@@ -49,6 +50,12 @@ when one is available and otherwise on the CPU. Like ANI-2x, Egret-1 and MACE-OF
 cover neutral, closed-shell molecules in the gas phase (elements H, C, N, O, F, P,
 S, Cl, Br, I); bouquet refuses anything else with an error instead of computing
 the wrong system.
+
+`uma` covers H to Bi in the gas phase, charged and open-shell molecules included. Its
+weights are gated: request access on the [model page](https://huggingface.co/facebook/UMA),
+then run `hf auth login` or set `HF_TOKEN`. It is fast only on an A100, H100, H200, GB200 or
+GB300 GPU; elsewhere it runs in double precision, which is slow on a CPU. It cannot share an
+environment with the MACE models (`e3nn` versions conflict), so `.[all]` leaves it out.
 
 ### OpenFF force field
 
@@ -110,7 +117,7 @@ Call `bouquet --help` for the full list. The most useful flags:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--method` | — | Shorthand setting both `--energy` and `--optimizer` |
-| `--energy` | `gfn2` | Energy method (`aimnet2`, `aimnet2nse`, `ani`, `b3lyp`, `b973c`, `egret1`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `maceoff`, `mmff`, `mp2`, `r2scan3c`, `sage`, `uff`, `wb97x`; run `--list-methods` for installed ones) |
+| `--energy` | `gfn2` | Energy method (`aimnet2`, `aimnet2nse`, `ani`, `b3lyp`, `b973c`, `egret1`, `gfn0`, `gfn2`, `gfnff`, `hf3c`, `maceoff`, `mmff`, `mp2`, `r2scan3c`, `sage`, `uff`, `uma`, `wb97x`; run `--list-methods` for installed ones) |
 | `--optimizer` | `gfnff` | Method used for geometry relaxation |
 | `--relax` / `--no-relax` | on | Relax non-dihedral degrees of freedom before scoring each energy |
 | `--charge` / `--spin` | auto | Total molecular charge and spin multiplicity (`2S+1`) |

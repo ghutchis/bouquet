@@ -1,7 +1,7 @@
 """Factory for creating ASE calculators with capability detection.
 
-To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()/
-_openff()/_mace() factories) and register it in _build_full_registry(), declaring its capabilities
+To add a calculator, write a builder (see _ani() or the _xtb()/_psi4()/_rdkit()/_openff()/
+_mace()/_uma() factories) and register it in _build_full_registry(), declaring its capabilities
 on the MethodSpec; builders need no capability checks of their own.
 """
 
@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from ase.data import chemical_symbols
 
 if TYPE_CHECKING:
     from ase import Atoms
@@ -68,6 +70,8 @@ _AIMNET2_ELEMENTS = frozenset(
 # Covered alike by the MACE models (test_calculator checks their atomic-number tables, so
 # a new checkpoint cannot drift out of sync) and, covalently bound, by OpenFF 2.x.
 _ORGANIC_ELEMENTS = frozenset({"H", "C", "N", "O", "F", "P", "S", "Cl", "Br", "I"})
+# UMA's molecular training set (OMol25) spans H to Bi.
+_OMOL25_ELEMENTS = frozenset(chemical_symbols[1:84])
 # xtb-python's solvent names (xtb.utils). It looks any other name up as None and runs in
 # the gas phase without a word, so names are checked here first.
 _XTB_SOLVENTS = frozenset(
@@ -508,8 +512,6 @@ def _mace_model(source: _ModelFile):
 
 def _mace_elements(source: _ModelFile) -> frozenset[str]:
     """Element symbols in a MACE model's own atomic-number table."""
-    from ase.data import chemical_symbols
-
     return frozenset(chemical_symbols[int(z)] for z in _mace_model(source).atomic_numbers)
 
 
@@ -549,6 +551,18 @@ def _mace_spec(source: _ModelFile, description: str) -> MethodSpec:
     )
 
 
+def _uma(model: str):
+    """Registry builder for a UMA model (needs the RDKit molecule for its composition;
+    charge and multiplicity go to its constructor)."""
+
+    def builder(mol, num_threads, charge, multiplicity, solvent):
+        from bouquet.calc_uma import UMACalculator
+
+        return UMACalculator(model, mol, charge, multiplicity)
+
+    return builder
+
+
 # ---- Full registry ----------------------------------------------------------
 
 
@@ -585,6 +599,15 @@ def _build_full_registry() -> dict[str, MethodSpec]:
         "egret1": _mace_spec(_EGRET1, "Egret-1 MACE potential (Rowan, ωB97M-D3BJ)"),
         "maceoff": _mace_spec(
             _MACEOFF24_MEDIUM, "MACE-OFF24 medium potential (ωB97M-D3BJ; academic license)"
+        ),
+        "uma": MethodSpec(
+            builder=_uma("uma-s-1p2p1"),
+            category="ml",
+            requires=("fairchem.core",),
+            description="UMA-S 1.2.1 potential (Meta, ωB97M-V; gated weights)",
+            elements=_OMOL25_ELEMENTS,
+            requires_mol=True,
+            supports_solvent=False,
         ),
         # ---- xTB -------------------------------------------------------------
         "gfn2": MethodSpec(

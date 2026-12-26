@@ -7,7 +7,7 @@ import pytest
 from bouquet.calculator import CalculatorFactory, check_capabilities
 from bouquet.config import Configuration
 from bouquet.structure import get_initial_structure
-from tests.helpers import h2, require_method
+from tests.helpers import assert_forces_match_energy, fake_install, h2, require_method
 
 
 def _mol(smiles):
@@ -546,8 +546,7 @@ class TestOpenFF:
     @pytest.fixture
     def openff_installed(self):
         """Stand-in OpenFF and OpenMM packages, so sage reads as installed."""
-        names = CalculatorFactory.spec("sage").requires
-        with patch.dict("sys.modules", {name: MagicMock() for name in names}):
+        with fake_install("sage"):
             yield
 
     @pytest.fixture
@@ -573,9 +572,12 @@ class TestOpenFF:
         with pytest.raises(ValueError, match=match):
             CalculatorFactory.create("sage", mol=_mol(smiles), **kwargs)
 
-    @pytest.mark.parametrize("method", ["mmff", "sage", "uff"])
-    def test_requires_molecule(self, openff_installed, method):
-        with pytest.raises(ValueError, match=f"{method}.*requires an RDKit molecule"):
+    @pytest.mark.parametrize("method", ["mmff", "sage", "uff", "uma"])
+    def test_requires_molecule(self, method):
+        with (
+            fake_install(method),
+            pytest.raises(ValueError, match=f"{method}.*requires an RDKit molecule"),
+        ):
             CalculatorFactory.create(method)
 
     def test_bond_to_hydrogen_costs_energy(self, openff):
@@ -611,18 +613,9 @@ class TestOpenFF:
         ],
     )
     def test_forces_match_finite_difference(self, openff, smiles, charge):
-        import numpy as np
-
         atoms, mol = get_initial_structure(smiles)
         atoms.calc = CalculatorFactory.create("sage", mol=mol, charge=charge)
-        forces = atoms.get_forces()
-        start = atoms.get_positions()
-        step = np.random.default_rng(0).normal(size=start.shape) * 1e-4
-        energy = []
-        for sign in (1, -1):
-            atoms.set_positions(start + sign * step)
-            energy.append(atoms.get_potential_energy())
-        assert energy[0] - energy[1] == pytest.approx(-2 * (forces * step).sum(), abs=1e-7)
+        assert_forces_match_energy(atoms, abs=1e-7)
 
     def test_refuses_implicit_hydrogens(self, openff):
         """Unchecked, they give a system whose atom count differs from the geometry's."""
@@ -650,6 +643,159 @@ class TestOpenFF:
         assert not np.isfinite(atoms.get_potential_energy())
         atoms.set_positions(start)
         assert atoms.get_potential_energy() == pytest.approx(energy, abs=1e-9)
+
+
+class TestUMA:
+    """UMA potentials: uma (UMA-S 1.2.1)."""
+
+    @pytest.fixture
+    def uma_installed(self):
+        """Stand-in fairchem, so uma reads as installed."""
+        with fake_install("uma"):
+            yield
+
+    @pytest.fixture
+    def small_uma(self, tmp_path, monkeypatch):
+        """Real fairchem with a small random-weight model in place of the gated weights."""
+        require_method("uma")
+        import copy
+
+        import hydra
+        import torch
+        from fairchem.core.calculate import pretrained_mlip
+        from fairchem.core.models.uma.uma_nitro._checkpoints import (
+            _REFERENCE_CONFIG,
+            _WRAPPED_HEAD,
+        )
+        from fairchem.core.units.mlip_unit.api.inference import MLIPInferenceCheckpoint
+
+        mapping = {"omol": "omol"}
+        config = copy.deepcopy(_REFERENCE_CONFIG)
+        config["backbone"].update(
+            sphere_channels=16,
+            hidden_channels=16,
+            edge_channels=16,
+            num_layers=2,
+            num_experts=4,
+            dataset_mapping=mapping,
+            otf_graph=True,
+            always_use_pbc=False,
+            composition_dropout=0.0,
+            moe_dropout=0.0,
+            dataset_emb_grad=False,
+            cs_emb_grad=False,
+        )
+        config["heads"] = {"efs": {**copy.deepcopy(_WRAPPED_HEAD), "dataset_mapping": mapping}}
+        unit = "fairchem.core.units.mlip_unit.mlip_unit"
+        normalizer = "fairchem.core.modules.normalization.normalizer.Normalizer"
+        tasks = [
+            {
+                "_target_": f"{unit}.Task",
+                "name": f"omol_{prop}",
+                "level": level,
+                "property": prop,
+                "loss_fn": None,
+                "out_spec": {"_target_": f"{unit}.OutputSpec", "dim": [dim], "dtype": "float32"},
+                "normalizer": {"_target_": normalizer, "mean": 0.0, "rmsd": 1.0},
+                "datasets": ["omol"],
+                "metrics": [],
+            }
+            for prop, level, dim in (("energy", "system", 1), ("forces", "atom", 3))
+        ]
+        with torch.random.fork_rng():
+            torch.manual_seed(0)
+            model = hydra.utils.instantiate(config)
+        averaged = torch.optim.swa_utils.AveragedModel(model).state_dict()
+        path = tmp_path / "small_uma.pt"
+        torch.save(MLIPInferenceCheckpoint(config, model.state_dict(), averaged, tasks), path)
+
+        def resolve(name, cache_dir=None):
+            assert name == "uma-s-1p2p1"
+            return pretrained_mlip.ResolvedCheckpoint(str(path))
+
+        monkeypatch.setattr(pretrained_mlip, "resolve_checkpoint", resolve)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+        from bouquet.calc_uma import _predict_unit
+
+        _predict_unit.cache_clear()
+        yield
+        _predict_unit.cache_clear()
+
+    def test_listed_only_when_installed(self, uma_installed):
+        assert "uma" in CalculatorFactory.available_methods()
+        with patch.dict("sys.modules", {"fairchem.core": None}):
+            assert "uma" not in CalculatorFactory.available_methods()
+
+    @pytest.mark.parametrize(
+        ("smiles", "kwargs", "match"),
+        [("[Po]", {}, "element.*Po"), ("CCO", {"solvent": "water"}, "solvent")],
+    )
+    def test_refuses_unsupported_system(self, uma_installed, smiles, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            CalculatorFactory.create("uma", mol=_mol(smiles), **kwargs)
+
+    def test_forces_match_finite_difference(self, small_uma):
+        atoms, mol = get_initial_structure("CC(=O)NCC")
+        atoms.calc = CalculatorFactory.create("uma", mol=mol)
+        assert_forces_match_energy(atoms, rel=1e-4)
+
+    def test_requested_charge_and_spin_reach_model(self, small_uma):
+        atoms, mol = get_initial_structure("CCO")
+        energies = set()
+        for charge, multiplicity in ((0, 1), (0, 3), (1, 2), (-1, 2)):
+            atoms.calc = CalculatorFactory.create(
+                "uma", mol=mol, charge=charge, multiplicity=multiplicity
+            )
+            energies.add(atoms.get_potential_energy())
+        assert len(energies) == 4
+
+    def test_energy_and_forces_take_one_evaluation(self, small_uma, monkeypatch):
+        atoms, mol = get_initial_structure("CCO")
+        atoms.calc = CalculatorFactory.create("uma", mol=mol)
+        predict = MagicMock(wraps=atoms.calc.predictor.predict)
+        monkeypatch.setattr(atoms.calc.predictor, "predict", predict)
+        atoms.get_potential_energy()
+        atoms.get_forces()
+        assert predict.call_count == 1
+
+    def test_model_is_shared_for_one_molecule_only(self, small_uma):
+        """Loading is slow, but a loaded model serves one composition, charge and spin."""
+        ethanol, ether, water = _mol("CCO"), _mol("COC"), _mol("O")
+
+        def unit(mol, **kwargs):
+            return CalculatorFactory.create("uma", mol=mol, **kwargs).predictor
+
+        assert unit(ethanol) is unit(ethanol) is unit(ether)
+        assert unit(ethanol) is not unit(water)
+        assert unit(ethanol) is not unit(ethanol, multiplicity=3)
+
+    @pytest.mark.parametrize("nitro_runs", [True, False])
+    def test_gpu_uses_md_mode_when_supported(self, nitro_runs, monkeypatch):
+        """Unsupported GPUs fall back to the general model, in float64."""
+        require_method("uma")
+        import torch
+
+        from bouquet import calc_uma
+
+        requested = []
+
+        def get_predict_unit(model, settings, device):
+            requested.append((model, settings, device))
+            if settings == "md" and not nitro_runs:
+                raise calc_uma.UMANitroNotSupportedError("unsupported GPU")
+            return "unit"
+
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(calc_uma.pretrained_mlip, "get_predict_unit", get_predict_unit)
+        load = calc_uma._predict_unit.__wrapped__  # past the cache
+        assert load("uma-s-1p2p1", "C2H6O", 0, 1) == "unit"
+        assert requested[0] == ("uma-s-1p2p1", "md", "cuda")
+        assert len(requested) == (1 if nitro_runs else 2)
+        if not nitro_runs:
+            _, settings, device = requested[1]
+            assert device == "cuda"
+            assert settings.merge_mole and settings.base_precision_dtype == torch.float64
 
 
 class TestModelDownload:

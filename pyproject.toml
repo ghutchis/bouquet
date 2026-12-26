@@ -46,6 +46,8 @@ dependencies = [
 ani = ["torchani"]
 aimnet = ["aimnet[ase]"]
 mace = ["mace-torch"]
+# UMA. Not in `all`: it needs e3nn>=0.5, and mace-torch pins e3nn==0.4.4.
+uma = ["fairchem-core>=2.27; python_version < '3.15'"]
 # OpenFF supports Python 3.12-3.14 only; elsewhere these markers make the extra a no-op.
 openff = [
     "openff-toolkit>=0.19.1; python_version >= '3.12' and python_version < '3.15'",
@@ -141,11 +143,25 @@ torch = "==2.11.0"
 botorch = "==0.17.2"
 rdkit = "==2026.3.2"
 
+# Optional UMA potentials (`uma`), from the `uma` extra above. Its torch and e3nn pins
+# conflict with the default environment's, so it has its own solve group. botorch and rdkit
+# are held for the reasons given for OpenFF.
+[tool.pixi.feature.uma]
+platforms = ["linux-64", "osx-arm64"]
+
+[tool.pixi.feature.uma.dependencies]
+numpy = "<2.5"  # for fairchem-core; conda would pick a newer one
+
+[tool.pixi.feature.uma.pypi-dependencies]
+botorch = "==0.17.2"
+rdkit = "==2026.3.2"
+
 [tool.pixi.environments]
 default = { solve-group = "default" }
 psi4 = { features = ["psi4"], solve-group = "default" }
 mace = { features = ["mace"], solve-group = "default" }
 openff = { features = ["openff"] }
+uma = { features = ["uma"] }
 all = { features = ["psi4", "mace"], solve-group = "default" }
 
 # Install bouquet itself editably (the pixi equivalent of `pip install -e .`) so

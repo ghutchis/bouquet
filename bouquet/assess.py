@@ -321,6 +321,9 @@ def single_point(atoms: Atoms, calc: Calculator) -> float:
     intact geometries.
     """
     try:
+        # An atom at NaN has no neighbours, so an ML potential returns an ordinary energy.
+        if not np.isfinite(atoms.positions).all():
+            raise ValueError("non-finite coordinates")
         return calc.get_potential_energy(atoms)
     except Exception:
         logger.debug("Energy evaluation raised; using the failure energy.", exc_info=True)

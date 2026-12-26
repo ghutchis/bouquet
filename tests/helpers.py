@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, patch
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -21,6 +23,26 @@ def require_method(method: str) -> None:
     """Skip the test unless the packages `method` needs are installed."""
     for module in CalculatorFactory.spec(method).requires:
         pytest.importorskip(module)
+
+
+def fake_install(method: str):
+    """Context manager with stand-in packages, so `method` reads as installed."""
+    names = CalculatorFactory.spec(method).requires
+    return patch.dict("sys.modules", {name: MagicMock() for name in names})
+
+
+def assert_forces_match_energy(atoms: Atoms, **tolerance) -> None:
+    """Check the forces against the energy change along one random direction."""
+    forces = atoms.get_forces()
+    start = atoms.get_positions()
+    step = np.random.default_rng(0).normal(size=start.shape) * 1e-4
+    energy = []
+    for sign in (1, -1):
+        atoms.set_positions(start + sign * step)
+        energy.append(atoms.get_potential_energy())
+    expected = -2 * (forces * step).sum()
+    assert abs(expected) > 1e-6
+    assert energy[0] - energy[1] == pytest.approx(expected, **tolerance)
 
 
 class FailingCalculator(Calculator):
