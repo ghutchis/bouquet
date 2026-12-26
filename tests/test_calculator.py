@@ -652,6 +652,165 @@ class TestOpenFF:
         assert atoms.get_potential_energy() == pytest.approx(energy, abs=1e-9)
 
 
+class TestUMA:
+    """UMA potentials: uma (UMA-S 1.2.1)."""
+
+    @pytest.fixture
+    def uma_installed(self):
+        """Stand-in fairchem, so uma reads as installed."""
+        with patch.dict("sys.modules", {"fairchem": MagicMock(), "fairchem.core": MagicMock()}):
+            yield
+
+    @pytest.fixture
+    def small_uma(self, tmp_path, monkeypatch):
+        """Real fairchem with a small random-weight model in place of the gated weights."""
+        require_method("uma")
+        import copy
+
+        import hydra
+        import torch
+        from fairchem.core.calculate import pretrained_mlip
+        from fairchem.core.models.uma.uma_nitro._checkpoints import (
+            _REFERENCE_CONFIG,
+            _WRAPPED_HEAD,
+        )
+        from fairchem.core.units.mlip_unit.api.inference import MLIPInferenceCheckpoint
+
+        mapping = {"omol": "omol"}
+        config = copy.deepcopy(_REFERENCE_CONFIG)
+        config["backbone"].update(
+            sphere_channels=16,
+            hidden_channels=16,
+            edge_channels=16,
+            num_layers=2,
+            num_experts=4,
+            dataset_mapping=mapping,
+            otf_graph=True,
+            always_use_pbc=False,
+            composition_dropout=0.0,
+            moe_dropout=0.0,
+            dataset_emb_grad=False,
+            cs_emb_grad=False,
+        )
+        config["heads"] = {"efs": {**copy.deepcopy(_WRAPPED_HEAD), "dataset_mapping": mapping}}
+        unit = "fairchem.core.units.mlip_unit.mlip_unit"
+        normalizer = "fairchem.core.modules.normalization.normalizer.Normalizer"
+        tasks = [
+            {
+                "_target_": f"{unit}.Task",
+                "name": f"omol_{prop}",
+                "level": level,
+                "property": prop,
+                "loss_fn": None,
+                "out_spec": {"_target_": f"{unit}.OutputSpec", "dim": [dim], "dtype": "float32"},
+                "normalizer": {"_target_": normalizer, "mean": 0.0, "rmsd": 1.0},
+                "datasets": ["omol"],
+                "metrics": [],
+            }
+            for prop, level, dim in (("energy", "system", 1), ("forces", "atom", 3))
+        ]
+        with torch.random.fork_rng():
+            torch.manual_seed(0)
+            model = hydra.utils.instantiate(config)
+        averaged = torch.optim.swa_utils.AveragedModel(model).state_dict()
+        path = tmp_path / "small_uma.pt"
+        torch.save(MLIPInferenceCheckpoint(config, model.state_dict(), averaged, tasks), path)
+
+        def resolve(name, cache_dir=None):
+            assert name == "uma-s-1p2p1"
+            return pretrained_mlip.ResolvedCheckpoint(str(path))
+
+        monkeypatch.setattr(pretrained_mlip, "resolve_checkpoint", resolve)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    def test_listed_only_when_installed(self, uma_installed):
+        assert "uma" in CalculatorFactory.available_methods()
+        with patch.dict("sys.modules", {"fairchem.core": None}):
+            assert "uma" not in CalculatorFactory.available_methods()
+
+    @pytest.mark.parametrize(
+        ("smiles", "kwargs", "match"),
+        [("[Po]", {}, "element.*Po"), ("CCO", {"solvent": "water"}, "solvent")],
+    )
+    def test_refuses_unsupported_system(self, uma_installed, smiles, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            CalculatorFactory.create("uma", mol=_mol(smiles), **kwargs)
+
+    def test_forces_match_finite_difference(self, small_uma):
+        import numpy as np
+
+        atoms, mol = get_initial_structure("CC(=O)NCC")
+        atoms.calc = CalculatorFactory.create("uma", mol=mol)
+        forces = atoms.get_forces()
+        start = atoms.get_positions()
+        step = np.random.default_rng(0).normal(size=start.shape) * 1e-4
+        energy = []
+        for sign in (1, -1):
+            atoms.set_positions(start + sign * step)
+            energy.append(atoms.get_potential_energy())
+        expected = -2 * (forces * step).sum()
+        assert abs(expected) > 1e-6
+        assert energy[0] - energy[1] == pytest.approx(expected, rel=1e-4)
+
+    def test_requested_charge_and_spin_reach_model(self, small_uma):
+        atoms, mol = get_initial_structure("CCO")
+        energies = set()
+        for charge, multiplicity in ((0, 1), (0, 3), (1, 2), (-1, 2)):
+            atoms.calc = CalculatorFactory.create(
+                "uma", mol=mol, charge=charge, multiplicity=multiplicity
+            )
+            energies.add(atoms.get_potential_energy())
+        assert len(energies) == 4
+
+    def test_energy_and_forces_take_one_evaluation(self, small_uma, monkeypatch):
+        atoms, mol = get_initial_structure("CCO")
+        atoms.calc = CalculatorFactory.create("uma", mol=mol)
+        predict = MagicMock(wraps=atoms.calc.predictor.predict)
+        monkeypatch.setattr(atoms.calc.predictor, "predict", predict)
+        atoms.get_potential_energy()
+        atoms.get_forces()
+        assert predict.call_count == 1
+
+    def test_non_finite_geometry_fails(self, small_uma):
+        """The model itself returns an ordinary energy for one."""
+        from ase.calculators.calculator import CalculationFailed
+
+        atoms, mol = get_initial_structure("CCO")
+        atoms.calc = CalculatorFactory.create("uma", mol=mol)
+        energy, start = atoms.get_potential_energy(), atoms.get_positions()
+        atoms.positions[3] = float("nan")
+        with pytest.raises(CalculationFailed, match="non-finite"):
+            atoms.get_potential_energy()
+        atoms.set_positions(start)
+        assert atoms.get_potential_energy() == pytest.approx(energy, abs=1e-9)
+
+    @pytest.mark.parametrize("nitro_runs", [True, False])
+    def test_gpu_uses_md_mode_when_supported(self, nitro_runs, monkeypatch):
+        """Unsupported GPUs fall back to the general model, in float64."""
+        require_method("uma")
+        import torch
+
+        from bouquet import calc_uma
+
+        requested = []
+
+        def get_predict_unit(model, settings, device):
+            requested.append((model, settings, device))
+            if settings == "md" and not nitro_runs:
+                raise calc_uma.UMANitroNotSupportedError("unsupported GPU")
+            return "unit"
+
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(calc_uma.pretrained_mlip, "get_predict_unit", get_predict_unit)
+        assert calc_uma._predict_unit("uma-s-1p2p1") == "unit"
+        assert requested[0] == ("uma-s-1p2p1", "md", "cuda")
+        assert len(requested) == (1 if nitro_runs else 2)
+        if not nitro_runs:
+            _, settings, device = requested[1]
+            assert device == "cuda"
+            assert settings.merge_mole and settings.base_precision_dtype == torch.float64
+
+
 class TestModelDownload:
     """Model weights are fetched once into the cache and checked against a SHA-256."""
 

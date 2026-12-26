@@ -276,14 +276,15 @@ class TestEvaluateEnergyWithGradient:
 
 class TestOptionalMethodTorsionGradients:
     """The projected torsion gradient must match a finite difference of the energy (what
-    --use-gradients assumes). The MACE methods are slow: they download the model weights
-    once."""
+    --use-gradients assumes). The MACE and UMA methods are slow: they download the model
+    weights once (UMA's need a HuggingFace login with access to facebook/UMA)."""
 
     @pytest.mark.parametrize(
         "method",
         [
             pytest.param("egret1", marks=pytest.mark.slow),
             pytest.param("maceoff", marks=pytest.mark.slow),
+            pytest.param("uma", marks=pytest.mark.slow),
             "sage",
         ],
     )
