@@ -250,8 +250,10 @@ def _bond_fingerprint(atoms, mult: float = CONNECTIVITY_MULT):
     molecule to one another (see _drop_off_species)."""
     from ase.neighborlist import build_neighbor_list, natural_cutoffs
 
+    # skin=0.0: ASE's default skin adds 0.6 A to every pair cutoff, which counts 1-3 contacts
+    # and H-bonds as bonds, so the modal vote discards valid (often the lowest) conformers.
     nl = build_neighbor_list(
-        atoms, natural_cutoffs(atoms, mult=mult), self_interaction=False, bothways=True
+        atoms, natural_cutoffs(atoms, mult=mult), self_interaction=False, bothways=True, skin=0.0
     )
     m = nl.get_connectivity_matrix(sparse=False)
     syms = atoms.get_chemical_symbols()
